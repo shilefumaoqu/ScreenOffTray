@@ -19,16 +19,22 @@ namespace ScreenOffTray.Tests
         }
         private sealed class Evidence : IDisplayEvidenceStore {
             internal int Writes;
-            public DisplayEvidence Load() { return new DisplayEvidence { Observed="p", Completed="p", Checked=DateTime.UtcNow.ToString("o") }; }
+            internal string Profile = "p";
+            public DisplayEvidence Load() { return new DisplayEvidence { Observed=Profile, Completed=Profile, Checked=DateTime.UtcNow.ToString("o") }; }
             public void Save(DisplayEvidence value) { Writes++; }
         }
         private static void Queries()
         {
             var queue = new ConcurrentQueue<Action>(); var clock = new Clock(); var scheduler = new Scheduler(); var evidence = new Evidence();
+            int reads = 0;
             using (var entered = new ManualResetEvent(false)) using (var release = new ManualResetEvent(false))
             using (var returned = new ManualResetEvent(false))
             using (var state = new DisplaySetupState(a=>queue.Enqueue(a), evidence, ()=>{throw new Exception("No display platform permitted");},
-                ()=> { entered.Set(); release.WaitOne(); returned.Set(); return new DisplaySetupResult { Profile="late", MatchingLive=true }; }, clock, scheduler)) {
+                ()=> {
+                    if (++reads > 1) return new DisplaySetupResult { Profile="p", PhysicalOnly=true, Compatible=true };
+                    entered.Set(); release.WaitOne(); returned.Set();
+                    return new DisplaySetupResult { Profile="late", MatchingLive=true };
+                }, clock, scheduler)) {
                 state.Recheck(); Check(entered.WaitOne(3000), "query enters one fake worker");
                 Check(state.Checking && !state.IsReady, "in-flight query really closes start gate (baseline refusal reproduced)");
                 clock.Now=30000;
@@ -44,50 +50,260 @@ namespace ScreenOffTray.Tests
                 Action posted; while(queue.TryDequeue(out posted)) posted();
 #if !BASELINE
                 Check(!state.IsReady && evidence.Writes==0 && state.Result.Diagnostics=="read_only_query_timeout", "late result cannot write evidence or become ready");
+                clock.Now += 4999; state.CheckSettlingScene();
+                Check(reads==1, "timeout recovery waits for the old reader and a low-frequency retry deadline");
+                clock.Now++; state.CheckSettlingScene();
+                if (!SpinWait.SpinUntil(()=>!queue.IsEmpty,3000)) throw new Exception("Fresh post-timeout query did not complete");
+                while(queue.TryDequeue(out posted)) posted();
+                Check(reads==2 && !state.IsReady && state.Result.Profile=="p", "a fresh post-timeout query begins normal stable verification");
 #endif
             }
         }
 
 #if !BASELINE
+        private static void TrustedDisplayScenes()
+        {
+            const string expected = "display|adapter|1920x1080|120|1|mtt|mtt-adapter|1";
+            var evidence = new Evidence { Profile = expected };
+            var queue = new ConcurrentQueue<Action>();
+            var clock = new Clock();
+            var scheduler = new Scheduler();
+            var original = new DisplaySetupResult { Profile = expected, PhysicalOnly = true, Compatible = true, SceneObserved = true };
+            var current = original;
+            int reads = 0;
+            Action duringRead = null;
+            using (var state = new DisplaySetupState(a => queue.Enqueue(a), evidence, () => { throw new Exception("Display changes forbidden"); },
+                       () => { reads++; if (duringRead != null) duringRead(); return current; }, clock, scheduler)) {
+                Action finishRead = delegate {
+                    Action callback;
+                    if (!SpinWait.SpinUntil(() => !queue.IsEmpty, 3000) || !queue.TryDequeue(out callback))
+                        throw new Exception("Expected read to post its result");
+                    callback();
+                };
+                Action signal = delegate { state.SignalTopologyChange(); state.Invalidate(); };
+                state.Recheck();
+                finishRead();
+                Check(state.ScenePaused && !state.IsReady && reads == 1, "saved scene needs a second matching read at startup");
+                clock.Now = 1999; state.CheckSettlingScene();
+                Check(!state.IsReady && reads == 1, "scene cannot resume before a full two seconds of stability");
+                clock.Now++; state.CheckSettlingScene(); finishRead();
+                Check(state.IsReady, "second read verifies initial scene");
+                var uncommitted = new PreparationAttempt(1, clock.Now, false);
+                clock.Now += 60000; state.CheckSettlingScene();
+                Check(reads == 2, "stable scene does not request a periodic probe");
+
+                state.SignalTopologyChange();
+                Check(!state.IsReady, "Windows notification invalidates the start gate before UI dispatch");
+                Check(!state.TryCommitOff(uncommitted.Commit) && uncommitted.Pending,
+                    "invalidated scene cannot commit a waiting native switch");
+                state.Invalidate();
+                current = new DisplaySetupResult { Profile = expected, MatchingLive = true, SceneObserved = true };
+                clock.Now += 2000; state.CheckSettlingScene(); finishRead();
+                Check(state.SceneUntrusted && state.HasTrustedPreparation && evidence.Writes == 0 &&
+                      state.ScenePauseDetail(true).Contains("virtual"), "an additional active virtual output suspends off without erasing proof");
+                int readsWhilePaused = reads;
+                clock.Now += 60000; state.CheckSettlingScene();
+                Check(reads == readsWhilePaused, "settled virtual scene waits for a new signal");
+
+                current = original; signal();
+                clock.Now += 2000; state.CheckSettlingScene(); finishRead();
+                Check(!state.IsReady, "first read of returning physical layout does not restart idle");
+                clock.Now += 1000; signal();
+                clock.Now += 1999; state.CheckSettlingScene();
+                Check(!state.IsReady && reads == readsWhilePaused + 1, "a second topology notification resets the settling delay");
+                duringRead = state.SignalTopologyChange;
+                clock.Now++; state.CheckSettlingScene(); finishRead();
+                Check(!state.IsReady, "a Windows signal during a read invalidates that sample before publication");
+                duringRead = null; state.Invalidate();
+                clock.Now += 2000; state.CheckSettlingScene(); finishRead();
+                clock.Now += 2000; state.CheckSettlingScene(); finishRead();
+                Check(state.IsReady && evidence.Writes == 0, "same physical scene restores readiness with no preparation or config write");
+
+                current = new DisplaySetupResult { SceneUnusable = true, En = "Managed display unavailable" };
+                signal();
+                clock.Now += 2000; state.CheckSettlingScene(); finishRead();
+                Check(state.SceneUntrusted && state.ScenePauseDetail(true).Contains("unavailable"), "temporarily unlisted MttVDD holds all screen-off actions");
+                current = original;
+                clock.Now += 5000; state.CheckSettlingScene(); finishRead();
+                clock.Now += 2000; state.CheckSettlingScene(); finishRead();
+                Check(state.IsReady && evidence.Writes == 0, "silent return of the inactive managed display resumes via bounded recheck");
+
+                long submittedVersion = state.TopologyVersion;
+                int admittedApplies = 0;
+                Check(state.TryCommitOff(delegate {
+                    admittedApplies++;
+                    Check(Task.Run((Action)state.SignalTopologyChange).Wait(3000), "in-flight native submission does not block Windows notifications");
+                    Check(!state.TryUseScene(submittedVersion, () => { throw new Exception("Stale recovery handoff executed"); }),
+                        "new notification rejects old recovery observation even while a submission owns the boundary");
+                    return true;
+                }) && admittedApplies == 1, "one admitted native submission keeps ownership through its action");
+                Check(!state.IsReady && !state.TryUseScene(submittedVersion, () => { throw new Exception("Stale handoff after submission"); }),
+                    "leaving the submission preserves notifications received inside it");
+
+                var beforeOff = state.CaptureOffSceneCheck();
+                current = new DisplaySetupResult { Profile = expected.Replace("|120|", "|144|"), PhysicalOnly = true, Compatible = true, SceneObserved = true };
+                Check(!beforeOff(), "fresh check before native switch detects scaling changes even without a notification");
+                signal(); clock.Now += 2000; state.CheckSettlingScene(); finishRead();
+                Check(state.SceneUntrusted && state.ScenePauseDetail(true).Contains("scaling"), "changed DPI stays paused with the scaling reason");
+                current.Profile = expected.Replace("display|", "other-display|");
+                signal(); clock.Now += 2000; state.CheckSettlingScene(); finishRead();
+                Check(state.SceneUntrusted && state.ScenePauseDetail(true).Contains("different physical"), "a different physical device stays paused with the identity reason");
+
+                current = null; signal();
+                clock.Now += 2000; state.CheckSettlingScene(); finishRead();
+                Check(state.SceneUntrusted && state.ScenePauseDetail(true).Contains("failed"), "an unknown scene pauses with the read failure reason");
+                int unknown = reads;
+                clock.Now += 4999; state.CheckSettlingScene();
+                Check(reads == unknown, "unknown scene fallback uses a low-frequency check");
+                clock.Now++; state.CheckSettlingScene();
+                Check(state.Checking && state.SceneUntrusted && !state.SceneSettling && state.HasPresentableResult &&
+                    state.ScenePauseDetail(true).Contains("failed"), "a retry preserves the known failure and its reason");
+                finishRead();
+                Check(reads == unknown + 1, "one low-frequency retry examines an unconfirmed transition");
+                clock.Now += 30001; state.CheckSettlingScene(); finishRead();
+                unknown = reads;
+                clock.Now += 30000; state.CheckSettlingScene();
+                Check(reads == unknown && !state.IsReady && evidence.Writes == 0, "an unresolved transition stops retrying and keeps stored proof");
+                state.DisableSceneNotifications();
+                Check(state.ScenePauseDetail(true).Contains("notifications are unavailable") && !state.CanPrepareDisplay &&
+                    !state.TryCommitOff(uncommitted.Commit), "unavailable scaling notifications have an explicit fail-closed state");
+            }
+            Check(DisplaySetupProbe.IsHardwareDisplayAdapter(@"\\?\PCI#VEN_1234") &&
+                  !DisplaySetupProbe.IsHardwareDisplayAdapter(@"\\?\ROOT#DISPLAY") &&
+                  !DisplaySetupProbe.IsHardwareDisplayAdapter(@"\\?\SWD#DISPLAY") &&
+                  !DisplaySetupProbe.IsHardwareDisplayAdapter(null), "display identity rejects non-hardware and unknown adapter paths without process detection");
+        }
+
         private static void UnexpectedOutput()
         {
-            TaskCompletionSource<bool> current = null;
+            TaskCompletionSource<OffOutputReading> current = null;
             int reads = 0;
-            var check = new OffOutputCheck(query => { reads++; current = new TaskCompletionSource<bool>(); return current.Task; });
-            check.Arm(0, () => true);
-            Check(check.Poll(OffOutputCheck.Interval - 1) == null && reads == 0, "verified off waits 30 minutes for its scheduled check");
+            var check = new OffOutputCheck(query => { reads++; current = new TaskCompletionSource<OffOutputReading>(); return current.Task; });
+            check.Arm(0, () => OffOutputReading.ManagedOff);
+            Check(!check.CanWake(0) && check.Poll(0) == null && reads == 1, "off session queries before arming input wake");
+            current.SetResult(OffOutputReading.ManagedOff);
+            Check(check.Poll(1) == OffOutputReading.ManagedOff && check.CanWake(0), "owned output enables physical wake");
+            Check(check.Poll(OffOutputCheck.Interval - 1) == null && reads == 1, "stable off retains the 30-minute health check");
             long now = OffOutputCheck.Interval;
             check.Poll(now);
+            Check(!check.CanWake(1), "new scene version fences input immediately");
+            current.SetResult(OffOutputReading.ManagedOff);
+            Check(check.Poll(++now, 1) == null && reads == 3 && !check.CanWake(1), "late owned result cannot authorize wake after notification");
+            current.SetResult(OffOutputReading.PhysicalActive);
+            Check(check.Poll(++now, 1) == null, "first original snapshot cannot release guard");
+            check.Poll(now + 1500, 2);
+            current.SetResult(OffOutputReading.External);
+            now += 1501;
+            Check(check.Poll(now, 2) == OffOutputReading.External && check.WasExternal && !check.CanWake(2),
+                "foreign output after a transient physical flash retains guard and disables wake");
+            check.Poll(++now, 3);
+            current.SetResult(OffOutputReading.PhysicalActive);
+            Check(check.Poll(++now, 3) == null && check.Poll(now + 1999, 3) == null && reads == 5,
+                "return requires a second query after the stability interval");
+            check.Poll(now + 2000, 3);
+            current.SetResult(OffOutputReading.PhysicalActive);
+            Check(check.Poll(now + 2001, 3) == OffOutputReading.PhysicalActive && check.WasExternal,
+                "confirmed handback retains external-scene history, disabling incident reoff");
+            now += 2002;
+            check.Poll(now, 4);
             long deadline = now + OffOutputCheck.QueryLimit;
-            Check(reads == 1 && check.Poll(deadline) == OffOutputReading.Unknown, "stalled output check is treated as unknown");
-            check.CheckSoon(deadline + 1); check.Poll(deadline + 1);
-            Check(reads == 1, "a new display event does not replace an occupied read");
-            check.Disarm();
-            check.Arm(deadline + 1, () => true);
-            current.SetResult(true);
-            Check(check.Poll(deadline + 2) == null, "late result from a previous off session has no effect");
-            now = deadline + 3;
-            check.CheckSoon(now); check.CheckSoon(now); check.Poll(now);
-            Check(reads == 2, "display events coalesce into one early read");
-            current.SetResult(true); check.CheckSoon(++now);
-            Check(check.Poll(now) == null && reads == 3, "a newer topology event supersedes an unconsumed result");
-            current.SetResult(true);
-            Check(check.Poll(now + 1) == OffOutputReading.PhysicalActive && check.Poll(now + 2) == null, "confirmed physical output is returned once");
-            check.CheckSoon(now + 3); check.Poll(now + 3);
-            current.SetException(new InvalidOperationException("test query failed"));
-            Check(check.Poll(now + 4) == OffOutputReading.Unknown, "read failure cannot report unexpected output");
-            check.Disarm();
-            check.CheckSoon(now + 5);
-            check.Arm(now + 6, () => true);
-            check.Poll(now + 6);
-            current.SetResult(true);
-            Check(reads == 5 && check.Poll(now + 7) == OffOutputReading.PhysicalActive, "display event during switching is checked after off confirmation");
-            check.Disarm();
-            check.CheckSoon(now + 8);
-            check.Disarm();
-            check.Arm(now + 9, () => true);
-            check.Poll(now + 9);
-            Check(reads == 5, "cancelled switch does not arm a check for the next session");
+            Check(check.Poll(deadline, 4) == OffOutputReading.Unknown && !check.CanWake(4), "stalled query never enables wake");
+            check.Poll(deadline + 5000, 4);
+            Check(reads == 7, "retry never replaces a still occupied reader");
+            current.SetResult(OffOutputReading.ManagedOff);
+            Check(check.Poll(deadline + 5001, 4) == null && reads == 8, "expired proof is discarded before a fresh read starts");
+
+            var explicitCheck = new OffOutputCheck(query => { current = new TaskCompletionSource<OffOutputReading>(); return current.Task; });
+            explicitCheck.Arm(0, () => OffOutputReading.ManagedOff);
+            explicitCheck.Poll(0);
+            var originalRead = current;
+            explicitCheck.Poll(1000, 1);
+            Check(explicitCheck.Poll(OffOutputCheck.QueryLimit, 1) == OffOutputReading.Unknown,
+                "an invalidated native read still reaches the deadline");
+            explicitCheck.RetryStalledReadOnInput(31000);
+            explicitCheck.Poll(31000, 1);
+            Check(current != originalRead, "a fresh press can recheck ownership even while an overdue task has not returned");
+            current.SetResult(OffOutputReading.ManagedOff);
+            Check(explicitCheck.Poll(31001, 1) == OffOutputReading.ManagedOff && explicitCheck.CanWake(1),
+                "independent proof re-enables consumed local wake");
+            originalRead.SetResult(OffOutputReading.External);
+            Check(explicitCheck.Poll(31002, 1) == null && explicitCheck.CanWake(1),
+                "the timed-out read cannot replace the independent proof");
+
+            int lateReads = 0;
+            var justLate = new OffOutputCheck(query => {
+                lateReads++;
+                current = new TaskCompletionSource<OffOutputReading>();
+                return current.Task;
+            });
+            justLate.Arm(0, () => OffOutputReading.ManagedOff);
+            justLate.Poll(0);
+            current.SetResult(OffOutputReading.ManagedOff);
+            long late = OffOutputCheck.QueryLimit + 1;
+            Check(justLate.Poll(late) == OffOutputReading.Unknown && !justLate.CanWake(0),
+                "completion just after the deadline cannot certify ownership");
+            Check(justLate.Poll(late + 5000) == null && lateReads == 2,
+                "a read that completes just after the deadline permits a fresh bounded check");
+            var unsealedProof=new OffOutputCheck(query=>{current=new TaskCompletionSource<OffOutputReading>();return current.Task;});
+            unsealedProof.Arm(0,()=>OffOutputReading.ManagedOffUnsealed);
+            unsealedProof.Poll(0);current.SetResult(OffOutputReading.ManagedOffUnsealed);
+            Check(unsealedProof.Poll(1)==OffOutputReading.ManagedOffUnsealed && !unsealedProof.CanWake(0),
+                "a same-route off scene awaiting verified proof cannot authorize wake");
+
+            var settling = new OffOutputCheck(query => { current = new TaskCompletionSource<OffOutputReading>(); return current.Task; });
+            settling.Arm(0, () => OffOutputReading.External);
+            settling.Poll(0);
+            current.SetResult(OffOutputReading.External);
+            settling.Poll(1);
+            settling.Poll(2001);
+            current.SetResult(OffOutputReading.PhysicalActiveUntrusted);
+            settling.Poll(2002);
+            settling.Poll(4002);
+            current.SetResult(OffOutputReading.PhysicalActive);
+            Check(settling.Poll(4003) == null, "a late physical and DPI handback still needs stability without a second event");
+            settling.Poll(6003);
+            current.SetResult(OffOutputReading.PhysicalActive);
+            Check(settling.Poll(6004) == OffOutputReading.PhysicalActive, "the bounded fallback detects a settled handback");
+            Check(TrayApplicationContext.IsNormalWakeScene(OffOutputReading.PhysicalActiveUntrusted, true) &&
+                !TrayApplicationContext.IsNormalWakeScene(OffOutputReading.PhysicalActiveUntrusted, false),
+                "only an actual user wake suppresses the standalone untrusted-layout notice");
+            var wakeState=(OledSession)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(OledSession));
+            var fields=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
+            typeof(OledSession).GetField("flow",fields).SetValue(wakeState,new SessionFlow());
+            typeof(OledSession).GetField("offOutput",fields).SetValue(wakeState,new OffOutputCheck());
+            typeof(OledSession).GetField("restoreSubmitted",fields).SetValue(wakeState,false);
+            typeof(OledSession).GetField("normalWakeRequested",fields).SetValue(wakeState,true);
+            typeof(OledSession).GetField("pendingFaultRecovery",fields).SetValue(wakeState,false);
+            Check(!wakeState.ShouldRetryUnexpectedOff,"a normal wake remains classified as wake after restore submission times out");
+            GC.SuppressFinalize(wakeState);
+            long incidentVersion=-1;int endAttempts=0;
+            OledSession.RecordScheduledEndApply(ref incidentVersion,ref endAttempts,1);
+            OledSession.RecordScheduledEndApply(ref incidentVersion,ref endAttempts,2);
+            Check(!OledSession.CanAttemptScheduledEnd(endAttempts) && endAttempts==2,
+                "only actual APPLY submissions consume the two-attempt pending-exit budget");
+            Check(OledSession.ShouldCountRestoreApply(false,true) && !OledSession.ShouldCountRestoreApply(false,false),
+                "an exit requested while an ordinary wake restore is queued counts the submitted APPLY");
+
+            var gate = new InputGate();
+            gate.StartOff(0, null);
+            Check(gate.Handle(InputKind.KeyDown, 65, false, 3100).RequestWake, "local wake is normally consumed");
+            gate.DeferWake();
+            Check(gate.Handle(InputKind.KeyUp, 65, false, 3200, false).Block, "passing foreign input keeps the swallowed release paired");
+            var externalInput = gate.Handle(InputKind.KeyDown, 66, false, 3201, false);
+            Check(!externalInput.Block && !externalInput.RequestWake && !gate.Handle(InputKind.KeyUp, 66, false, 3202, false).Block,
+                "unmarked key events pass through outside the owned scene");
+            Check(gate.Handle(InputKind.KeyDown, 65, false, 3300, true).RequestWake, "fresh local press wakes after ownership returns");
+            gate.Cancel();
+            gate.ResumeOffProtection(3400);
+            Check(gate.Handle(InputKind.KeyDown, 67, false, 3401).RequestWake &&
+                    gate.Handle(InputKind.KeyUp, 65, false, 3402).Block,
+                "a verified off scene can re-arm after guard failure without dropping existing release debt");
+
+            var flow = new SessionFlow();
+            flow.TryBegin(true, false); flow.BeginSwitch(); flow.MarkOff();
+            flow.RequestEnd(true); flow.BeginRestore(); flow.DeferRestore();
+            Check(flow.Phase == SessionPhase.Off && flow.ExitRequested && !flow.ReadyToExit,
+                "deferred restore retains both guard responsibility and explicit exit intent");
 
             var retry = new UnexpectedDisplayRetry();
             Check(retry.Poll(90000, 1, true, true, false) == DisplayRetryAction.None, "ordinary wake never arms automatic retry");
@@ -234,7 +450,7 @@ namespace ScreenOffTray.Tests
         {
             try { Queries(); Requests();
 #if !BASELINE
-                MediaRetry();ExitBarrier(); Writer(); Hotkeys(); UnexpectedOutput();
+                MediaRetry();ExitBarrier(); Writer(); Hotkeys(); UnexpectedOutput(); TrustedDisplayScenes();
                 var source=new AudioSnapshot{Known=true,Sources=new[]{new AudioSource{ExePath=@"C:\app.exe",DisplayName="App",ProcessIds=new[]{42}}}};
                 var options=new PlaybackOptions{WhitelistPaths=new[]{@"C:\app.exe"}};
                 var snapshot=new RuntimeSnapshot(7,"ready",true,false,false,source,options,new AutoOffTimingResult(0,AutoOffPauseReason.None),12,"");

@@ -1,3 +1,17 @@
+# ScreenOffTray 0.2.10
+
+- 已完成显示准备的用户，在关屏、唤醒或远程屏切换导致显示场景变化时，只在托盘显示状态和通知；不再自动打开完整设置窗口。
+- 原显示场景恢复并通过稳定性核验后，关屏自动重新启用，空闲计时重新开始。首次准备、旧设置迁移和设置读取失败仍保留必要的引导窗口。
+- 安全门禁、实体输入恢复、关屏、显示适配、驱动和播放保护规则未修改。
+- After initial display preparation, screen-off, wake and remote-display transitions report through the tray without opening the full Settings window. The original scene still revalidates and restarts timing automatically. Required first-setup and migration guidance remains.
+
+安装包 SHA256：`7B3DBD0FB265DA70EC554855F63864E3E7C02B3D9141A43F44F2E586A31E45CF`。已验证解包内容、程序版本和驱动哈希。
+
+# ScreenOffTray 0.2.9 / Candidate baseline
+
+- 关屏门禁跟随已准备的显示场景。出现额外活动输出、显示配置变化或读数不明时，暂停自动、快捷键和意外重关。恢复原场景并通过稳定性复检后重新开始空闲计时，保留手动暂停。
+- Screen-off is suspended outside the prepared display scene. Once the original scene is stable and verified again, the idle timer restarts. Manual pause stays in effect.
+
 # ScreenOffTray 0.2.8
 
 - 改进快捷键稳定性。设置窗口留在后台时仍可用，关屏请求被拦下时提示原因。

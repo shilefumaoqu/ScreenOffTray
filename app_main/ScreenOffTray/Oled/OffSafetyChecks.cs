@@ -3,74 +3,135 @@ using System.Threading.Tasks;
 
 namespace OledPrototype
 {
-    internal enum OffOutputReading { NoMatch, PhysicalActive, Unknown }
+    internal enum OffOutputReading { ManagedOff, ManagedOffUnsealed, External, PhysicalActive, PhysicalActiveUntrusted, Unknown }
 
-    // Owned by the session's UI thread. A slow native read never shares the
-    // queue used to restore the display and never causes a replacement read.
+    // Owned by the session's UI thread. Observation never shares the queue
+    // used to restore the display.
     internal sealed class OffOutputCheck
     {
         internal const long Interval = 30 * 60 * 1000;
         internal const long QueryLimit = 30 * 1000;
-        private readonly Func<Func<bool>, Task<bool>> start;
-        private Func<bool> read;
-        private Task<bool> pending;
-        private long next, expires;
-        private bool checkOnArm;
+        private const long ReturnStability = 2000;
+        private readonly Func<Func<OffOutputReading>, Task<OffOutputReading>> start;
+        private Func<OffOutputReading> read;
+        private Task<OffOutputReading> pending, stalled;
+        private long next, expires, settlingUntil;
+        private long pendingTopology, observedVersion = -1, managedVersion = -1, managedSince = -1, originalSince = -1;
+        private bool acceptsPending, timedOut, inputRetryUsed;
+        internal bool WasExternal { get; private set; }
 
         internal OffOutputCheck() : this(query => Task.Run(query)) { }
-        internal OffOutputCheck(Func<Func<bool>, Task<bool>> start) { this.start = start; }
+        internal OffOutputCheck(Func<Func<OffOutputReading>, Task<OffOutputReading>> start) { this.start = start; }
         internal bool Armed { get { return read != null; } }
+        internal bool CanWake(long version) { return Armed && managedVersion == version; }
+        internal bool StableManaged(long version, long now)
+        { return CanWake(version) && managedSince >= 0 && now - managedSince >= ReturnStability; }
 
-        internal void Arm(long now, Func<bool> query)
+        internal void RecheckAt(long when) { next = Math.Min(next, when); }
+
+        internal void Arm(long now, Func<OffOutputReading> query)
         {
-            expires = 0;
+            acceptsPending = false;
             read = query;
-            next = checkOnArm ? now : now + Interval;
-            checkOnArm = false;
+            next = now;
+            settlingUntil = now + QueryLimit;
+            WasExternal = false;
+            managedVersion = managedSince = originalSince = -1;
+            timedOut = pending != null && expires == 0;
+            inputRetryUsed = false;
         }
 
         internal void Disarm()
         {
             read = null;
-            expires = 0;
-            checkOnArm = false;
+            acceptsPending = false;
+            managedVersion = managedSince = originalSince = -1;
+            timedOut = false;
         }
 
         internal void CheckSoon(long now)
         {
-            if (!Armed) {
-                // A topology change can arrive between native off verification
-                // and the UI-thread transition into the verified-off phase.
-                checkOnArm = true;
-                return;
-            }
+            if (!Armed) return;
             // A display change supersedes any result that has not been consumed.
-            expires = 0;
+            acceptsPending = false;
+            managedVersion = managedSince = originalSince = -1;
             next = Math.Min(next, now);
+            settlingUntil = now + QueryLimit;
         }
 
-        internal OffOutputReading? Poll(long now)
+        internal void RetryStalledReadOnInput(long now)
         {
+            if (!Armed || !timedOut || inputRetryUsed || stalled != null) return;
+            // An explicit fresh press can request one independent read. The
+            // press still passes through while the scene is unknown. Ordinary
+            // timer and display events never replace an outstanding read.
+            stalled = pending;
+            pending = null;
+            expires = 0;
+            timedOut = false;
+            inputRetryUsed = true;
+            next = now;
+        }
+
+        internal OffOutputReading? Poll(long now, long topologyVersion = 0)
+        {
+            if (stalled != null && stalled.IsCompleted) {
+                if (stalled.IsFaulted) { Exception observed = stalled.Exception; }
+                stalled = null;
+            }
+            if (Armed && observedVersion != topologyVersion) {
+                observedVersion = topologyVersion;
+                CheckSoon(now);
+            }
             if (pending != null && pending.IsCompleted) {
-                Task<bool> done = pending;
+                Task<OffOutputReading> done = pending;
                 pending = null;
+                if (Armed && (timedOut || (expires != 0 && now >= expires))) RecheckAt(now + 5000);
+                timedOut = false;
                 if (done.IsFaulted) { Exception observed = done.Exception; }
-                if (expires != 0) {
+                if (acceptsPending && expires != 0 && pendingTopology == topologyVersion) {
                     bool valid = now < expires && done.Status == TaskStatus.RanToCompletion;
                     expires = 0;
-                    return !valid ? OffOutputReading.Unknown :
-                        done.Result ? OffOutputReading.PhysicalActive : OffOutputReading.NoMatch;
+                    return Observe(valid ? done.Result : OffOutputReading.Unknown, now, topologyVersion);
                 }
+                expires = 0;
             }
             if (expires != 0 && now >= expires) {
                 expires = 0;
-                return OffOutputReading.Unknown;
+                acceptsPending = false;
+                timedOut = true;
+                return Observe(OffOutputReading.Unknown, now, topologyVersion);
             }
             if (pending == null && Armed && now >= next) {
                 next = now + Interval;
                 expires = now + QueryLimit;
+                pendingTopology = topologyVersion;
+                acceptsPending = true;
                 pending = start(read);
             }
+            return null;
+        }
+
+        private OffOutputReading? Observe(OffOutputReading result, long now, long version)
+        {
+            if (result == OffOutputReading.ManagedOffUnsealed) {
+                managedVersion = managedSince = originalSince = -1;
+                return result;
+            }
+            if (result == OffOutputReading.ManagedOff) {
+                if (managedVersion != version) managedSince = now;
+                managedVersion = version;
+            } else managedVersion = managedSince = -1;
+            if (result != OffOutputReading.PhysicalActive) {
+                originalSince = -1;
+                if (result != OffOutputReading.ManagedOff) WasExternal = true;
+                if (result != OffOutputReading.ManagedOff && now <= settlingUntil)
+                    next = Math.Min(next, now + (result == OffOutputReading.Unknown ? 5000 : ReturnStability));
+                return result;
+            }
+            if (originalSince < 0) originalSince = now;
+            if (now - originalSince >= ReturnStability) return result;
+            next = Math.Min(next, originalSince + ReturnStability);
             return null;
         }
     }

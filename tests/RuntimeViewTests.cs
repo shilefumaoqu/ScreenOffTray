@@ -30,7 +30,7 @@ namespace ScreenOffTray.Tests
                 var root=(TrayApplicationContext)FormatterServices.GetUninitializedObject(typeof(TrayApplicationContext));
                 using(var setup=new DisplaySetupState(a=>{throw new Exception("No native work permitted");},new Evidence(),()=>{throw new Exception();},()=>{throw new Exception();},new Clock(),new Scheduler()))
                 using(var updates=new UpdateChecker("",new Version("0.1.9.11"),new Http(),TimeSpan.FromSeconds(2),4096)) {
-                    Set(setup,"ready",true);Set(setup,"validUntil",35000L);
+                    Set(setup,"ready",true);
                     var options=new PlaybackOptions{WhitelistPaths=new[]{@"C:\Fixture\player.exe"}};
                     var audio=new AudioSnapshot{Known=true,Sources=new[]{new AudioSource{ExePath=options.WhitelistPaths[0],DisplayName="Player A"}}};
                     var timing=new AutoOffTimingResult(45000,new PlaybackProtectionState(AutoOffPauseReason.Playback,false,"Player A"));
@@ -48,6 +48,119 @@ namespace ScreenOffTray.Tests
                     var again=(ViewState)export.Invoke(root,null);
                     Check(again.Whitelist[0]==options.WhitelistPaths[0] && again.Sources[0].Name=="Player A" && again.Applied.Minutes==3,"export mutations cannot change applied owner state");
                     Check(again.Ready && again.UpdateEn.Contains("not configured"),"display readiness and blank update source are explicit");
+                    Set(setup,"ready",false);
+                    Set(setup,"<Result>k__BackingField",new DisplaySetupResult{SceneUnusable=true,En="Virtual endpoint unavailable",Zh="虚拟屏暂不可用"});
+                    Set(setup,"settledGeneration",typeof(DisplaySetupState).GetField("generation",Fields).GetValue(setup));
+                    var recheckable=(ViewState)export.Invoke(root,null);
+                    Check(recheckable.CanRecheck && !recheckable.CanPrepare,
+                        "read-only recheck remains available when preparation itself is blocked");
+                    Set(setup,"ready",true);
+                    Set(root,"_paused",true);
+                    Set(root,"_autoTiming",new AutoOffTiming(()=>0));
+                    Set(session,"clock",System.Diagnostics.Stopwatch.StartNew());
+                    var observeScene=typeof(TrayApplicationContext).GetMethod("ObserveTrustedScene",Fields);
+                    var startOff=typeof(TrayApplicationContext).GetMethod("TryStartDisplayOffSession",Fields);
+                    var manualReason=typeof(TrayApplicationContext).GetMethod("ManualOffBlockReason",Fields);
+                    Set(root,"_displayRetry",new UnexpectedDisplayRetry());
+                    var sceneNotices=new System.Collections.Generic.List<string>();
+                    Set(root,"_sceneTrayNoticeSink",new Action<string,string,System.Windows.Forms.ToolTipIcon>((zh,en,icon)=>sceneNotices.Add(en.Contains("manually paused")?"resumed-manually-paused":(zh.Contains("已恢复")?"resumed":"paused"))));
+                    setup.SignalTopologyChange();
+                    observeScene.Invoke(root,null);
+                    var pausedScene=(ViewState)export.Invoke(root,null);
+                    Check(pausedScene.UserPaused && !pausedScene.Ready && pausedScene.StatusEn=="Screen-off paused",
+                        "manual pause and display-scene suspension are visible independently");
+                    Set(setup,"<Result>k__BackingField",new DisplaySetupResult{En="Current display read failed",Zh="显示查询失败"});
+                    Set(setup,"settledGeneration",typeof(DisplaySetupState).GetField("generation",Fields).GetValue(setup));
+                    observeScene.Invoke(root,null);
+                    Set(root,"_initialSetupRequested",false);Set(root,"_initialSetupQueued",false);
+                    typeof(TrayApplicationContext).GetMethod("ObserveSetupPresentation",Fields).Invoke(root,null);
+                    Check(!(bool)root.GetType().GetField("_initialSetupRequested",Fields).GetValue(root) &&
+                        !(bool)root.GetType().GetField("_initialSetupQueued",Fields).GetValue(root),
+                        "a settled trusted scene failure does not queue or open the full Settings process");
+                    Check((bool)root.GetType().GetField("_sceneTrayNoticeShown",Fields).GetValue(root) &&
+                        sceneNotices.Count==1 && sceneNotices[0]=="paused",
+                        "a trusted display-scene failure sends one tray notice");
+                    observeScene.Invoke(root,null);
+                    Check(sceneNotices.Count==1,"repeated observations within one pause episode do not repeat the tray notice");
+                    Set(root,"_paused",false);
+                    Check(!(bool)startOff.Invoke(root,new object[]{true}) && !(bool)startOff.Invoke(root,new object[]{false}) &&
+                        !String.IsNullOrEmpty((string)manualReason.Invoke(root,null)), "untrusted scene blocks automatic, manual and shared retry entry points");
+                    setup.Invalidate();
+                    var verifying=(ViewState)export.Invoke(root,null);
+                    Check(!verifying.Ready && verifying.Settling && !verifying.Checking && !verifying.CanPrepare &&
+                        verifying.SceneWarningId==0 && verifying.StatusEn=="Checking displays…" && verifying.StatusZh=="正在核验显示…",
+                        "pending verification of a saved layout displays progress and suppresses repeat preparation");
+                    var promptHistory=new SetupPromptPolicy(true,"",true);
+                    var uiExited=typeof(TrayApplicationContext).GetMethod("UiExited",Fields);
+                    var handle=typeof(TrayApplicationContext).GetMethod("HandleUiCommand",Fields);
+                    Set(root,"_setupPrompts",promptHistory);
+                    using(var verifyingHost=new SettingsPipeHost(a=>a(),(p,c)=>c(new Packet()),delegate{},delegate{})) {
+                        Set(root,"_settingsHost",verifyingHost);
+                        uiExited.Invoke(root,new object[]{verifyingHost});
+                        Check(promptHistory.LastNoticeKey=="" &&
+                            promptHistory.Observe(true,false,false,"display-setup-required-v1")==SetupNotice.Attention,
+                            "closing during verification preserves the first actual attention notice");
+                    }
+                    Set(setup,"<Result>k__BackingField",new DisplaySetupResult{En="Current display read failed",Zh="显示查询失败"});
+                    Set(setup,"settledGeneration",typeof(DisplaySetupState).GetField("generation",Fields).GetValue(setup));
+                    var unseenHistory=new SetupPromptPolicy(true,"",true);
+                    Set(root,"_setupPrompts",unseenHistory);
+                    Set(root,"_initialSetupQueued",true);
+                    using(var unseenHost=new SettingsPipeHost(a=>a(),(p,c)=>c(new Packet()),delegate{},delegate{})) {
+                        Set(root,"_settingsHost",unseenHost);
+                        Set(root,"_uiShown",true);
+                        typeof(TrayApplicationContext).GetMethod("ObserveSetupPresentation",Fields).Invoke(root,null);
+                        var warning=(ViewState)export.Invoke(root,null);
+                        Check(warning.SceneWarningId!=0 && warning.DetailEn.Contains("read failed"),"an open window retains attention for a failure it has not drawn yet");
+                        Packet acknowledgement=null;
+                        handle.Invoke(root,new object[]{new Packet{Kind="setupNoticeShown",State=new ViewState{SceneWarningId=warning.SceneWarningId+1}},new Action<Packet>(p=>acknowledgement=p)});
+                        Check(acknowledgement!=null && ((ViewState)export.Invoke(root,null)).SceneWarningId==warning.SceneWarningId,"another episode cannot acknowledge the current notice");
+                        uiExited.Invoke(root,new object[]{unseenHost});
+                        Check(!(bool)root.GetType().GetField("_initialSetupRequested",Fields).GetValue(root) &&
+                            unseenHistory.LastNoticeKey=="" && ((ViewState)export.Invoke(root,null)).SceneWarningId==warning.SceneWarningId,
+                            "closing a manually opened warning neither marks it seen nor reopens Settings");
+                    }
+                    Set(root,"_initialSetupRequested",false);Set(root,"_noticeAwaitingPresentation",false);
+                    Set(root,"_setupPrompts",new SetupPromptPolicy(true,"",true));
+                    Set(root,"_savingPromptHistory",true);
+                    using(var visibleHost=new SettingsPipeHost(a=>a(),(p,c)=>c(new Packet()),delegate{},delegate{})) {
+                        Set(root,"_settingsHost",visibleHost);
+                        var warning=(ViewState)export.Invoke(root,null);
+                        Set(root,"_snapshotVersion",warning.Version+1);
+                        int generation=(int)typeof(DisplaySetupState).GetField("generation",Fields).GetValue(setup);
+                        Set(setup,"settledGeneration",generation-1);
+                        Check(((ViewState)export.Invoke(root,null)).Settling,"a newer read may temporarily hide an already displayed warning");
+                        handle.Invoke(root,new object[]{new Packet{Kind="setupNoticeShown",State=warning},new Action<Packet>(p=>{})});
+                        Set(setup,"settledGeneration",generation);
+                        uiExited.Invoke(root,new object[]{visibleHost});
+                        Check(((ViewState)export.Invoke(root,null)).SceneWarningId==0 &&
+                            !(bool)root.GetType().GetField("_initialSetupRequested",Fields).GetValue(root),
+                            "acknowledgement of a visible warning survives view refresh and temporary verification");
+                    }
+                    Set(root,"_initialSetupQueued",false);Set(root,"_savingPromptHistory",false);
+                    Set(root,"_paused",true); Set(root,"_triggeredForIdlePeriod",true);
+                    Set(setup,"verifiedTopologyVersion",1L);
+                    Set(setup,"ready",true);
+                    observeScene.Invoke(root,null);
+                    Check(!(bool)root.GetType().GetField("_sceneTrayNoticeShown",Fields).GetValue(root) &&
+                        String.Equals((string)root.GetType().GetField("_lastSceneTrayNotice",Fields).GetValue(root),"resumed-manually-paused") &&
+                        sceneNotices.Count==2 && sceneNotices[1]=="resumed-manually-paused",
+                        "display recovery sends one notice and preserves the user's manual pause");
+                    string trustedProfile=(string)typeof(DisplaySetupState).GetField("completedProfile",Fields).GetValue(setup);
+                    bool sceneNotifications=(bool)typeof(DisplaySetupState).GetField("sceneNotificationsAvailable",Fields).GetValue(setup);
+                    Set(setup,"completedProfile","");Set(setup,"ready",false);Set(setup,"checking",false);
+                    Set(setup,"<Result>k__BackingField",new DisplaySetupResult{En="First setup failed",Zh="首次准备失败"});
+                    Set(setup,"settledGeneration",typeof(DisplaySetupState).GetField("generation",Fields).GetValue(setup));
+                    Set(setup,"sceneNotificationsAvailable",false);
+                    observeScene.Invoke(root,null);
+                    Check(sceneNotices.Count==2,"a settled failure without trusted preparation does not use the scene tray notice");
+                    Set(setup,"completedProfile",trustedProfile);Set(setup,"ready",true);Set(setup,"sceneNotificationsAvailable",sceneNotifications);
+                    var resumedScene=(ViewState)export.Invoke(root,null);
+                    Check(resumedScene.Ready && resumedScene.UserPaused && !(bool)startOff.Invoke(root,new object[]{true}),
+                        "scene revalidation leaves the user's manual pause in force");
+                    Check(!(bool)root.GetType().GetField("_triggeredForIdlePeriod",Fields).GetValue(root) && session.EffectiveIdle(600000) < 600000,
+                        "original-scene recovery resets both the idle latch and the session idle epoch");
+                    Set(root,"_paused",false);
                     Set(root,"_savingSettings",true);Check(!((ViewState)export.Invoke(root,null)).CanClose,"pending settings transaction keeps close gate");Set(root,"_savingSettings",false);
                     Packet result=null;typeof(TrayApplicationContext).GetMethod("HandleUiCommand",Fields).Invoke(root,new object[]{new Packet{Kind="arbitrary-path-operation"},new Action<Packet>(p=>result=p)});
                     Check(result!=null && result.Code=="unsupported_command","unknown command cannot execute an arbitrary operation");

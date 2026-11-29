@@ -1,5 +1,8 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using OledPrototype;
 using ScreenOffTray;
@@ -19,6 +22,12 @@ namespace ScreenOffTray.Tests {
    public void Arm(){} public void Pulse(){} public void Stop(){Stops++;}
    public Task<bool> StopAsync(){Stops++;return Task.FromResult(true);}
    public void Relinquish(){Relinquished++;}
+  }
+  sealed class Evidence:IDisplayEvidenceStore {
+   internal DisplayEvidence Value;
+   internal Action Saved;
+   public DisplayEvidence Load(){return Value;}
+   public void Save(DisplayEvidence value){Value=value;if(Saved!=null)Saved();}
   }
   sealed class Scene:IAutoSetupPlatform,IAutoSetupRecoveryCompletion {
    internal readonly Clock Clock=new Clock();internal readonly Guard Guard=new Guard();
@@ -81,14 +90,144 @@ namespace ScreenOffTray.Tests {
     dpi=created;return result;
    }
   }
+  static void Pump(ConcurrentQueue<Action> callbacks, Func<bool> finished){
+   if(!SpinWait.SpinUntil(()=>{
+    Action callback;while(callbacks.TryDequeue(out callback))callback();
+    return finished();
+   },5000))throw new Exception("State did not settle");
+  }
+  static void ChangeDuringPreparation(){
+   var scene=new Scene();
+   var callbacks=new ConcurrentQueue<Action>();var evidence=new Evidence();
+   using(var state=new DisplaySetupState(a=>callbacks.Enqueue(a),evidence,
+       ()=>new DpiMatchedAutoSetup(scene,gate=>new Dpi(scene,gate)),scene.Probe,scene.Clock,new Scheduler())){
+    evidence.Saved=state.SignalTopologyChange;
+    Check(state.AutoPrepare(),"protected preparation begins with fake native operations");
+    Pump(callbacks,()=>!state.Preparing);
+    Check(state.LastAutoOutcome.Success && state.HasTrustedPreparation && !state.IsReady,
+        "a topology signal during the successful evidence save holds readiness without interrupting preparation");
+    Check(state.SceneSettling && state.HasSettledResult && !state.HasPresentableResult && !state.CanPrepareDisplay,
+        "successful preparation with an outstanding settling check does not allow duplicate preparation or an attention notice");
+    scene.Clock.Now+=2000;state.CheckSettlingScene();Pump(callbacks,()=>!state.Checking);
+    Check(!state.IsReady,"preparation completion does not skip the settling confirmation");
+    scene.Clock.Now+=2000;state.CheckSettlingScene();Pump(callbacks,()=>state.IsReady);
+    Check(state.IsReady && evidence.Value.Completed==evidence.Value.Observed,"settled original layout reuses successful preparation");
+   }
+  }
   static int Main(){try{
    Check(DisplaySetupState.CreateDefaultAutoPlatform() is DpiMatchedAutoSetup,"actual production factory selects the preparation-only DPI adapter without starting product Main");
    var output=new Scene();
    Check(DisplayBackend.HasOriginalPhysicalOutput(output.Plan.Original,output.VirtualOnly,output.Current),"physical-only output matches the original physical display");
-   var onlyVirtual=new DisplayBackend.Snapshot{Paths=output.VirtualOnly.Paths,Modes=output.VirtualOnly.Modes,DevicePaths=new[]{"virtual"},AdapterPaths=new[]{"virtual-adapter"}};
+   var planned=new DisplayBackend.Snapshot{Paths=output.VirtualOnly.Paths,Modes=output.VirtualOnly.Modes,DevicePaths=new[]{"virtual"},AdapterPaths=new[]{"virtual-adapter"}};
+   var virtualPaths=(DisplayBackend.PathInfo[])planned.Paths.Clone();
+   virtualPaths[0].Flags |= DisplayBackend.VirtualMode;
+   virtualPaths[0].Source.ModeIndex=0xffff;
+   virtualPaths[0].Target.ModeIndex=0x10002;
+   var targetMode=new DisplayBackend.ModeInfo{InfoType=2,Id=virtualPaths[0].Target.Id,Adapter=virtualPaths[0].Target.Adapter};
+   var desktopMode=new DisplayBackend.ModeInfo{InfoType=3,Desktop=new DisplayBackend.DesktopImage{SourceWidth=1920,SourceHeight=1080}};
+   desktopMode.Desktop.Region.Right=desktopMode.Desktop.Clip.Right=1920;
+   var onlyVirtual=new DisplayBackend.Snapshot{Paths=virtualPaths,Modes=new[]{planned.Modes[0],targetMode,desktopMode},
+       DevicePaths=planned.DevicePaths,AdapterPaths=planned.AdapterPaths};
    Check(!DisplayBackend.HasOriginalPhysicalOutput(output.Plan.Original,output.VirtualOnly,onlyVirtual),"expected virtual-only output is not an unexpected wake");
    var both=output.Plan.Extended;
    Check(DisplayBackend.HasOriginalPhysicalOutput(output.Plan.Original,output.VirtualOnly,both),"the original physical display is recognized with the expected virtual display");
+   Check(DisplayBackend.HasRestoredSnapshot(output.Plan.Original,output.Current) &&
+       !DisplayBackend.HasRestoredSnapshot(output.Plan.Original,both),
+       "an unexpected physical output can release recovery ownership only after an exact readback");
+   var foreignOutput = new DisplayBackend.Snapshot{Paths=onlyVirtual.Paths,Modes=onlyVirtual.Modes,
+       DevicePaths=new[]{"foreign-virtual"},AdapterPaths=new[]{"foreign-adapter"}};
+   int work=0, calls=0;
+   Action changed=()=>work++;
+   Func<Func<bool>,bool> submit=apply=>apply();
+   Check(DisplayBackend.ObserveOffOutput(output.Plan.Original,output.VirtualOnly,onlyVirtual,()=>foreignOutput,()=>true)==DisplayBackend.OriginalOutput.External,
+       "an unrelated output is external even if it reuses the virtual target numbers");
+   var rotated = new DisplayBackend.Snapshot { Paths=(DisplayBackend.PathInfo[])onlyVirtual.Paths.Clone(),
+       Modes=onlyVirtual.Modes,DevicePaths=onlyVirtual.DevicePaths,AdapterPaths=onlyVirtual.AdapterPaths };
+   rotated.Paths[0].Target.Rotation++;
+   Check(!DisplayBackend.TryApplyManagedRestore(onlyVirtual,()=>foreignOutput,changed,changed,submit,()=>true) &&
+       !DisplayBackend.TryApplyManagedRestore(onlyVirtual,()=>both,changed,changed,submit,()=>true) &&
+       !DisplayBackend.TryApplyManagedRestore(onlyVirtual,()=>rotated,changed,changed,submit,()=>true) &&
+       !DisplayBackend.TryApplyManagedRestore(planned,()=>onlyVirtual,changed,changed,submit,()=>true) &&
+       !DisplayBackend.TryApplyManagedRestore(onlyVirtual,()=>output.Current,changed,changed,submit,()=>true) && work==0,
+       "restore never validates or writes a foreign, mixed, or already returned layout");
+   Check(!DisplayBackend.TryApplyManagedRestore(onlyVirtual,()=>calls++==0?onlyVirtual:foreignOutput,changed,changed,submit,()=>true) && work==1,
+       "scene change during native validation prevents APPLY");
+   Check(!DisplayBackend.TryApplyManagedRestore(onlyVirtual,()=>onlyVirtual,changed,changed,apply=>false,()=>true) && work==2,
+       "scene epoch failure at submission prevents APPLY");
+   bool versionCurrent = true; calls = 0;
+   Check(!DisplayBackend.TryApplyManagedRestore(onlyVirtual, () => {
+       if (++calls == 2) versionCurrent = false;
+       return onlyVirtual;
+   }, changed, changed, submit, () => versionCurrent) && work == 3,
+       "a topology notification during the last read inside admission prevents APPLY");
+   Check(DisplayBackend.TryApplyManagedRestore(onlyVirtual,()=>onlyVirtual,changed,changed,submit,()=>true) && work==5,
+       "owned display permits one validated restoration");
+   using (var proof = new MemoryStream()) {
+       DisplayBackend.WriteSnapshot(proof,onlyVirtual,true);
+       proof.Position = 0;
+       var guardProof = DisplayBackend.ReadSnapshot(proof,true);
+       Check(DisplayBackend.MatchesManagedOff(guardProof,onlyVirtual),"watchdog can read the verified virtual-only layout");
+       onlyVirtual.Paths[0].Target.Refresh = new DisplayBackend.Rational { Numerator=60000,Denominator=1001 };
+       Check(!DisplayBackend.MatchesManagedOff(guardProof,onlyVirtual),"watchdog rejects timing changes with unchanged connector identity");
+       onlyVirtual.Paths[0].Target.Refresh = guardProof.Paths[0].Target.Refresh;
+       onlyVirtual.Modes[2].Desktop.Clip.Right--;
+       Check(!DisplayBackend.MatchesManagedOff(guardProof,onlyVirtual),"watchdog rejects a desktop clip change on the same route");
+       onlyVirtual.Modes[2].Desktop.Clip.Right++;
+       var plannedFallback=new DisplayBackend.Snapshot{Paths=(DisplayBackend.PathInfo[])onlyVirtual.Paths.Clone(),
+           Modes=(DisplayBackend.ModeInfo[])onlyVirtual.Modes.Clone(),DevicePaths=onlyVirtual.DevicePaths,AdapterPaths=onlyVirtual.AdapterPaths};
+       plannedFallback.Paths[0].Target.Refresh=new DisplayBackend.Rational{Numerator=60000,Denominator=1001};
+       plannedFallback.Modes[2].Desktop.Clip.Right--;
+       Check(DisplayBackend.MatchesDeferredManagedOff(plannedFallback,onlyVirtual),
+           "a delayed read can seal a proof when route identity matches while refresh and desktop image settle to live values");
+       string proofPath=Path.Combine(Path.GetTempPath(),"screenoff-proof-"+Guid.NewGuid().ToString("N")+".off");
+       try {
+           Check(!DisplayBackend.SaveOffProof(proofPath,onlyVirtual,()=>false) && !File.Exists(proofPath),
+               "a changed topology version prevents credential publication");
+           Check(DisplayBackend.SaveOffProof(proofPath+".plan",onlyVirtual) && File.Exists(proofPath+".plan"),
+               "the pre-APPLY managed route plan is persisted before screen turn-off");
+           Check(DisplayBackend.SaveOffProof(proofPath,onlyVirtual) && DisplayBackend.SaveOffProof(proofPath,plannedFallback),
+               "a newer verified off proof atomically replaces the earlier proof");
+           Check(DisplayBackend.PublishOffProofReady(proofPath) && File.Exists(proofPath+".ready"),
+               "only a post-version-check ready marker exposes the proof to the watchdog");
+           using(var replacementStream=new FileStream(proofPath,FileMode.Open,FileAccess.Read,FileShare.Read)) {
+               var stored=DisplayBackend.ReadSnapshot(replacementStream,true);
+               Check(stored.Paths[0].Target.Refresh.Numerator==plannedFallback.Paths[0].Target.Refresh.Numerator &&
+                   stored.Modes[2].Desktop.Clip.Right==plannedFallback.Modes[2].Desktop.Clip.Right,
+                   "replacement proof contains the newer topology rather than the stale snapshot");
+           }
+       } finally {
+           try{if(File.Exists(proofPath+".ready"))File.Delete(proofPath+".ready");}catch{}
+           try{if(File.Exists(proofPath+".plan"))File.Delete(proofPath+".plan");}catch{}
+           try{if(File.Exists(proofPath))File.Delete(proofPath);}catch{}
+       }
+       Check(!DisplayBackend.CanSealDeferredOffProof("proof",1,2,plannedFallback,onlyVirtual),
+           "a delayed read cannot seal after a newer topology notification");
+       plannedFallback.DevicePaths=new[]{"foreign"};
+       Check(!DisplayBackend.MatchesDeferredManagedOff(plannedFallback,onlyVirtual),
+           "a delayed read still rejects a different managed route");
+   }
+   var physicalPaths = (DisplayBackend.PathInfo[])output.Current.Paths.Clone();
+   physicalPaths[0].Flags |= DisplayBackend.VirtualMode; physicalPaths[0].Source.ModeIndex = 0xffff;
+   physicalPaths[0].Target.ModeIndex = 0x10002;
+   var originalDesktop = new DisplayBackend.Snapshot { Paths=physicalPaths, DevicePaths=output.Current.DevicePaths,
+       AdapterPaths=output.Current.AdapterPaths,Modes=new[]{output.Current.Modes[0],output.Current.Modes[1],desktopMode} };
+   var changedDesktop = new DisplayBackend.Snapshot { Paths=physicalPaths, DevicePaths=originalDesktop.DevicePaths,
+       AdapterPaths=originalDesktop.AdapterPaths,Modes=(DisplayBackend.ModeInfo[])originalDesktop.Modes.Clone() };
+   changedDesktop.Modes[2].Desktop.Region.Bottom++;
+   Check(!DisplayBackend.HasRestoredSnapshot(originalDesktop,changedDesktop),
+       "original desktop image region must match before releasing recovery ownership");
+   var profile = DisplaySetupProbe.FormatProfile("physical","adapter",1920,1080,120,1,"vdd","vdd-adapter","driver|1.2");
+   var scaled = DisplaySetupProbe.FormatProfile("physical","adapter",1920,1080,144,1,"vdd","vdd-adapter","driver|1.2");
+   Check(DisplayReadinessPolicy.DescribeChange(profile,scaled,false).Contains("缩放"),
+       "real nine-part fingerprint reports changed DPI");
+   var newTiming = new DisplayBackend.Snapshot{Paths=(DisplayBackend.PathInfo[])output.Current.Paths.Clone(),
+       Modes=output.Current.Modes,DevicePaths=output.Current.DevicePaths,AdapterPaths=output.Current.AdapterPaths};
+   newTiming.Paths[0].Target.Refresh.Numerator++;
+   int observations=0;
+   Check(DisplayBackend.ObserveOffOutput(output.Plan.Original,output.VirtualOnly,onlyVirtual,()=>observations++==0?output.Current:newTiming,()=>true)
+       ==DisplayBackend.OriginalOutput.ActiveWithDifferentLayout && observations==2,
+       "matching DPI proof cannot release recovery if CCD timing changed before the final readback");
+   ChangeDuringPreparation();
    var replaced=new DisplayBackend.Snapshot{Paths=both.Paths,Modes=both.Modes,DevicePaths=new[]{"another-physical","virtual"},AdapterPaths=both.AdapterPaths};
    Check(!DisplayBackend.HasOriginalPhysicalOutput(output.Plan.Original,output.VirtualOnly,replaced),"a different device with reused target id cannot trigger automatic retry");
    var readOnly=new Scene();int factories=0;var readOnlyAdapter=new DpiMatchedAutoSetup(readOnly,gate=>{factories++;throw new Exception("Read-only probe must not create a write-capable platform");});

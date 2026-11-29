@@ -10,6 +10,8 @@ namespace ScreenOffTray
     {
         internal bool IntroShown { get; private set; }
         internal string LastNoticeKey { get; private set; }
+        private long warningEpisode = 1;
+        private string offeredSceneWarning;
         // A persisted notice is not proof that the user saw this launch fail.
         // Wait for the first settled, presentable result before consuming this.
         private bool firstCheckPending = true;
@@ -20,11 +22,12 @@ namespace ScreenOffTray
             LastNoticeKey = lastNoticeKey ?? "";
         }
 
-        internal SetupNotice Observe(bool settled, bool ready, bool busy, string attentionKey)
+        internal SetupNotice Observe(bool settled, bool ready, bool busy, string attentionKey, bool acknowledgeQueued = true)
         {
             if (!settled || busy) return SetupNotice.None;
-            if (ready) { firstCheckPending = false; IntroShown = true; LastNoticeKey = ""; return SetupNotice.None; }
+            if (ready) { AcknowledgeVisibleState(true, ""); return SetupNotice.None; }
             string key = attentionKey ?? "";
+            if (!acknowledgeQueued) return NeedsAttention(key) ? SetupNotice.Attention : SetupNotice.None;
             if (!IntroShown) {
                 firstCheckPending = false; IntroShown = true; LastNoticeKey = key;
                 return SetupNotice.Introduction;
@@ -40,6 +43,24 @@ namespace ScreenOffTray
 
         internal void MarkIntroductionShown() { IntroShown = true; }
 
+        private bool NeedsAttention(string key)
+        { return !String.IsNullOrEmpty(key) && (firstCheckPending || LastNoticeKey != key); }
+
+        internal long OfferSceneWarning(string key)
+        {
+            if (!NeedsAttention(key)) return 0;
+            offeredSceneWarning = key;
+            return warningEpisode;
+        }
+
+        internal bool AcknowledgeSceneWarning(long episode)
+        {
+            if (episode != warningEpisode || !NeedsAttention(offeredSceneWarning)) return false;
+            AcknowledgeVisibleState(false, offeredSceneWarning);
+            offeredSceneWarning = null;
+            return true;
+        }
+
         // Closing the initial check means "later", including when its read-only
         // result has not arrived yet. This only dismisses presentation, never
         // marks the display profile ready. Verified readiness ends the episode.
@@ -50,6 +71,10 @@ namespace ScreenOffTray
         {
             firstCheckPending = false;
             IntroShown = true;
+            if (ready) {
+                ++warningEpisode;
+                offeredSceneWarning = null;
+            }
             LastNoticeKey = ready ? "" : (attentionKey ?? "");
         }
 

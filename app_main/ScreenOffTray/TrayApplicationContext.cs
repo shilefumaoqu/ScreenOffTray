@@ -45,7 +45,7 @@ namespace ScreenOffTray
         private bool SettingsOpen { get { return _settingsHost != null; } }
         private string _hotkeyLoadWarning;
         private string _settingsFailure;
-        private long _nextSetupCheck;
+        private DisplayScaleChanges _displayScaleChanges;
         private long _lastManualNoticeAt;
         private string _lastManualNotice;
         private int _timeoutMinutes;
@@ -82,14 +82,21 @@ namespace ScreenOffTray
             } catch (Exception ex) { _settingsFailure = ex.Message; }
             _setupPrompts = new SetupPromptPolicy(introShown, lastNotice, previouslyPrepared);
             // Cheap gate only. Native readiness work never runs inside the hook.
-            _session = new OledSession(delegate { return _migrationDone && !_exiting && !_savingSettings && !_savingWhitelist && !_updateApplying && _settingsFailure==null && _setup != null && _setup.IsReady; }, binding, ReadAutomaticProtection);
+            _session = new OledSession(delegate { return _migrationDone && !_exiting && !_savingSettings && !_savingWhitelist && !_updateApplying && _settingsFailure==null && _setup != null && _setup.IsReady; }, binding, ReadAutomaticProtection,
+                commit => _setup != null && _setup.TryCommitOff(commit),
+                () => _setup == null ? 0 : _setup.TopologyVersion,
+                (version, apply) => _setup != null && _setup.TryUseScene(version, apply));
             _setup = new DisplaySetupState(Post, PostSetupCompletion);
             _setup.RecoveryStopConfirmationAvailable += _session.TrackRecoveryStop;
             _session.ManualRequested = TurnOffDisplaysNow;
             _session.ShortcutInSettings = IsSettingsForeground;
             _session.PulseObserved = delegate {
+                if (_session.VerifiedOff) CheckOffOutput();
                 if (_exiting) TryFinishExit();
-                else { PollManualRequest(); PollDisplayRetry(); }
+                else {
+                    if (_migrationDone && !_session.IsBusy && !_setup.Preparing) _setup.CheckSettlingScene();
+                    PollManualRequest(); PollDisplayRetry();
+                }
             };
             _session.PhysicalObserved = delegate(InputKind kind,int id,bool injected) {
                 if(_manualOff.Observe(kind,id,injected)) Post(delegate { CompleteManualRequest(OffRequestResult.Cancelled); });
@@ -102,14 +109,14 @@ namespace ScreenOffTray
             _session.Problem += delegate(string message) { _trayIcon.ShowBalloonTip(5000, _text.Title, LocalizeSession(message), ToolTipIcon.Warning); };
             _session.ExitReady += delegate {_sessionExitReady=true;TryFinishExit();};
             _setup.Changed += SetupChanged;
+            _session.OffSceneRejected += ScreenOffSceneRejected;
             SystemEvents.DisplaySettingsChanged += DisplaySettingsChanged;
+            SystemEvents.SessionSwitch += DisplaySessionChanged;
+            _displayScaleChanges = new DisplayScaleChanges(() => DisplaySettingsChanged(null, EventArgs.Empty));
+            if (!_displayScaleChanges.Registered) _setup.DisableSceneNotifications();
             _timer = new Timer { Interval = 5000 };
             _timer.Tick += delegate {
-                CheckOffOutput();
                 RefreshAutomaticTiming();
-                if (!_session.IsBusy && !_setup.Preparing && !_exiting && _migrationDone && _autoClock.ElapsedMilliseconds >= _nextSetupCheck) {
-                    _nextSetupCheck = _autoClock.ElapsedMilliseconds+15000; _setup.Recheck();
-                }
                 CheckIdleState();
                 UpdateMenuState();
             };
@@ -150,9 +157,6 @@ namespace ScreenOffTray
             _view = new TrayMenu(_text, delegate { TurnOffDisplaysNow(false); }, TogglePause, ShowSettings, ExitApplication, 1F);
             _view.Menu.Opening += delegate(object sender, System.ComponentModel.CancelEventArgs args) {
                 if (!_session.IsBusy) RefreshAutomaticTiming();
-                if (!_session.IsBusy && !_setup.Preparing && _migrationDone && _autoClock.ElapsedMilliseconds >= _nextSetupCheck) {
-                    _nextSetupCheck = _autoClock.ElapsedMilliseconds+15000; _setup.Recheck();
-                }
                 UpdateMenuState();
                 // Opening the tray only exposes quick actions. The Settings item
                 // opens the independent Settings window only when requested.
@@ -173,6 +177,7 @@ namespace ScreenOffTray
         }
         private void SetupChanged()
         {
+            ObserveTrustedScene();
             PollManualRequest();
             if (_exiting) { RefreshSettingsPanel(); if (!_setup.Preparing) ContinueExit(); return; }
             ObserveExplicitPreparation();
@@ -187,25 +192,35 @@ namespace ScreenOffTray
         }
         private void DisplaySettingsChanged(object sender, EventArgs e)
         {
+            _setup.SignalTopologyChange();
+            if (_exiting) return;
+            // Own setup changes still invalidate old proofs, without interrupting
+            // the guarded setup transaction. Its completion schedules recheck.
+            if (_setup.Preparing) return;
             Post(delegate {
                 if (_exiting) return;
-                if (_session.IsBusy) { _session.RequestOffOutputCheck(); return; }
                 if (_setup.Preparing) return;
-                _setup.Invalidate(); if (_migrationDone) _setup.Recheck();
+                _setup.Invalidate();
+                _session.CancelUncommittedOff();
             });
         }
+        private void DisplaySessionChanged(object sender, SessionSwitchEventArgs e)
+        { DisplaySettingsChanged(sender, e); }
+
+        private void ScreenOffSceneRejected()
+        { _setup.Invalidate(); }
         private string SetupDetail(bool english)
         {
             // Keep a failed read-only check actionable instead of replacing its
             // cause with the generic "prepare first" sentence. Recovery and
             // cancellation messages keep their existing priority.
             string detail;
-            if (_setup.HasSettledResult && !_setup.IsReady && _setup.CanPrepareDisplay && !_setup.Preparing &&
+            if (!_setup.ScenePaused && _setup.HasSettledResult && !_setup.IsReady && _setup.CanPrepareDisplay && !_setup.Preparing &&
                 !_setup.WaitingForPreviousQuery && String.IsNullOrEmpty(_setup.LastPreparationError) &&
                 _setup.Result != null && String.IsNullOrEmpty(_setup.Result.Profile))
                 detail = LocalizeSession(_setup.Result.Detail(english),english);
             else detail = _setup.Detail(english);
-            if (_setup.CanPrepareDisplay && !_setup.IsReady && String.IsNullOrEmpty(_setup.LastPreparationError))
+            if (!_setup.ScenePaused && _setup.CanPrepareDisplay && !_setup.IsReady && String.IsNullOrEmpty(_setup.LastPreparationError))
                 detail += new UiText(english ? "en" : "zh-CN").Pick("\r\n每次准备都会重新识别，并按需匹配虚拟屏缩放；期间可能闪屏，补充模式时可能需要管理员确认。", "\r\nEach attempt rechecks the displays and matches virtual scaling if needed. The screen may flicker; adding a mode may require administrator confirmation.");
             return detail;
         }
@@ -363,7 +378,7 @@ namespace ScreenOffTray
                 _autoTimingState.IdleMilliseconds, _session.PhysicalIdleMilliseconds));
             if (!_migrationDone || !_setup.IsReady) {
                 if (!_migrationDone || !_setup.HasVerifiedProfile) ReleaseIdlePowerRequest();
-                if (_migrationDone && _setup.HasSettledResult && !_autoTimingState.Blocked &&
+                if (_migrationDone && !_setup.ScenePaused && _setup.HasSettledResult && !_autoTimingState.Blocked &&
                     ShouldTrigger(_paused, false, idleMilliseconds, _timeoutMinutes, false))
                     NotifyPreparationRequired(false);
                 return;
@@ -382,7 +397,8 @@ namespace ScreenOffTray
         {
             return !_exiting && !_savingSettings && !_savingWhitelist && !_updateApplying && _settingsFailure==null &&
                 (automatic ? !_paused && !SettingsOpen : !IsSettingsForeground()) && _displayOffSupported && _migrationDone &&
-                _setup.IsReady && _session.CanStartSession && _session.TryBegin(automatic);
+                _setup.IsReady && _session.CanStartSession &&
+                _session.TryBegin(automatic, _setup.CaptureOffSceneCheck(), _setup.TrustedOffProfile);
         }
         private void ReleaseIdlePowerRequest()
         {
@@ -394,7 +410,7 @@ namespace ScreenOffTray
             ObserveRetryResult();
             if (!_session.IsBusy) {
                 ReleaseIdlePowerRequest(); _triggeredForIdlePeriod = false;
-                if (!_exiting && _migrationDone) { _setup.Invalidate(); _setup.Recheck(); }
+                if (!_exiting && _migrationDone) _setup.Invalidate();
             }
             UpdateMenuState();
         }
@@ -412,6 +428,7 @@ namespace ScreenOffTray
             if (_savingSettings || _savingWhitelist || _updateApplying) return _text.Pick("设置或更新正在处理，请稍后再试。","Settings or an update is being processed. Try again shortly.");
             if (_settingsFailure != null) return _text.Pick("设置无法读取，请在设置中检查。","Settings could not be read. Open Settings to check.");
             if (!_migrationDone) return _text.Pick("设置正在初始化，请稍后再试。","Settings are initializing. Try again shortly.");
+            if (_setup.ScenePaused) return _setup.ScenePauseDetail(_text.English);
             if (IsSettingsForeground()) return _text.Pick("设置窗口在前台，请切回其他窗口再关屏。","Settings is in the foreground. Switch away before turning the display off.");
             return null;
         }
@@ -564,10 +581,12 @@ namespace ScreenOffTray
                 _setup.Preparing ? _text.Pick("正在自动准备显示…", "Preparing display settings…") :
                 _settingsFailure != null ? _text.Pick("设置无法读取 · 关屏已停用", "Settings unavailable · display off disabled") :
                 !_migrationDone ? _text.Pick("正在迁移设置 · 等待选择", "Migrating settings / awaiting choice") :
+                _setup.SceneSettling ? _text.Pick("正在核验显示…", "Checking displays…") :
+                _setup.ScenePaused ? _text.Pick("显示场景变化 · 关屏暂停", "Display scene changed · screen-off paused") :
                 !_setup.HasVerifiedProfile ? _text.Pick("关屏未启用", "Display off disabled") :
                 SettingsOpen && !_paused ? _text.Pick("设置中 · 自动关屏暂缓", "Settings open · auto off paused") :
                 AutoOffStatusText.Format(_autoTimingState, _timeoutMinutes, _text.English);
-            _runtimeSnapshot=new RuntimeSnapshot(++_snapshotVersion,status,_setup.IsReady,_setup.Checking,_setup.Preparing,
+            _runtimeSnapshot=new RuntimeSnapshot(++_snapshotVersion,status,_setup.IsReady,_setup.Checking || _setup.SceneSettling,_setup.Preparing,
                 _lastAudio,_playbackOptions,_autoTimingState,_session.PhysicalIdleMilliseconds,
                 String.Join("\r\n",new[]{_playbackWhitelistWarning,_playbackLimitWarning,((AudioMonitor)_audioMonitor).AuxiliaryWarning}).Trim());
             _view.Update(status, _paused,
@@ -624,6 +643,9 @@ namespace ScreenOffTray
             try {
                 _exitCleanup.Run(new[] {
                 new ExitCleanupStep("display_event", delegate { SystemEvents.DisplaySettingsChanged -= DisplaySettingsChanged; }),
+                new ExitCleanupStep("display_session_event", delegate { SystemEvents.SessionSwitch -= DisplaySessionChanged; }),
+                new ExitCleanupStep("display_scale_event", delegate { if (_displayScaleChanges != null) _displayScaleChanges.Dispose(); }),
+                new ExitCleanupStep("off_scene_event", delegate { _session.OffSceneRejected -= ScreenOffSceneRejected; }),
                 new ExitCleanupStep("setup_recovery_event", delegate { _setup.RecoveryStopConfirmationAvailable -= _session.TrackRecoveryStop; }),
                 new ExitCleanupStep("updates", delegate { _updates.Dispose(); }),
                 new ExitCleanupStep("audio_monitor", delegate { _audioMonitor.Dispose(); }),
