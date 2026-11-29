@@ -31,8 +31,11 @@ namespace ScreenOffTray.SettingsTransport
         public string StatusEn {get;set;}
         public bool Ready {get;set;}
         public bool Checking {get;set;}
+        public bool Settling {get;set;}
+        public long SceneWarningId {get;set;}
         public bool Preparing {get;set;}
         public bool CanPrepare {get;set;}
+        public bool CanRecheck {get;set;}
         public bool CanClose {get;set;}
         public bool Saving {get;set;}
         public bool SavingWhitelist {get;set;}

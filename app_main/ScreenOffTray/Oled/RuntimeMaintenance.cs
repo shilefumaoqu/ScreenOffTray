@@ -282,6 +282,10 @@ namespace OledPrototype
             return OwnedSnapshot.New(ownershipKey, path);
         }
 
+        internal static string OffProofPath(string recoveryPath) { return recoveryPath + ".off"; }
+        internal static string OffProofReadyPath(string recoveryPath) { return recoveryPath + ".off.ready"; }
+        internal static string OffProofPlanPath(string recoveryPath) { return recoveryPath + ".off.plan"; }
+
         // safeToArchive is a caller assertion: restored AND verified, or never APPLY.
         // No file IO occurs before stopped has successfully yielded true. Never use
         // Wait/Result on UI; this method catches stop/callback/IO errors and logs only.
@@ -334,6 +338,23 @@ namespace OledPrototype
                         catch { Report("snapshot_archive_preserved: catalog_failed_rollback_failed"); }
                         throw;
                     }
+                    try {
+                        string proof = OffProofPath(snapshot.Path);
+                        string proofReady = OffProofReadyPath(snapshot.Path);
+                        string proofPlan = OffProofPlanPath(snapshot.Path);
+                        if (File.Exists(proof)) {
+                            RuntimePaths.CheckFile(proof);
+                            if (File.Exists(proofReady)) {
+                                RuntimePaths.CheckFile(proofReady);
+                                File.Delete(proofReady);
+                            }
+                            File.Delete(proof);
+                        }
+                        if (File.Exists(proofPlan)) {
+                            RuntimePaths.CheckFile(proofPlan);
+                            File.Delete(proofPlan);
+                        }
+                    } catch (Exception ex) { Report("off_proof_cleanup_deferred: " + ex.GetType().Name); }
                     try { Prune(index, entries); }
                     catch (Exception ex) { Report("snapshot_cleanup_deferred: " + ex.GetType().Name); }
                     return true;

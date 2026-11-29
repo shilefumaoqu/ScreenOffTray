@@ -19,7 +19,7 @@ namespace ScreenOffTray
             if ((args.Length == 2 || args.Length == 3) && String.Equals(args[0], "--installation-check", StringComparison.OrdinalIgnoreCase))
                 return EntryMode.InstallationCheck;
             if (String.Equals(args[0], "--watchdog", StringComparison.OrdinalIgnoreCase))
-                return args.Length == 6 ? EntryMode.Watchdog : EntryMode.Invalid;
+                return args.Length == 6 || args.Length == 7 ? EntryMode.Watchdog : EntryMode.Invalid;
             if (String.Equals(args[0], "--recover", StringComparison.OrdinalIgnoreCase))
                 return args.Length == 2 ? EntryMode.Recover : EntryMode.Invalid;
             if (args.Length == 1 && String.Equals(args[0], "--check-display-off-support", StringComparison.OrdinalIgnoreCase))
@@ -42,7 +42,8 @@ namespace ScreenOffTray
                 Environment.ExitCode = InstallationDiagnostics.Run(args[1], args.Length == 3 ? args[2] : null);
                 return;
             }
-            // Recovery children must never contend for the tray's singleton mutex or create UI.
+            // Recovery children bypass tray startup. A managed watchdog keeps
+            // the existing instance object alive while it owns recovery.
             if (mode == EntryMode.Watchdog || mode == EntryMode.Recover)
             {
                 try {

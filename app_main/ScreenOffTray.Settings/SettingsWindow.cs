@@ -53,6 +53,14 @@ namespace ScreenOffTray.SettingsUi
         internal bool ShortcutEdited {get;set;}
 
         public bool IsCaptureFocused {get{return HotkeyInput.IsKeyboardFocusWithin && IsActive;}}
+        internal bool IsSetupNoticeVisible
+        {
+            get {
+                if(!IsActive || WindowState==WindowState.Minimized || !SetupNotice.IsVisible)return false;
+                double titleTop=NoticeTitle.TranslatePoint(new Point(0,0),PageScroll).Y;
+                return titleTop>=0 && titleTop+NoticeTitle.ActualHeight<=PageScroll.ViewportHeight;
+            }
+        }
         public int Minutes {get{int value;return Int32.TryParse(MinutesInput.Text,out value)?Math.Max(1,Math.Min(1440,value)):3;}}
         public int ProtectionMinutes {get{int value;return Int32.TryParse(ProtectionMinutesInput.Text,out value)?Math.Max(1,Math.Min(1440,value)):60;}}
         public string Shortcut {get{return HotkeyInput.Text;}}
@@ -128,7 +136,7 @@ namespace ScreenOffTray.SettingsUi
             {
                 string value;
                 if(StaticTranslations.TryGetValue(text.Text,out value))text.Text=value;
-                else if(text.Text=="版本 0.2.8 · Windows x64")text.Text="Version 0.2.8 · Windows x64";
+                else if(text.Text=="版本 0.2.10 · Windows x64")text.Text="Version 0.2.10 · Windows x64";
             }
             var control=root as ContentControl;
             if(control!=null && control.Content is string)
@@ -201,19 +209,24 @@ namespace ScreenOffTray.SettingsUi
             MigrationPanel.Visibility=migrationNeeded?Visibility.Visible:Visibility.Collapsed;ApplyBusy();
         }
 
-        public void ShowSetup(bool ready,bool checking,bool preparing,bool canPrepare,string detail,string diagnostics)
+        public void ShowSetup(bool ready,bool checking,bool preparing,bool canPrepare,string detail,string diagnostics,bool settling=false,bool canRecheck=false)
         {
-            SetupNotice.Visibility=ready && !preparing?Visibility.Collapsed:Visibility.Visible;
+            bool working=checking || settling || preparing;
+            SetupNotice.Visibility=migrationNeeded || preparing || (!ready && !settling)?Visibility.Visible:Visibility.Collapsed;
             NoticeTitle.Text=T("显示准备","Display preparation");
             NoticeBody.Text=migrationNeeded?T("发现不同的旧关闭时间，请选择要保留的值。","Previous timeouts differ. Choose the value to keep."):(detail??"");
             DiagnosticText.Text=diagnostics??"";
-            PrepareButton.IsEnabled=canPrepare && !checking && !preparing;
-            NoticeAction.IsEnabled=canPrepare && !checking && !preparing;
+            RecheckButton.IsEnabled=(ready || canRecheck) && !working;
+            NoticeAction.IsEnabled=canPrepare && !working;
             NoticeAction.Content=T("一键准备","Prepare");
             CancelPrepareButton.Visibility=preparing?Visibility.Visible:Visibility.Collapsed;
             if(ready){NoticeIconSurface.Background=(Brush)FindResource("Success");SetupNotice.Background=(Brush)FindResource("SuccessSurface");NoticeIcon.Text="✓";}
             else if(checking||preparing){NoticeIconSurface.Background=(Brush)FindResource("Warning");SetupNotice.Background=(Brush)FindResource("WarningSurface");NoticeIcon.Text="…";}
             else {NoticeIconSurface.Background=(Brush)FindResource("Warning");SetupNotice.Background=(Brush)FindResource("WarningSurface");NoticeIcon.Text="!";}
+            if(settling) {
+                SidebarStatusDot.Fill=(Brush)FindResource("Accent");
+                PrepareStateText.Foreground=(Brush)FindResource("Text2");
+            }
         }
 
         public void SetList(string[] paths)

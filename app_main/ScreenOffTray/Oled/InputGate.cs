@@ -64,6 +64,10 @@ namespace OledPrototype
 
         public InputDecision Handle(InputKind kind, int id, bool injected,
                                     long nowMilliseconds)
+        { return Handle(kind, id, injected, nowMilliseconds, true); }
+
+        internal InputDecision Handle(InputKind kind, int id, bool injected,
+                                    long nowMilliseconds, bool protectScene)
         {
             // Injected sequences never consume or create physical pairing state.
             if (injected) return Decision(false, false);
@@ -71,7 +75,7 @@ namespace OledPrototype
             Validate(kind, id);
             Tick(nowMilliseconds);
             if (kind == InputKind.Move || kind == InputKind.Wheel)
-                return Decision(phase != GatePhase.Awake, false);
+                return Decision(protectScene && phase != GatePhase.Awake, false);
 
             bool down = kind == InputKind.KeyDown || kind == InputKind.ButtonDown;
             if (!down)
@@ -80,20 +84,34 @@ namespace OledPrototype
                 bool mustDeliverUp = preHeld.Remove(id);
                 physicalHeld.Remove(id);
                 return Decision(!mustDeliverUp &&
-                                (wasBlocked || phase != GatePhase.Awake), false);
+                                (wasBlocked || (protectScene && phase != GatePhase.Awake)), false);
             }
 
             bool fresh = physicalHeld.Add(id);
-            if (phase == GatePhase.Awake && !blockedHeld.Contains(id))
+            if ((!protectScene || phase == GatePhase.Awake) && !blockedHeld.Contains(id))
             {
                 preHeld.Add(id);
                 return Decision(false, false);
             }
 
             blockedHeld.Add(id);
-            bool requestWake = phase == GatePhase.Armed && fresh;
+            bool requestWake = protectScene && phase == GatePhase.Armed && fresh;
             if (requestWake) phase = GatePhase.Waking;
             return Decision(true, requestWake);
+        }
+
+        internal void DeferWake()
+        {
+            if (phase == GatePhase.Waking) phase = GatePhase.Armed;
+        }
+
+        internal bool IsFreshWakePress(int id)
+        { return phase == GatePhase.Armed && !physicalHeld.Contains(id) && !blockedHeld.Contains(id); }
+
+        internal void ResumeOffProtection(long nowMilliseconds)
+        {
+            if (phase == GatePhase.Awake) phase = GatePhase.Guarding;
+            Tick(nowMilliseconds);
         }
 
         public void MarkDisplayOn(long nowMilliseconds)

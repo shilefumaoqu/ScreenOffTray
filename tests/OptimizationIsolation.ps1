@@ -63,7 +63,7 @@ $sources=foreach($node in $project.SelectNodes("//*[local-name()='Compile']")){
   }
  }
  if($relative -eq 'app_tools\Windows\DisplayBackend.cs'){
-  foreach($signature in @('public void TurnOff()','public void Restore()','public static void Recover(string path)','public void SaveRecovery(string path)')){$text=Deny-Body $text $signature}
+  foreach($signature in @('public void TurnOff()','internal bool TurnOff(Func<Action, bool> submit','public void Restore()','internal bool TryRestoreManaged(','internal static bool TryRecoverManaged(', 'public static void Recover(string path)','public void SaveRecovery(string path)')){$text=Deny-Body $text $signature}
   $text=Replace-Exact $text 'private static class Native' 'internal static class Native'
   $needle='internal static extern int SetDisplayConfig(uint pathCount, [In] PathInfo[] paths,'
   $text=Replace-Exact $text $needle 'internal static extern int ValidateDisplayConfigNative(uint pathCount, [In] PathInfo[] paths,'

@@ -44,6 +44,11 @@ namespace OledPrototype
             Phase = SessionPhase.Restoring;
             return true;
         }
+        internal void DeferRestore()
+        {
+            if (Phase != SessionPhase.Restoring) throw new InvalidOperationException("No restoration to defer.");
+            Phase = SessionPhase.Off;
+        }
         internal bool BeginRecovery()
         {
             if (Phase != SessionPhase.SwitchingOff && Phase != SessionPhase.Off && Phase != SessionPhase.Restoring) return false;
@@ -52,9 +57,10 @@ namespace OledPrototype
         }
         internal void Complete(long now, bool heldInput)
         {
-            idleEpoch = now;
+            RestartIdle(now);
             Phase = heldInput ? SessionPhase.Draining : SessionPhase.Awake;
         }
+        internal void RestartIdle(long now) { idleEpoch = now; }
         internal bool Drain(long now, bool heldInput)
         {
             if (Phase != SessionPhase.Draining || heldInput) return false;

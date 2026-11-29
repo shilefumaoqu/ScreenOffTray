@@ -1,9 +1,11 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Threading;
 using ScreenOffTray.SettingsTransport;
 
 namespace ScreenOffTray.SettingsUi
@@ -17,6 +19,7 @@ namespace ScreenOffTray.SettingsUi
         private static bool saving,closing,changingLanguage,closingFromBackend,disconnected,listChanging;
         private static string language;
         private static bool rendered,presented;
+        private static long announcedSceneWarning;
         [STAThread] private static int Main(string[] args)
         {
             if(args.Length!=5 || args[0]!="--connect")return 2;
@@ -41,7 +44,10 @@ namespace ScreenOffTray.SettingsUi
             application.Dispatcher.BeginInvoke(new Action(delegate {
                 if(window==null)return;
                 if(packet.Kind=="error"){window.SetError(packet.Error);return;}
-                if(packet.Kind=="reconnected"){client.Notify(new Packet{Kind="capture",Flag=window.IsCaptureFocused});return;}
+                if(packet.Kind=="reconnected"){
+                    client.Notify(new Packet{Kind="capture",Flag=window.IsCaptureFocused});
+                    announcedSceneWarning=0;AnnounceSetupNotice();return;
+                }
                 if(packet.Kind=="state"){
                     bool needsValues=state==null || state.Applied==null;
                     if(packet.State==null || (state!=null && packet.State.Version<=state.Version))return;
@@ -78,11 +84,30 @@ namespace ScreenOffTray.SettingsUi
             next.Closing+=Closing;
             next.Closed+=delegate {if(window==next && !changingLanguage){client.Notify(new Packet{Kind="capture",Flag=false});window=null;application.Shutdown();}};
             next.ContentRendered+=delegate {if(window==next){rendered=true;AnnouncePresented();}};
+            next.Activated+=delegate {AnnounceSetupNotice();};
+            next.SetupNotice.IsVisibleChanged+=delegate {AnnounceSetupNotice();};
+            next.PageScroll.ScrollChanged+=delegate {AnnounceSetupNotice();};
             if(draft!=null)ApplyValues(draft);else if(state!=null && state.Applied!=null)ApplyValues(state.Applied);
             if(state!=null)Present();else{next.SetBusy(true,true);next.SetStatus("正在读取设置… / Loading settings…","","","");}next.Show();if(previous!=null)previous.Close();
         }
         private static void AnnouncePresented()
-        {if(!presented && rendered && state!=null && window!=null){presented=true;client.Notify(new Packet{Kind="shown"});}}
+        {
+            if(!presented && rendered && state!=null && window!=null){presented=true;client.Notify(new Packet{Kind="shown"});}
+            AnnounceSetupNotice();
+        }
+        private static void AnnounceSetupNotice()
+        {
+            var shownWindow=window;
+            long warning=state==null?0:state.SceneWarningId;
+            if(disconnected || !rendered || shownWindow==null || warning==0 || announcedSceneWarning==warning)return;
+            shownWindow.Dispatcher.BeginInvoke(DispatcherPriority.Loaded,new Action(async delegate {
+                if(disconnected || window!=shownWindow || state.SceneWarningId!=warning || !shownWindow.IsSetupNoticeVisible || announcedSceneWarning==warning)return;
+                announcedSceneWarning=warning;
+                try { await client.Command(new Packet{Kind="setupNoticeShown",State=new ViewState{SceneWarningId=warning}}); }
+                catch(IOException) { }
+                catch(OperationCanceledException) { }
+            }));
+        }
         private static FormValues Draft()
         {return new FormValues{Minutes=window.Minutes,Hotkey=window.Shortcut,HotkeyEdited=window.ShortcutEdited,Language=window.UiLanguage,Startup=window.Startup,AutomaticUpdates=window.Updates,LimitEnabled=window.Cap,LimitMinutes=window.ProtectionMinutes,InterfaceTheme=window.InterfaceTheme};}
         private static void ApplyValues(FormValues values)
@@ -95,7 +120,7 @@ namespace ScreenOffTray.SettingsUi
             window.SetPlaybackState(state.PlaybackLimitReached,state.UserPaused);
             window.SetList(state.Whitelist??new string[0]);window.SetSources(state.Sources,state.AudioKnown);window.SetUpdate(en?state.UpdateEn:state.UpdateZh,state.UpdateAvailable,state.UpdatePhase,state.UpdatePercent,state.UpdateCanDownload);
             window.SetMigrationChoices(state.MigrationChoices);window.SetListBusy(listChanging || state.SavingWhitelist);
-            window.ShowSetup(state.Ready,state.Checking,state.Preparing,state.CanPrepare,en?state.DetailEn:state.DetailZh,state.Diagnostics);
+            window.ShowSetup(state.Ready,state.Checking,state.Preparing,state.CanPrepare,en?state.DetailEn:state.DetailZh,state.Diagnostics,state.Settling,state.CanRecheck);
             if(disconnected)window.SetDisconnected();else window.SetBusy(saving || state.Saving || state.Applied==null,state.Applied==null);
         }
         private static async void ChooseMigration(int minutes)

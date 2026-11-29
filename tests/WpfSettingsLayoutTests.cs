@@ -57,6 +57,27 @@ internal static class WpfSettingsLayoutTests
                 Check(Field<ComboBox>(window,"WhitelistCombo").Items.Count==10,tag+" renders all ten allowlist entries");
                 Check(Field<Border>(window,"FooterBar").ActualHeight>0,tag+" keeps a fixed footer");
                 Check(Field<Button>(window,"SaveButton").IsVisible && Field<Button>(window,"CancelButton").IsVisible,tag+" keeps save and cancel visible");
+                var setupNotice=Field<Border>(window,"SetupNotice");
+                window.SetStatus(english?"Checking displays…":"正在核验显示…","","","");
+                window.ShowSetup(false,false,false,false,"Checking display conditions","previous preparation succeeded",true);
+                Check(setupNotice.Visibility==Visibility.Collapsed && !Field<Button>(window,"NoticeAction").IsEnabled &&
+                    Field<TextBlock>(window,"PrepareStateText").Foreground==window.FindResource("Text2") as Brush,
+                    tag+" keeps the warning hidden during normal verification");
+                window.ShowSetup(false,true,false,false,"Display-scale notifications are unavailable","Scale notification error");
+                Check(setupNotice.Visibility==Visibility.Visible && Field<TextBlock>(window,"NoticeBody").Text.Contains("unavailable"),
+                    tag+" keeps known faults visible during a read-only check");
+                window.ShowSetup(false,false,false,false,"The trusted layout differs","mismatch");
+                Check(setupNotice.Visibility==Visibility.Visible && Field<TextBlock>(window,"NoticeIcon").Text=="!",
+                    tag+" still shows attention for a completed mismatching check");
+                window.ShowSetup(false,false,false,false,"The virtual endpoint is unavailable","unavailable",false,true);
+                Check(Field<Button>(window,"RecheckButton").IsEnabled && !Field<Button>(window,"NoticeAction").IsEnabled,
+                    tag+" keeps read-only recheck independent from the preparation gate");
+                window.ShowSetup(true,false,false,false,"Ready","");
+                int rechecks=0, preparations=0;
+                window.RecheckRequested+=delegate{rechecks++;};window.PrepareRequested+=delegate{preparations++;};
+                var recheck=Field<Button>(window,"RecheckButton");
+                recheck.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Check(recheck.IsEnabled && rechecks==1 && preparations==0,tag+" rechecks without starting preparation");
                 Check(Field<StackPanel>(window,"PlayingRows").Children.Count>0,tag+" renders the isolated current playback row");
                 var summary=Field<TextBlock>(window,"PlaybackSummary");
                 Check(summary.Text.Contains(english?"add an app":"加入白名单后"),tag+" does not claim an unlisted playing app is protected");

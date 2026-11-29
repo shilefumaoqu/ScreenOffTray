@@ -200,12 +200,14 @@ namespace ScreenOffTray.Tests
                 }
             }
             var current = new DisplaySetupResult { PhysicalOnly = true, Compatible = true, Profile = "old-profile" };
-            var ev = new Evidence(); var callbacks = new ConcurrentQueue<Action>();
-            using (var state = new DisplaySetupState(a => callbacks.Enqueue(a), ev, () => { throw new Exception("no platform"); }, () => current)) {
-                state.Recheck(); Pump(callbacks, () => state.HasSettledResult); Check(state.IsReady, "saved same-profile evidence can be reused before physical change");
-                state.Invalidate(); current = new DisplaySetupResult { PhysicalOnly = true, Compatible = true, Profile = "new-1080x1920-rotation2" };
+            var ev = new Evidence(); var callbacks = new ConcurrentQueue<Action>(); var sceneClock = new Clock();
+            using (var state = new DisplaySetupState(a => callbacks.Enqueue(a), ev, () => { throw new Exception("no platform"); }, () => current, sceneClock, new Scheduler())) {
                 state.Recheck(); Pump(callbacks, () => state.HasSettledResult);
-                Check(!state.IsReady && !state.CanComplete && ev.Value.Completed == "", "existing display-change invalidate/recheck rejects old dimensions and rotation evidence");
+                sceneClock.Value += 2000; state.CheckSettlingScene(); Pump(callbacks, () => state.IsReady);
+                Check(state.IsReady, "saved same-profile evidence can be reused after the display settles");
+                state.Invalidate(); current = new DisplaySetupResult { PhysicalOnly = true, Compatible = true, Profile = "new-1080x1920-rotation2" };
+                sceneClock.Value += 2000; state.CheckSettlingScene(); Pump(callbacks, () => state.HasSettledResult);
+                Check(!state.IsReady && !state.CanComplete && ev.Value.Completed == "old-profile", "new dimensions and rotation pause off while preserving completed evidence");
             }
         }
         static void ReviewFixTests(string temporary)

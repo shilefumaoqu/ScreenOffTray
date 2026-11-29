@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -11,7 +12,7 @@ namespace OledPrototype
         private EventWaitHandle stop, pulse, arm, ready;
         private readonly GuardianLifetime lifetime;
 
-        internal Guardian(string recoveryFile, int trialSeconds)
+        internal Guardian(string recoveryFile, int trialSeconds, string trustedProfile = null)
         {
             lifetime = new GuardianLifetime(delegate { if (stop != null) stop.Set(); }, Cleanup, Program.Log);
             try {
@@ -24,7 +25,8 @@ namespace OledPrototype
                     Process child = Process.Start(new ProcessStartInfo {
                         FileName = me.MainModule.FileName,
                         Arguments = "--watchdog " + me.Id + " " + me.StartTime.ToUniversalTime().Ticks + " " +
-                            Quote(recoveryFile) + " " + Quote(name) + " " + trialSeconds,
+                            Quote(recoveryFile) + " " + Quote(name) + " " + trialSeconds +
+                            (trustedProfile == null ? "" : " " + Quote(trustedProfile)),
                         UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden
                     });
                     if (child == null) throw new InvalidOperationException("恢复进程未启动，取消关屏。");
@@ -97,7 +99,7 @@ namespace OledPrototype
 
         internal static int Run(string[] args)
         {
-            if (args.Length != 6) return 2;
+            if (args.Length != 6 && args.Length != 7) return 2;
             int pid = Int32.Parse(args[1]), seconds = Int32.Parse(args[5]);
             long startTicks = Int64.Parse(args[2]);
             string snapshot = args[3], name = args[4];
@@ -105,6 +107,7 @@ namespace OledPrototype
             using (EventWaitHandle pulse = EventWaitHandle.OpenExisting(name + ".pulse"))
             using (EventWaitHandle arm = EventWaitHandle.OpenExisting(name + ".arm"))
             using (EventWaitHandle ready = EventWaitHandle.OpenExisting(name + ".ready"))
+            using (Mutex trayInstance = args.Length == 7 ? Mutex.OpenExisting(ScreenOffTray.Program.MutexName) : null)
             {
                 Process parent = null;
                 try {
@@ -136,6 +139,7 @@ namespace OledPrototype
                         if (!trialExpired && !hung && !exited) continue;
                         return RecoveryTermination.Run(exact, pid, startTicks, cancellation, delegate {
                             if (cancellation.Requested) return 0;
+                            if (trayInstance != null) return RecoverOwned(snapshot, args[6], cancellation, trayInstance);
                             try {
                                 DisplayBackend.Recover(snapshot);
                                 Program.Log(trialExpired ? "trial_timeout_recovery_verified" : "watchdog_recovery_verified");
@@ -152,6 +156,79 @@ namespace OledPrototype
                     }
                 } finally { if (parent != null) parent.Dispose(); }
             }
+        }
+
+        private static int RecoverOwned(string path, string trustedProfile, IRecoveryStop stop, Mutex trayInstance)
+        {
+            // The child held a handle before acknowledging Ready, so another
+            // launch cannot recreate the instance object after the pinned parent dies.
+            try {
+                if (!trayInstance.WaitOne(0)) throw new InvalidOperationException("The tray instance mutex is still owned.");
+            } catch (AbandonedMutexException) { }
+            try {
+                DisplayBackend.Snapshot snapshot;
+                using (var file = File.OpenRead(path)) snapshot = DisplayBackend.ReadSnapshot(file);
+                DisplayBackend.Snapshot off = null;
+                DisplayBackend.Snapshot plannedOffLayout = null;
+                string proof = RuntimeMaintenance.OffProofPath(path);
+                string proofReady = RuntimeMaintenance.OffProofReadyPath(path);
+                string proofPlan = RuntimeMaintenance.OffProofPlanPath(path);
+                if (File.Exists(proof) && File.Exists(proofReady)) {
+                    try {
+                        string expectedHash = File.ReadAllText(proofReady).Trim();
+                        string actualHash = DisplayBackend.FileSha256(proof);
+                        if (!String.Equals(expectedHash, actualHash, StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidDataException("off proof hash differs from ready marker");
+                        using (var file = File.OpenRead(proof)) off = DisplayBackend.ReadSnapshot(file, true);
+                    }
+                    catch (Exception ex) { Program.Log("watchdog_off_proof_unreadable: " + ex.Message); }
+                }
+                if (File.Exists(proofPlan)) {
+                    try {
+                        using (var file = File.OpenRead(proofPlan)) plannedOffLayout = DisplayBackend.ReadSnapshot(file, true);
+                    } catch (Exception ex) { Program.Log("watchdog_off_plan_unreadable: " + ex.Message); }
+                }
+                long originalSince = -1;
+                bool applied = false;
+                int applyAttempts = 0;
+                string lastFailure = null;
+                if (off == null && plannedOffLayout == null) Program.Log("watchdog_waiting_for_original_scene; no_off_layout");
+                do {
+                    if (stop.Requested) return 0;
+                    int wait = 15000;
+                    try {
+                        bool original = DisplayBackend.IsOriginalActive(snapshot, () =>
+                            ScreenOffTray.DisplaySetupState.MatchesOffScene(trustedProfile, ScreenOffTray.DisplaySetupProbe.Probe()));
+                        if (original) {
+                            long now = stop.Milliseconds;
+                            if (originalSince >= 0 && now - originalSince >= 2000 && !stop.Requested) {
+                                Program.Log(applied ? "watchdog_recovery_verified" : "watchdog_original_already_restored");
+                                return 0;
+                            }
+                            if (originalSince < 0) originalSince = now;
+                            wait = 2000;
+                        } else {
+                            originalSince = -1;
+                            if (applyAttempts < 3) {
+                                bool strictApplied = false;
+                                if (off != null)
+                                    strictApplied = DisplayBackend.TryRecoverManaged(snapshot, off, () => stop.Requested, () => applyAttempts++);
+                                if (!strictApplied && plannedOffLayout != null)
+                                    strictApplied = DisplayBackend.TryRecoverPlanned(snapshot, plannedOffLayout, () => stop.Requested, () => applyAttempts++);
+                                applied = applied || strictApplied;
+                                if (applied) wait = 2000;
+                            }
+                        }
+                        lastFailure = null;
+                    } catch (Exception ex) {
+                        originalSince = -1;
+                        if (lastFailure != ex.Message) Program.Log("watchdog_owned_scene_check_failed: " + ex.Message);
+                        lastFailure = ex.Message;
+                    }
+                    if (stop.Wait(wait)) return 0;
+                } while (!stop.Requested);
+                return 0;
+            } finally { trayInstance.ReleaseMutex(); }
         }
     }
 }

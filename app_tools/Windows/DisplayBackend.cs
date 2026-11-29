@@ -3,7 +3,9 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 using Microsoft.Win32;
 
 namespace OledPrototype
@@ -109,6 +111,11 @@ namespace OledPrototype
                 // and final topology recheck have succeeded.
                 original = baseline;
                 prepared = plan;
+                managedOff = null;
+                pendingOffPlan = null;
+                pendingOffProof = null;
+                deferredProofSealedVersion = long.MinValue;
+                deferredProofFailover = false;
                 offAttempted = false;
                 restoredVerified = false;
             }
@@ -158,6 +165,37 @@ namespace OledPrototype
 
         public void TurnOff()
         {
+            TurnOff(apply => { apply(); return true; });
+        }
+
+        private Snapshot managedOff;
+        private Snapshot pendingOffPlan;
+        private string pendingOffProof;
+        private long deferredProofSealedVersion = long.MinValue;
+        private long deferredProofSealToken;
+        private bool deferredProofFailover;
+        internal bool NeedsDeferredOffProofSeal(long topologyVersion)
+        { lock (sync) return pendingOffProof != null && deferredProofSealedVersion != topologyVersion; }
+        internal long BeginDeferredOffProofSeal() { lock (sync) return ++deferredProofSealToken; }
+        internal void EnableDeferredOffProofFailover()
+        { lock (sync) if (pendingOffProof != null) deferredProofFailover = true; }
+        internal void CancelDeferredOffProofSeal(long token)
+        { lock (sync) if (deferredProofSealToken == token) ++deferredProofSealToken; }
+        private bool IsDeferredOffProofSealCurrent(long token)
+        { lock (sync) return deferredProofSealToken == token; }
+
+        internal void CompleteManagedRestoreEvidence()
+        {
+            lock (sync) {
+                pendingOffPlan = null;
+                pendingOffProof = null;
+                deferredProofSealedVersion = long.MinValue;
+                deferredProofFailover = false;
+            }
+        }
+
+        internal bool TurnOff(Func<Action, bool> submit, string proof = null, Func<long> topologyVersion = null)
+        {
             lock (sync)
             {
                 RequireSnapshot();
@@ -168,30 +206,80 @@ namespace OledPrototype
                 Plan current = BuildPlan(original, ReadRoutes(Query(QueryAll)), prepared.DevicePath);
                 ValidatePlan(current);
                 VerifySnapshot(original, CaptureActive());
-                offAttempted = true;
-                restoredVerified = false;
-                try
-                {
+                Snapshot expected = new Snapshot { Paths = current.Paths, Modes = current.Modes,
+                    DevicePaths = new[] { current.DevicePath }, AdapterPaths = new[] { current.AdapterPath } };
+                ValidateOffProof(expected);
+                if (proof != null) {
+                    if (!SaveOffProof(proof + ".plan", expected))
+                        throw new IOException("无法写入关屏恢复计划，未执行关屏。");
+                }
+                if (!submit(delegate {
+                    offAttempted = true;
+                    restoredVerified = false;
+                    prepared = current;
                     Set(current.Paths, current.Modes, BaseSetFlags | ApplyFlag |
                         (current.AllowModeChanges ? AllowChanges : 0), "切换到指定virtual-only拓扑");
-                    VerifyOff(current, CaptureActive());
-                    prepared = current;
+                })) return false;
+                // Keep the submitted plan as an in-memory recovery target until
+                // a readback can prove the exact active layout. A transient CCD
+                // failure must not turn the managed off scene into an external one.
+                managedOff = expected;
+                pendingOffPlan = expected;
+                pendingOffProof = proof;
+                deferredProofSealedVersion = long.MinValue;
+                // A failed APPLY/readback keeps the snapshot with the session
+                // and its guard. Recovery must acquire its own scene permission.
+                Snapshot actual = null;
+                Exception last = null;
+                long sealVersion = 0;
+                for (int attempt = 0; attempt < 4; attempt++) {
+                    try {
+                        long readVersion = topologyVersion == null ? 0 : topologyVersion();
+                        actual = CaptureActive();
+                        VerifyOff(current, actual);
+                        if (topologyVersion != null && topologyVersion() != readVersion)
+                            throw new InvalidOperationException("显示拓扑在关屏回读期间发生变化。");
+                        sealVersion = readVersion;
+                        last = null;
+                        break;
+                    } catch (Exception ex) {
+                        last = ex;
+                        if (attempt < 3) Thread.Sleep(250);
+                    }
                 }
-                catch (Exception operationError)
-                {
-                    Exception recoveryError = null;
-                    try { RestoreCore(original); restoredVerified = true; }
-                    catch (Exception ex) { recoveryError = ex; }
-                    string message = "virtual-only切换/回读失败：" + operationError.Message +
-                        (recoveryError == null ? "；已应用原快照并回读核验恢复，快照仍保留。" :
-                         "；原快照恢复也失败：" + recoveryError.Message + "；保留恢复快照，请交给看门狗处理。");
-                    throw new InvalidOperationException(message, recoveryError == null ? operationError :
-                        new AggregateException(operationError, recoveryError));
+                if (last != null) throw new InvalidOperationException("关屏后暂时无法回读显示布局，等待只读复核。", last);
+                if (proof != null) {
+                    if (!MatchesManagedRoute(expected, actual))
+                        throw new InvalidOperationException("关屏后回读的路径、方向或显示缩放与计划不一致。");
+                    ValidateOffProof(actual);
+                    bool saved = false;
+                    string proofHash = null;
+                    try {
+                        saved = SaveOffProofWithHash(proof, actual,
+                            topologyVersion == null ? (Func<bool>)null : () => topologyVersion() == sealVersion,
+                            out proofHash);
+                    } catch (Exception ex) {
+                        System.Diagnostics.Trace.WriteLine("off_proof_initial_save_failed: " + ex.Message);
+                    }
+                    if (saved && topologyVersion != null && topologyVersion() != sealVersion) {
+                        try { File.Delete(proof); } catch (IOException) { }
+                        catch (UnauthorizedAccessException) { }
+                        saved = false;
+                    }
+                    if (saved && !PublishOffProofReady(proof, null, proofHash)) saved = false;
+                    if (saved) {
+                        managedOff = actual;
+                        pendingOffProof = null;
+                        pendingOffPlan = null;
+                    }
                 }
+                return true;
             }
         }
 
-        internal Func<bool> CreateOffObservation()
+        internal enum OriginalOutput { ManagedOff, ManagedOffUnsealed, External, ActiveWithDifferentLayout, Restored }
+
+        internal Func<OriginalOutput> CreateOffObservation(Func<bool> verifyScene, Func<long> topologyVersion)
         {
             lock (sync)
             {
@@ -199,8 +287,194 @@ namespace OledPrototype
                 Plan expected = prepared;
                 // The query uses the captured plan with no instance lock. A
                 // slow display driver must not delay Restore or its watchdog.
-                return delegate { return HasOriginalPhysicalOutput(baseline, expected, CaptureActive()); };
+                return delegate {
+                    Snapshot off;
+                    Snapshot pendingPlan;
+                    bool deferred;
+                    bool failover;
+                    lock (sync) {
+                        off = managedOff;
+                        deferred = pendingOffProof != null;
+                        pendingPlan = pendingOffPlan;
+                        failover = deferredProofFailover;
+                    }
+                    Snapshot current = CaptureActive();
+                    if (deferred && failover && MatchesDeferredManagedOff(pendingPlan, current))
+                        return OriginalOutput.ManagedOff;
+                    if (deferred && NeedsDeferredOffProofSeal(topologyVersion()) &&
+                        (MatchesManagedOff(off, current) || MatchesDeferredManagedOff(pendingPlan, current)))
+                        return OriginalOutput.ManagedOffUnsealed;
+                    OriginalOutput output = ObserveOffOutput(baseline, expected, off, current, CaptureActive, verifyScene);
+                    if (output != OriginalOutput.ManagedOff && deferred &&
+                        NeedsDeferredOffProofSeal(topologyVersion()) && MatchesDeferredManagedOff(pendingPlan, current))
+                        output = OriginalOutput.ManagedOffUnsealed;
+                    return output;
+                };
             }
+        }
+
+        internal bool TrySealDeferredOffProof(long expectedTopologyVersion, Func<long> currentTopologyVersion,
+            long sealToken)
+        {
+            string proof;
+            Snapshot expected;
+            lock (sync) {
+                proof = pendingOffProof;
+                expected = pendingOffPlan;
+            }
+            if (proof == null || expected == null || !IsDeferredOffProofSealCurrent(sealToken) ||
+                currentTopologyVersion() != expectedTopologyVersion) return false;
+            Snapshot current = CaptureActive();
+            if (!IsDeferredOffProofSealCurrent(sealToken) ||
+                !CanSealDeferredOffProof(proof, expectedTopologyVersion, currentTopologyVersion(), expected, current)) return false;
+            Func<bool> canPublish = () => IsDeferredOffProofSealCurrent(sealToken) &&
+                currentTopologyVersion() == expectedTopologyVersion;
+            bool saved;
+            string proofHash;
+            try {
+                saved = SaveOffProofWithHash(proof, current, canPublish, out proofHash);
+            } catch (Exception ex) {
+                System.Diagnostics.Trace.WriteLine("off_proof_deferred_save_failed: " + ex.Message);
+                return false;
+            }
+            if (!saved) return false;
+            if (!PublishOffProofReady(proof, canPublish, proofHash) ||
+                !canPublish()) {
+                return false;
+            }
+            lock (sync) {
+                if (!canPublish() || pendingOffProof != proof || deferredProofSealToken != sealToken) {
+                    return false;
+                }
+                managedOff = current;
+                deferredProofSealedVersion = expectedTopologyVersion;
+                pendingOffPlan = null;
+                pendingOffProof = null;
+                deferredProofFailover = false;
+                return true;
+            }
+        }
+
+        internal static bool CanSealDeferredOffProof(string proof, long expectedTopologyVersion,
+            long currentTopologyVersion, Snapshot expected, Snapshot current)
+        {
+            return proof != null && expected != null && expectedTopologyVersion == currentTopologyVersion &&
+                MatchesDeferredManagedOff(expected, current);
+        }
+
+        internal static OriginalOutput ObserveOffOutput(Snapshot baseline, Plan expected, Snapshot off, Func<Snapshot> capture, Func<bool> verifyScene)
+        {
+            Snapshot current = capture();
+            return ObserveOffOutput(baseline, expected, off, current, capture, verifyScene);
+        }
+
+        internal static OriginalOutput ObserveOffOutput(Snapshot baseline, Plan expected, Snapshot off, Snapshot current,
+            Func<Snapshot> capture, Func<bool> verifyScene)
+        {
+            if (MatchesManagedOff(off, current)) return OriginalOutput.ManagedOff;
+            if (!HasOriginalPhysicalOutput(baseline, expected, current)) return OriginalOutput.External;
+            // Effective DPI is independent of CCD timing. Bracket its
+            // scene proof with exact snapshots before releasing recovery.
+            if (!IsOriginalActive(baseline, current, capture, verifyScene))
+                return OriginalOutput.ActiveWithDifferentLayout;
+            return OriginalOutput.Restored;
+        }
+
+        // Normal wake can switch only from the output held by this off session.
+        // Read-only relinquishment of the original scene belongs to the observer.
+        internal bool TryRestoreManaged(Func<Func<bool>, bool> submit, Func<bool> current, Action applying)
+        {
+            lock (sync)
+            {
+                RequireSnapshot();
+                // No restore may consume an off proof that has not yet passed
+                // the delayed version-checked persistence boundary.
+                if (pendingOffProof != null && !deferredProofFailover) return false;
+                offAttempted = true;
+                restoredVerified = false;
+                Snapshot target = deferredProofFailover ? pendingOffPlan : managedOff;
+                Func<Snapshot,Snapshot,bool> matches = deferredProofFailover
+                    ? (Func<Snapshot,Snapshot,bool>)MatchesDeferredManagedOff : MatchesManagedOff;
+                return TryApplyManagedRestore(target, matches, CaptureActive, () => ValidateRestore(original),
+                    delegate { applying(); SetOriginal(original); }, submit, current);
+            }
+        }
+
+        internal static bool TryApplyManagedRestore(Snapshot off, Func<Snapshot> capture,
+            Action validate, Action apply, Func<Func<bool>, bool> submit, Func<bool> current)
+        {
+            return TryApplyManagedRestore(off, MatchesManagedOff, capture, validate, apply, submit, current);
+        }
+
+        private static bool TryApplyManagedRestore(Snapshot off, Func<Snapshot,Snapshot,bool> matches,
+            Func<Snapshot> capture, Action validate, Action apply, Func<Func<bool>, bool> submit, Func<bool> current)
+        {
+            if (!current() || !matches(off, capture())) return false;
+            validate();
+            // CCD has no conditional APPLY. Reconfirm after admission and
+            // reject a topology change reported during that final read.
+            return submit(delegate {
+                if (!current() || !matches(off, capture()) || !current()) return false;
+                apply();
+                return true;
+            });
+        }
+
+        internal static bool MatchesManagedOff(Snapshot off, Snapshot current)
+        {
+            if (!MatchesManagedRoute(off, current)) return false;
+            PathInfo expected = off.Paths[0], actual = current.Paths[0];
+            uint target = TargetIndex(expected);
+            if (target == Invalid || target == 0xffff) return false;
+            return SameRatio(expected.Target.Refresh, actual.Target.Refresh) &&
+                expected.Target.ScanLine == actual.Target.ScanLine &&
+                SameSignal(GetTarget(off, expected), GetTarget(current, actual)) &&
+                SameDesktopImage(off, expected, current, actual);
+        }
+
+        internal static bool MatchesDeferredManagedOff(Snapshot expected, Snapshot current)
+        {
+            if (!MatchesManagedRoute(expected, current)) return false;
+            try {
+                ValidateOffProof(current);
+                return true;
+            } catch (Exception) {
+                return false;
+            }
+        }
+
+        private static bool MatchesManagedRoute(Snapshot off, Snapshot current)
+        {
+            if (off == null) return false;
+            ValidateArrayShapes(current);
+            if (current.Paths.Length != 1 || !SameText(current.DevicePaths[0], off.DevicePaths[0]) ||
+                !SameText(current.AdapterPaths[0], off.AdapterPaths[0])) return false;
+            PathInfo expected = off.Paths[0], actual = current.Paths[0];
+            return SameRoute(expected, actual) && actual.Target.Available != 0 &&
+                actual.Target.Technology == expected.Target.Technology &&
+                actual.Target.Rotation == expected.Target.Rotation && actual.Target.Scaling == expected.Target.Scaling &&
+                SameSource(GetSource(off, expected), GetSource(current, actual));
+        }
+
+        internal static bool TryRecoverManaged(Snapshot snapshot, Snapshot off, Func<bool> cancelled, Action applying)
+        {
+            return TryApplyManagedRestore(off, CaptureActive, () => ValidateRestore(snapshot),
+                delegate { applying(); SetOriginal(snapshot); }, action => action(), () => !cancelled());
+        }
+
+        internal static bool TryRecoverPlanned(Snapshot snapshot, Snapshot off, Func<bool> cancelled, Action applying)
+        {
+            return TryApplyManagedRestore(off, MatchesDeferredManagedOff, CaptureActive, () => ValidateRestore(snapshot),
+                delegate { applying(); SetOriginal(snapshot); }, action => action(), () => !cancelled());
+        }
+
+        internal static bool IsOriginalActive(Snapshot snapshot, Func<bool> verifyScene)
+        { return IsOriginalActive(snapshot, CaptureActive(), CaptureActive, verifyScene); }
+
+        private static bool IsOriginalActive(Snapshot snapshot, Snapshot current, Func<Snapshot> capture, Func<bool> verifyScene)
+        {
+            return HasRestoredSnapshot(snapshot, current) &&
+                (verifyScene == null || (verifyScene() && HasRestoredSnapshot(snapshot, capture())));
         }
 
         public void Restore()
@@ -229,6 +503,7 @@ namespace OledPrototype
                 restoredVerified = true;
                 original = null;
                 prepared = null;
+                managedOff = null;
                 offAttempted = false;
             }
         }
@@ -241,6 +516,108 @@ namespace OledPrototype
                 snapshot = ReadSnapshot(stream);
             RestoreCore(snapshot);
             // Never delete or overwrite recovery evidence here.
+        }
+
+        internal static bool SaveOffProof(string path, Snapshot snapshot, Func<bool> canPublish = null)
+        {
+            string unused;
+            return SaveOffProofWithHash(path, snapshot, canPublish, out unused);
+        }
+
+        internal static bool SaveOffProofWithHash(string path, Snapshot snapshot, Func<bool> canPublish,
+            out string proofHash)
+        {
+            proofHash = null;
+            string temporary = path + ".tmp-" + Guid.NewGuid().ToString("N");
+            bool ownedTemporary = false;
+            try
+            {
+                using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write,
+                    FileShare.None, 4096, FileOptions.WriteThrough))
+                {
+                    ownedTemporary = true;
+                    WriteSnapshot(file, snapshot, true);
+                    file.Flush(true);
+                }
+                proofHash = FileSha256(temporary);
+                if (canPublish != null && !canPublish()) return false;
+                if (File.Exists(path)) {
+                    try { File.Replace(temporary, path, null); }
+                    catch (FileNotFoundException) { File.Move(temporary, path); }
+                } else File.Move(temporary, path);
+                ownedTemporary = false;
+                return true;
+            }
+            finally
+            {
+                if (ownedTemporary) {
+                    try { File.Delete(temporary); } catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
+            }
+        }
+
+        internal static bool PublishOffProofReady(string proofPath, Func<bool> canPublish = null, string proofHash = null)
+        {
+            string readyPath = proofPath + ".ready";
+            if (proofHash == null) proofHash = FileSha256(proofPath);
+            if (File.Exists(readyPath)) {
+                string existing = null;
+                try { existing = File.ReadAllText(readyPath).Trim(); } catch (IOException) { }
+                if (String.Equals(existing, proofHash, StringComparison.OrdinalIgnoreCase))
+                    return canPublish == null || canPublish();
+            }
+            string temporary = readyPath + ".tmp-" + Guid.NewGuid().ToString("N");
+            bool ownedTemporary = false;
+            try {
+                using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write,
+                    FileShare.None, 1, FileOptions.WriteThrough)) {
+                    ownedTemporary = true;
+                    byte[] marker = Encoding.ASCII.GetBytes(proofHash);
+                    file.Write(marker, 0, marker.Length);
+                    file.Flush(true);
+                }
+                if (canPublish != null && !canPublish()) return false;
+                if (File.Exists(readyPath)) {
+                    try { File.Replace(temporary, readyPath, null); }
+                    catch (FileNotFoundException) { File.Move(temporary, readyPath); }
+                } else File.Move(temporary, readyPath);
+                ownedTemporary = false;
+                if (canPublish != null && !canPublish()) {
+                    return false;
+                }
+                return true;
+            } catch (IOException) {
+                if (File.Exists(readyPath)) {
+                    string existing = null;
+                    try { existing = File.ReadAllText(readyPath).Trim(); } catch (IOException) { }
+                    return String.Equals(existing, proofHash, StringComparison.OrdinalIgnoreCase) &&
+                        (canPublish == null || canPublish());
+                }
+                System.Diagnostics.Trace.WriteLine("off_proof_ready_publish_failed");
+                return false;
+            } catch (UnauthorizedAccessException) {
+                System.Diagnostics.Trace.WriteLine("off_proof_ready_publish_failed");
+                return false;
+            } finally {
+                if (ownedTemporary) {
+                    try { File.Delete(temporary); } catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
+            }
+        }
+
+        internal static string FileSha256(string path)
+        {
+            using (var sha = SHA256.Create())
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+                4096, FileOptions.SequentialScan)) {
+                byte[] hash = sha.ComputeHash(stream);
+                StringBuilder text = new StringBuilder(hash.Length * 2);
+                foreach (byte value in hash)
+                    text.Append(value.ToString("X2", System.Globalization.CultureInfo.InvariantCulture));
+                return text.ToString();
+            }
         }
 
         private void RequireSnapshot()
@@ -432,6 +809,19 @@ namespace OledPrototype
             return matched;
         }
 
+        internal static bool HasRestoredSnapshot(Snapshot baseline, Snapshot current)
+        {
+            try {
+                VerifySnapshot(baseline, current);
+                foreach (PathInfo originalPath in baseline.Paths)
+                    foreach (PathInfo currentPath in current.Paths)
+                        if (SameRoute(originalPath, currentPath) && !SameDesktopImage(baseline, originalPath, current, currentPath))
+                            return false;
+                return true;
+            }
+            catch (InvalidOperationException) { return false; }
+        }
+
         internal static void VerifyOff(Plan plan, Snapshot current)
         {
             ValidateArrayShapes(current);
@@ -480,6 +870,12 @@ namespace OledPrototype
 
         private static void RestoreCore(Snapshot snapshot)
         {
+            ValidateRestore(snapshot);
+            ApplyRestore(snapshot);
+        }
+
+        private static void ValidateRestore(Snapshot snapshot)
+        {
             ValidateSnapshot(snapshot);
             List<Route> all = ReadRoutes(Query(QueryAll));
             for (int i = 0; i < snapshot.Paths.Length; i++)
@@ -493,9 +889,16 @@ namespace OledPrototype
                     snapshot.DevicePaths[i] + "；拒绝将旧快照应用到其他设备。");
             }
             Set(snapshot.Paths, snapshot.Modes, BaseSetFlags | ValidateFlag, "校验原快照恢复");
-            Set(snapshot.Paths, snapshot.Modes, BaseSetFlags | ApplyFlag, "应用原path+mode快照恢复");
+        }
+
+        private static void ApplyRestore(Snapshot snapshot)
+        {
+            SetOriginal(snapshot);
             VerifySnapshot(snapshot, CaptureActive());
         }
+
+        private static void SetOriginal(Snapshot snapshot)
+        { Set(snapshot.Paths, snapshot.Modes, BaseSetFlags | ApplyFlag, "应用原path+mode快照恢复"); }
 
         private static Snapshot CaptureActive()
         {
@@ -667,6 +1070,25 @@ namespace OledPrototype
         {
             return GetMode(snapshot, TargetIndex(path), 2, path.Target.Adapter, path.Target.Id).Target;
         }
+
+        private static uint DesktopIndex(PathInfo path)
+        { return (path.Flags & VirtualMode) != 0 ? path.Target.ModeIndex & 0xffff : 0xffff; }
+
+        private static DesktopImage GetDesktopImage(Snapshot snapshot, uint index)
+        {
+            if (index >= snapshot.Modes.Length || snapshot.Modes[index].InfoType != 3)
+                throw new InvalidOperationException("desktop-image mode索引越界或类型错误。");
+            return snapshot.Modes[index].Desktop;
+        }
+
+        private static bool SameDesktopImage(Snapshot a, PathInfo first, Snapshot b, PathInfo second)
+        {
+            uint left = DesktopIndex(first), right = DesktopIndex(second);
+            if (left == 0xffff || right == 0xffff) return left == right;
+            DesktopImage x = GetDesktopImage(a, left), y = GetDesktopImage(b, right);
+            return x.SourceWidth == y.SourceWidth && x.SourceHeight == y.SourceHeight &&
+                x.Region.Equals(y.Region) && x.Clip.Equals(y.Clip);
+        }
         private static ModeInfo GetMode(Snapshot snapshot, uint index, uint type, Luid adapter, uint id)
         {
             if (index == Invalid || index == 0xffff || index >= snapshot.Modes.Length)
@@ -724,10 +1146,22 @@ namespace OledPrototype
                 throw new InvalidOperationException("第一版要求恰好一个原active物理target，另可含一个指定虚拟target。");
         }
 
-        internal static void WriteSnapshot(Stream stream, Snapshot snapshot)
+        private static void ValidateOffProof(Snapshot snapshot)
+        {
+            ValidateArrayShapes(snapshot);
+            if (snapshot.Paths.Length != 1 || snapshot.Paths[0].Target.Available == 0)
+                throw new InvalidDataException("关屏凭据必须包含唯一可用的输出。");
+            PathInfo path = snapshot.Paths[0];
+            GetTarget(snapshot, path);
+            uint desktop = DesktopIndex(path);
+            if (desktop != 0xffff) GetDesktopImage(snapshot, desktop);
+        }
+
+        internal static void WriteSnapshot(Stream stream, Snapshot snapshot, bool offProof = false)
         {
             CheckLayout();
-            ValidateSnapshot(snapshot);
+            if (offProof) ValidateOffProof(snapshot);
+            else ValidateSnapshot(snapshot);
             using (BinaryWriter writer = new BinaryWriter(stream, Encoding.UTF8, true))
             {
                 writer.Write(RecoveryMagic); writer.Write(RecoveryVersion);
@@ -743,7 +1177,7 @@ namespace OledPrototype
             }
         }
 
-        internal static Snapshot ReadSnapshot(Stream stream)
+        internal static Snapshot ReadSnapshot(Stream stream, bool offProof = false)
         {
             CheckLayout();
             if (!stream.CanSeek || stream.Length - stream.Position > MaxFileBytes)
@@ -768,7 +1202,8 @@ namespace OledPrototype
                     snapshot.AdapterPaths[i] = ReadText(reader);
                 }
                 if (stream.Position != stream.Length) throw new InvalidDataException("恢复文件含额外尾部数据。");
-                ValidateSnapshot(snapshot);
+                if (offProof) ValidateOffProof(snapshot);
+                else ValidateSnapshot(snapshot);
                 return snapshot;
             }
         }
@@ -845,6 +1280,14 @@ namespace OledPrototype
         [StructLayout(LayoutKind.Sequential)]
         internal struct SourceMode { internal uint Width, Height, PixelFormat; internal int X, Y; }
         [StructLayout(LayoutKind.Sequential)]
+        internal struct DesktopRectangle { internal int Left, Top, Right, Bottom; }
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct DesktopImage
+        {
+            internal int SourceWidth, SourceHeight;
+            internal DesktopRectangle Region, Clip;
+        }
+        [StructLayout(LayoutKind.Sequential)]
         internal struct Signal
         {
             internal ulong PixelRate;
@@ -861,6 +1304,7 @@ namespace OledPrototype
             // Covers the entire 48-byte union, including desktop-image data and
             // source padding when round-tripping a QueryDisplayConfig snapshot.
             [FieldOffset(16)] internal Signal Target;
+            [FieldOffset(16)] internal DesktopImage Desktop;
         }
         [StructLayout(LayoutKind.Sequential)]
         internal struct DeviceHeader { internal uint Type, Size; internal Luid Adapter; internal uint Id; }

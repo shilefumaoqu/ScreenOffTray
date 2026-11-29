@@ -45,15 +45,31 @@ namespace OledPrototype
         private readonly bool hooksAvailable;
         private DisplayBackend backend;
         private IRecoveryExecutor guardian;
-        private bool guardianArmed, localRecoveryTried, recoveryUnavailable;
+        private bool guardianArmed, localRecoveryTried, recoveryUnavailable, replenishingGuardian, deferredProofSealing;
+        private int deferredProofSealAttempts;
+        private long deferredProofRetryVersion = long.MinValue;
+        private long deferredProofSealToken;
+        private DisplayBackend deferredProofBackend;
+        private long deferredProofBackendToken;
+        private bool deferredProofPending;
         private string recoverySnapshot;
+        private string recoveryProfile;
+        private Func<bool> recoveryVerifyScene;
         private PreparationAttempt preparation;
         private long preparationId, displayVersion;
+        private long endAttemptVersion = -1;
+        private int endAttempts;
+        private bool restoreSubmitted, pendingFaultRecovery, normalWakeRequested;
+        private long proofAfterApplyUntil;
         private long transitionTime;
         private bool automaticRequest;
         private readonly Func<bool> displayReady;
+        private readonly Func<Func<bool>, bool> commitOff;
+        private readonly Func<long> sceneVersion;
+        private readonly Func<long, Func<bool>, bool> useScene;
         private readonly Func<PlaybackProtectionState> automaticProtection;
         internal event Action Changed;
+        internal event Action OffSceneRejected;
         internal Func<bool> ShortcutInSettings;
         internal Action<bool> ManualRequested;
         internal Action PulseObserved;
@@ -78,7 +94,10 @@ namespace OledPrototype
             switch (flow.Phase) {
                 case SessionPhase.Preparing: return "准备关屏 / Preparing";
                 case SessionPhase.SwitchingOff: return "正在关屏 / Switching off";
-                case SessionPhase.Off: return "屏幕已关闭 / Display off";
+                case SessionPhase.Off: if (proofAfterApplyUntil != 0) return "正在确认原显示 / Verifying original display";
+                    return offOutput.WasExternal && !offOutput.CanWake(sceneVersion())
+                    ? "显示场景已变化 · 等待原屏 / Waiting for the original display scene"
+                    : "屏幕已关闭 / Display off";
                 case SessionPhase.Restoring: return "正在恢复显示 / Restoring";
                 case SessionPhase.Draining: return flow.ExitRequested ? "退出中 · 等待松开键鼠 / Exiting · release wake input" : "等待键鼠松开 / Release wake input";
                 default:
@@ -95,11 +114,15 @@ namespace OledPrototype
         internal OledSession(Func<bool> readiness) : this(readiness, HotkeyBinding.Default) { }
 
         internal OledSession(Func<bool> readiness, HotkeyBinding binding,
-            Func<PlaybackProtectionState> automaticProtection = null)
+            Func<PlaybackProtectionState> automaticProtection = null, Func<Func<bool>, bool> commitOff = null,
+            Func<long> sceneVersion = null, Func<long, Func<bool>, bool> useScene = null)
         {
             if (readiness == null) throw new ArgumentNullException("readiness");
             if (binding == null) throw new ArgumentNullException("binding");
             displayReady = readiness;
+            this.commitOff = commitOff ?? (commit => commit());
+            this.sceneVersion = sceneVersion ?? (() => 0);
+            this.useScene = useScene ?? ((version, operation) => operation());
             this.automaticProtection = automaticProtection;
             physicalActivity = new PhysicalActivityClock(delegate { return clock.ElapsedMilliseconds; });
             Visible = false;
@@ -159,33 +182,122 @@ namespace OledPrototype
         }
 
         internal uint EffectiveIdle(uint systemIdle) { return flow.EffectiveIdle(systemIdle, clock.ElapsedMilliseconds); }
+        internal void RestartIdleCountdown() { flow.RestartIdle(clock.ElapsedMilliseconds); }
         internal uint PhysicalIdleMilliseconds { get { return physicalActivity.IdleMilliseconds; } }
         internal uint PhysicalInputVersion { get { return physicalInputVersion; } }
         internal bool VerifiedOff { get { return flow.Phase == SessionPhase.Off && offOutput.Armed; } }
-        private bool CanObserveOff { get {
-            return VerifiedOff && gate.Phase == GatePhase.Armed && !flow.EndRequested &&
-                !rescue && !recoveryUnavailable && guardian != null && guardian.IsAlive;
-        } }
+        internal bool NormalWakeRequested { get { return normalWakeRequested; } }
+        internal bool ShouldRetryUnexpectedOff { get { return !offOutput.WasExternal && !flow.EndRequested &&
+            !restoreSubmitted && !normalWakeRequested && !pendingFaultRecovery; } }
 
         internal void RequestOffOutputCheck()
         {
             if (flow.Phase == SessionPhase.SwitchingOff || VerifiedOff) offOutput.CheckSoon(clock.ElapsedMilliseconds);
         }
 
-        internal OffOutputReading? PollOffOutput()
+        internal OffOutputReading? PollOffOutput(long topologyVersion)
         {
             if (flow.Phase == SessionPhase.SwitchingOff && !rescue && !recoveryUnavailable) return null;
-            if (!VerifiedOff || flow.EndRequested || rescue || recoveryUnavailable) offOutput.Disarm();
-            if (offOutput.Armed && !CanObserveOff) return null;
-            return offOutput.Poll(clock.ElapsedMilliseconds);
+            if (!VerifiedOff || rescue) return null;
+            bool external = offOutput.WasExternal;
+            long now = clock.ElapsedMilliseconds;
+            OffOutputReading? reading = offOutput.Poll(now, topologyVersion);
+            if (reading == OffOutputReading.ManagedOffUnsealed) deferredProofPending = true;
+            else if (reading == OffOutputReading.ManagedOff) deferredProofPending = false;
+            if ((reading == OffOutputReading.ManagedOff || reading == OffOutputReading.ManagedOffUnsealed) &&
+                topologyVersion == sceneVersion())
+                RequestDeferredOffProofSeal(topologyVersion);
+            if (reading == OffOutputReading.ManagedOff && topologyVersion == sceneVersion()) {
+                if (proofAfterApplyUntil != 0) {
+                    if (now < proofAfterApplyUntil || !offOutput.StableManaged(topologyVersion, now))
+                        offOutput.RecheckAt(now + 2000);
+                    else {
+                        proofAfterApplyUntil = 0;
+                        // The APPLY was accepted, but the expected managed-off
+                        // scene is still active. Allow the already pending exit
+                        // or fault recovery to request another bounded restore.
+                        restoreSubmitted = false;
+                        Report("恢复后原屏仍未核实。可重新按键尝试唤醒。 / Original display unverified after restoration. Press a key to retry.", false);
+                        Notify();
+                    }
+                }
+                if (proofAfterApplyUntil == 0) gate.ResumeOffProtection(now);
+                if (!restoreSubmitted && (flow.EndRequested || pendingFaultRecovery))
+                    Wake(pendingFaultRecovery ? "off_failure" : "pending_end", topologyVersion, true);
+            }
+            if (external != offOutput.WasExternal || (external && reading == OffOutputReading.ManagedOff)) Notify();
+            return reading;
         }
 
-        internal bool TryBegin(bool automatic)
+        private void RequestDeferredOffProofSeal(long topologyVersion)
+        {
+            DisplayBackend observingBackend = backend;
+            if (deferredProofRetryVersion != topologyVersion) {
+                deferredProofRetryVersion = topologyVersion;
+                deferredProofSealAttempts = 0;
+            }
+            if (deferredProofSealing || deferredProofSealAttempts >= 4 || observingBackend == null ||
+                !observingBackend.NeedsDeferredOffProofSeal(topologyVersion)) return;
+            deferredProofSealing = true;
+            deferredProofSealAttempts++;
+            long sealToken = System.Threading.Interlocked.Increment(ref deferredProofSealToken);
+            deferredProofBackend = observingBackend;
+            deferredProofBackendToken = observingBackend.BeginDeferredOffProofSeal();
+            long backendToken = deferredProofBackendToken;
+            Func<bool> stillCurrent = delegate { return System.Threading.Interlocked.Read(ref deferredProofSealToken) == sealToken; };
+            Task.Run(delegate {
+                bool sealedProof = false;
+                try {
+                    sealedProof = observingBackend.TrySealDeferredOffProof(topologyVersion, sceneVersion, backendToken);
+                } catch (Exception ex) {
+                    Program.Log("off_proof_deferred_seal_failed: " + ex.GetType().Name);
+                }
+                Post(delegate {
+                    if (!stillCurrent()) return;
+                    System.Threading.Interlocked.Increment(ref deferredProofSealToken);
+                    deferredProofSealing = false;
+                    deferredProofBackend = null; deferredProofBackendToken = 0;
+                    if (!Object.ReferenceEquals(backend, observingBackend)) return;
+                    if (sealedProof) { deferredProofSealAttempts = 0; deferredProofPending = false; }
+                    if (sealedProof || deferredProofSealAttempts < 4)
+                        offOutput.CheckSoon(clock.ElapsedMilliseconds + (sealedProof ? 0 : 2000));
+                });
+            });
+            Task.Delay(5000).ContinueWith(delegate {
+                Post(delegate {
+                    if (!stillCurrent()) return;
+                    System.Threading.Interlocked.Increment(ref deferredProofSealToken);
+                    observingBackend.CancelDeferredOffProofSeal(backendToken);
+                    deferredProofSealing = false;
+                    deferredProofBackend = null; deferredProofBackendToken = 0;
+                    if (deferredProofSealAttempts < 4) offOutput.CheckSoon(clock.ElapsedMilliseconds + 2000);
+                });
+            }, TaskScheduler.Default);
+        }
+
+        private void RetryDeferredOffProofOnUserAction()
+        {
+            bool enableFailover = deferredProofPending && deferredProofSealAttempts >= 4 && backend != null;
+            System.Threading.Interlocked.Increment(ref deferredProofSealToken);
+            if (deferredProofBackend != null)
+                deferredProofBackend.CancelDeferredOffProofSeal(deferredProofBackendToken);
+            deferredProofBackend = null; deferredProofBackendToken = 0;
+            deferredProofSealing = false;
+            deferredProofSealAttempts = 0;
+            deferredProofRetryVersion = sceneVersion();
+            if (enableFailover) {
+                DisplayBackend failoverBackend = backend;
+                Task.Run(delegate { failoverBackend.EnableDeferredOffProofFailover(); });
+            }
+            offOutput.CheckSoon(clock.ElapsedMilliseconds);
+        }
+
+        internal bool TryBegin(bool automatic, Func<bool> verifyScene, string trustedProfile)
         {
             if (hotkeys.Changing || !CanStartSession) return false;
             // The physical hotkey enters here directly. It must obey the same
             // first-run display check as menu and automatic requests.
-            if (!displayReady()) return false;
+            if (!displayReady() || String.IsNullOrEmpty(trustedProfile)) return false;
             bool displayRequired = false;
             if (automatic) {
                 PlaybackProtectionState protection = PlaybackProtection.Read(automaticProtection);
@@ -194,7 +306,13 @@ namespace OledPrototype
             }
             if (!flow.TryBegin(Supported && inputReady && !rescue, displayRequired, automatic)) return false;
             automaticRequest = automatic;
-            handoff.Reset(); localRecoveryTried = recoveryUnavailable = false;
+            endAttemptVersion = -1; endAttempts = 0; proofAfterApplyUntil = 0;
+            restoreSubmitted = pendingFaultRecovery = normalWakeRequested = false;
+            deferredProofSealing = false; deferredProofSealAttempts = 0;
+            deferredProofRetryVersion = long.MinValue;
+            deferredProofPending = false;
+            System.Threading.Interlocked.Increment(ref deferredProofSealToken);
+            handoff.Reset(); localRecoveryTried = recoveryUnavailable = replenishingGuardian = false;
             recoverySnapshot = null;
             PreparationAttempt attempt = new PreparationAttempt(++preparationId, clock.ElapsedMilliseconds, automatic);
             preparation = attempt;
@@ -217,6 +335,14 @@ namespace OledPrototype
                     DisplayBackend prepared = new DisplayBackend();
                     prepared.Prepare(target.DevicePath);
                     if (!attempt.Pending) return;
+                    if (verifyScene != null && !verifyScene()) {
+                        Post(delegate {
+                            if (!ReferenceEquals(attempt, preparation)) return;
+                            if (OffSceneRejected != null) OffSceneRejected();
+                            CancelPreparation(attempt, null);
+                        });
+                        return;
+                    }
                     snapshotOwner = runtimeFiles.CreateSnapshot(prepared.SaveRecovery);
                     string snapshot = snapshotOwner.Path;
                     if (!attempt.Pending) return;
@@ -224,13 +350,13 @@ namespace OledPrototype
                     readers = new RecoveryReaders(); reader = RegisterReader(readers);
                     executorAttempted = true;
                     System.Threading.Interlocked.Increment(ref pendingRecoveryCreations);
-                    try { preparedGuardian = CreateExecutor(snapshot); }
+                    try { preparedGuardian = CreateExecutor(snapshot, trustedProfile); }
                     finally { System.Threading.Interlocked.Decrement(ref pendingRecoveryCreations); }
                     if (!attempt.Pending) return;
                     IRecoveryExecutor readyGuardian = preparedGuardian;
                     RuntimeMaintenance.OwnedSnapshot readySnapshot = snapshotOwner;
                     RecoveryReaders readyReaders = readers; RecoveryReaders.Lease readyReader = reader;
-                    if (Post(delegate { Prepared(attempt, prepared, readyGuardian, snapshot, readySnapshot, readyReaders, readyReader); })) {
+                    if (Post(delegate { Prepared(attempt, prepared, readyGuardian, snapshot, readySnapshot, readyReaders, readyReader, verifyScene, trustedProfile); })) {
                         preparedGuardian = null; snapshotOwner = null;
                     }
                 } catch (Exception ex) {
@@ -246,17 +372,19 @@ namespace OledPrototype
             return true;
         }
 
-        private static IRecoveryExecutor CreateExecutor(string snapshot)
+        private static IRecoveryExecutor CreateExecutor(string snapshot, string profile)
         {
+            if (String.IsNullOrEmpty(profile))
+                throw new InvalidOperationException("Missing trusted recovery scene.");
             // Pure snapshot parsing before a new child can be armed; Recover itself still verifies the real topology.
             using (FileStream stream = new FileStream(snapshot, FileMode.Open, FileAccess.Read, FileShare.Read))
                 DisplayBackend.ReadSnapshot(stream);
-            return new GuardianExecutor(new Guardian(snapshot, 0));
+            return new GuardianExecutor(new Guardian(snapshot, 0, profile));
         }
 
-        private void Prepared(PreparationAttempt attempt, DisplayBackend prepared, IRecoveryExecutor preparedGuardian, string snapshot, RuntimeMaintenance.OwnedSnapshot snapshotOwner, RecoveryReaders readers, RecoveryReaders.Lease reader)
+        private void Prepared(PreparationAttempt attempt, DisplayBackend prepared, IRecoveryExecutor preparedGuardian, string snapshot, RuntimeMaintenance.OwnedSnapshot snapshotOwner, RecoveryReaders readers, RecoveryReaders.Lease reader, Func<bool> verifyScene, string profile)
         {
-            if (disposed || !attempt.IsCurrent(preparation) || attempt.Expired(clock.ElapsedMilliseconds) || flow.EndRequested) {
+            if (disposed || !attempt.IsCurrent(preparation) || attempt.Expired(clock.ElapsedMilliseconds) || flow.EndRequested || !displayReady()) {
                 StopAndArchive(preparedGuardian, snapshotOwner, readers, reader, true);
                 if (!disposed && ReferenceEquals(attempt, preparation)) CancelPreparation(attempt, null);
                 return;
@@ -267,6 +395,8 @@ namespace OledPrototype
                 guardian = preparedGuardian;
                 guardianArmed = false;
                 recoverySnapshot = snapshot;
+                recoveryProfile = profile;
+                recoveryVerifyScene = verifyScene;
                 ownedRecoverySnapshot = snapshotOwner;
                 recoveryReaders = readers; guardianReader = reader;
                 // Recheck cached audio/physical idle before installing our own hold.
@@ -292,27 +422,38 @@ namespace OledPrototype
                 long operation = ++displayVersion;
                 Notify();
                 displayWork.Enqueue(delegate {
-                    // Commit on the worker immediately before native work, not while it is still queued.
-                    if (!attempt.Commit()) { Post(delegate { CancelPreparation(attempt, null); }); return; }
-                    Post(delegate { if (ReferenceEquals(preparation, attempt)) preparation = null; });
+                    bool committed = false;
                     try {
-                        prepared.TurnOff();
-                        Func<bool> inspect = prepared.CreateOffObservation();
+                        // Keep cancellation open through native validation. Only the
+                        // final APPLY gate transfers ownership to normal recovery.
+                        if (!prepared.TurnOff(apply => commitOff(delegate {
+                            if (!displayReady() || !attempt.Commit()) return false;
+                            committed = true;
+                            apply();
+                            return true;
+                        }), RuntimeMaintenance.OffProofPath(snapshot), sceneVersion)) {
+                            Post(delegate { CancelPreparation(attempt, null); });
+                            return;
+                        }
+                        var inspect = prepared.CreateOffObservation(verifyScene, sceneVersion);
                         Post(delegate {
+                            if (ReferenceEquals(preparation, attempt)) preparation = null;
                             if (rescue || operation != displayVersion) return;
-                            deadline.Complete(); flow.MarkOff();
-                            gate.StartOff(clock.ElapsedMilliseconds, null);
-                            offOutput.Arm(clock.ElapsedMilliseconds, inspect);
+                            MarkOff(inspect);
                             Program.Log("virtual_only_configuration_verified; normal_unlimited");
                             Notify();
-                            if (flow.EndRequested) Wake();
+                            if (flow.EndRequested) Wake("pending_end", scheduledEnd: true);
                         });
                     } catch (Exception ex) {
                         string message = ex.Message;
+                        var inspect = committed ? prepared.CreateOffObservation(verifyScene, sceneVersion) : null;
                         Post(delegate {
+                            if (!committed) { CancelPreparation(attempt, "未执行关屏：" + message); return; }
+                            if (ReferenceEquals(preparation, attempt)) preparation = null;
                             if (rescue || operation != displayVersion) return;
-                            deadline.Complete(); flow.MarkOff();
-                            Report("关屏未完成，正在恢复：" + message); Wake();
+                            pendingFaultRecovery = true;
+                            MarkOff(inspect);
+                            Report("关屏未完成，正在核对恢复条件：" + message);
                         });
                     }
                 });
@@ -360,50 +501,155 @@ namespace OledPrototype
 
         internal bool TryCancelAutomaticOff()
         {
-            return automaticRequest && preparation != null && CancelPreparation(preparation, null);
+            return automaticRequest && CancelUncommittedOff();
+        }
+
+        internal bool CancelUncommittedOff() { return preparation != null && CancelPreparation(preparation, null); }
+
+        private void MarkOff(Func<DisplayBackend.OriginalOutput> inspect)
+        {
+            deadline.Complete();
+            flow.MarkOff();
+            gate.StartOff(clock.ElapsedMilliseconds, null);
+            ArmOffObservation(inspect);
+        }
+
+        private void ArmOffObservation(Func<DisplayBackend.OriginalOutput> inspect)
+        {
+            offOutput.Arm(clock.ElapsedMilliseconds, delegate {
+                switch (inspect()) {
+                    case DisplayBackend.OriginalOutput.ManagedOff: return OffOutputReading.ManagedOff;
+                    case DisplayBackend.OriginalOutput.ManagedOffUnsealed: return OffOutputReading.ManagedOffUnsealed;
+                    case DisplayBackend.OriginalOutput.Restored: return OffOutputReading.PhysicalActive;
+                    case DisplayBackend.OriginalOutput.ActiveWithDifferentLayout: return OffOutputReading.PhysicalActiveUntrusted;
+                    default: return OffOutputReading.External;
+                }
+            });
         }
 
         internal void RequestEnd(bool exit)
         {
             if (exit && !flow.ExitRequested) Program.Log("exit_requested; phase=" + flow.Phase + "; held_count=" + HeldInputCount);
+            RetryDeferredOffProofOnUserAction();
             flow.RequestEnd(exit);
             if (preparation != null && CancelPreparation(preparation, null)) return;
             if (!flow.Busy && HasHeldInput) flow.Complete(clock.ElapsedMilliseconds, true);
-            Wake();
+            if (proofAfterApplyUntil == 0) { endAttemptVersion = -1; endAttempts = 0; }
+            Wake(exit ? "explicit_exit" : "explicit_pause", null, exit);
             if (recoveryUnavailable) Rescue("请求重试恢复 / Retry recovery requested", true);
             Notify();
         }
 
-        private void Wake()
+        private void Wake(string reason, long? inputVersion = null, bool scheduledEnd = false)
         {
-            if (rescue || !flow.BeginRestore()) return;
-            StartRestore();
+            long version = inputVersion ?? sceneVersion();
+            if (version != sceneVersion()) { gate.DeferWake(); return; }
+            if (flow.Phase != SessionPhase.Off) return;
+            if (rescue || proofAfterApplyUntil != 0) { gate.DeferWake(); return; }
+            if (!offOutput.CanWake(version)) { offOutput.CheckSoon(clock.ElapsedMilliseconds); gate.DeferWake(); return; }
+            if (scheduledEnd && !CanAttemptScheduledEnd(endAttempts)) {
+                gate.DeferWake(); return;
+            }
+            if (!flow.BeginRestore()) return;
+            if (reason == "input") normalWakeRequested = true;
+            Program.Log("display_restore_requested; reason=" + reason + "; scene_version=" + version);
+            StartRestore(version, scheduledEnd);
         }
 
-        private void StartRestore()
+        internal static bool CanAttemptScheduledEnd(int attempts)
         {
-            offOutput.Disarm();
+            return attempts < 2;
+        }
+
+        internal static void RecordScheduledEndApply(ref long incidentVersion, ref int attempts, long sceneVersion)
+        {
+            // Topology notifications caused by our own restore APPLY must not
+            // replenish the bounded retry budget for one pending exit. Count only
+            // attempts that actually passed the restore admission and applied.
+            if (incidentVersion < 0) incidentVersion = sceneVersion;
+            attempts++;
+        }
+
+        internal static bool ShouldCountRestoreApply(bool scheduledEnd, bool exitRequested)
+        {
+            return scheduledEnd || exitRequested;
+        }
+
+        private void StartRestore(long scene, bool scheduledEnd)
+        {
+            DisplayBackend restoringBackend = backend;
+            Func<bool> verifyScene = recoveryVerifyScene;
+            bool needObserver = !offOutput.Armed;
             long operation = ++displayVersion;
             deadline.Start(clock.ElapsedMilliseconds); Notify();
             displayWork.Enqueue(delegate {
+                bool applying = false;
+                Func<DisplayBackend.OriginalOutput> inspect = null;
                 try {
-                    backend.Restore();
+                    if (needObserver) inspect = restoringBackend.CreateOffObservation(verifyScene, sceneVersion);
+                    bool applied = restoringBackend.TryRestoreManaged(apply => useScene(scene, apply),
+                        () => scene == sceneVersion(), () => applying = true);
                     Post(delegate {
                         if (rescue || operation != displayVersion) return;
-                        deadline.Complete();
-                        gate.MarkDisplayOn(clock.ElapsedMilliseconds);
-                        Native.SetThreadExecutionState(0x80000000);
-                        StopAndArchive(guardian, ownedRecoverySnapshot, recoveryReaders, guardianReader, true);
-                        guardian = null; ownedRecoverySnapshot = null; recoverySnapshot = null; recoveryReaders = null; guardianReader = null;
-                        guardianArmed = false; handoff.Reset(); recoveryUnavailable = false;
-                        flow.Complete(clock.ElapsedMilliseconds, HasHeldInput);
-                        Program.Log("original_configuration_restored_and_verified"); Notify();
+                        if (inspect != null) ArmOffObservation(inspect);
+                        if (applied) {
+                            if (ShouldCountRestoreApply(scheduledEnd, flow.EndRequested))
+                                RecordScheduledEndApply(ref endAttemptVersion, ref endAttempts, scene);
+                            restoreSubmitted = true;
+                            proofAfterApplyUntil = clock.ElapsedMilliseconds + 8000;
+                            ReturnToObservation(0);
+                        } else DeferRestore("display_scene_not_owned_or_changed");
                     });
                 } catch (Exception ex) {
                     string message = ex.Message;
-                    Post(delegate { if (!rescue && operation == displayVersion) Rescue("恢复检查未通过：" + message, false); });
+                    Post(delegate {
+                        if (rescue || operation != displayVersion) return;
+                        if (inspect != null) ArmOffObservation(inspect);
+                        if (applying) Rescue("恢复检查未通过：" + message, false);
+                        else DeferRestore("display_scene_unverified: " + message);
+                    });
                 }
             });
+        }
+
+        private void DeferRestore(string reason)
+        {
+            ReturnToObservation(flow.EndRequested || pendingFaultRecovery ? 2000 : 0);
+            Program.Log("display_restore_deferred; " + reason);
+        }
+
+        private void ReturnToObservation(int delay)
+        {
+            deadline.Complete();
+            flow.DeferRestore();
+            gate.DeferWake();
+            offOutput.CheckSoon(clock.ElapsedMilliseconds + delay);
+            Notify();
+        }
+
+        internal bool CompleteObservedDisplayReturn()
+        {
+            if (!VerifiedOff || rescue || !flow.BeginRestore()) return false;
+            Program.Log(restoreSubmitted ? "original_layout_returned_after_apply" : "original_layout_returned_without_apply");
+            FinishVerifiedRestore();
+            return true;
+        }
+
+        private void FinishVerifiedRestore()
+        {
+            offOutput.Disarm();
+            if (backend != null) backend.CompleteManagedRestoreEvidence();
+            deadline.Complete();
+            gate.MarkDisplayOn(clock.ElapsedMilliseconds);
+            Native.SetThreadExecutionState(0x80000000);
+            StopAndArchive(guardian, ownedRecoverySnapshot, recoveryReaders, guardianReader, true);
+            guardian = null; ownedRecoverySnapshot = null; recoverySnapshot = null; recoveryReaders = null; guardianReader = null;
+            recoveryProfile = null; recoveryVerifyScene = null;
+            normalWakeRequested = false;
+            deferredProofPending = false;
+            guardianArmed = false; handoff.Reset(); recoveryUnavailable = replenishingGuardian = false;
+            flow.Complete(clock.ElapsedMilliseconds, HasHeldInput);
+            Program.Log("original_configuration_restored_and_verified"); Notify();
         }
 
         private void Tick()
@@ -421,8 +667,10 @@ namespace OledPrototype
                 gate.Cancel(); StartLocalRecoveryOnce();
                 if (handoff.Failures >= 3) Report("恢复进程反复退出，自动重试已暂停；恢复尚未确认，材料已保留。可用实体按键请求有限重试。 / Recovery processes exited repeatedly. Automatic retries are paused; restoration is unverified and recovery data is preserved. Physical input can request a bounded retry.");
                 Rescue("恢复执行者已退出，重新建立救援 / Recovery executor exited", false);
-            } else if (!alive && flow.Phase == SessionPhase.Off) {
-                    Report("独立恢复进程已退出，正在尝试恢复显示。"); Wake();
+            } else if (!alive && flow.Phase == SessionPhase.Off && !recoveryUnavailable) {
+                recoveryUnavailable = true;
+                replenishingGuardian = true;
+                Report("独立恢复进程已退出，正在重建恢复保护。 / Recovery executor exited; re-establishing protection.");
             } else if (!alive && flow.Phase == SessionPhase.SwitchingOff) {
                 flow.RequestEnd(false);
             }
@@ -445,7 +693,7 @@ namespace OledPrototype
             if (stopBarrier.Unconfirmed || stopBarrier.Pending != 0 || System.Threading.Volatile.Read(ref pendingRecoveryCreations) != 0) {
                 recoveryUnavailable = true; return;
             }
-            if (guardianArmed && handoff.TryTransfer(guardian, true)) {
+            if (!replenishingGuardian && guardianArmed && handoff.TryTransfer(guardian, true)) {
                 deadline.Complete();
                 rescue = true; ++displayVersion;
                 Program.Log("watchdog_handoff_live_armed: " + message);
@@ -462,16 +710,20 @@ namespace OledPrototype
             if (readers == null) { recoveryUnavailable = true; return; }
             long token;
             if (!handoff.Begin(clock.ElapsedMilliseconds, explicitRetry, out token)) return;
+            // The dead predecessor can take time to stop. An ordinary wake
+            // during that wait cannot turn a routine replenishment into a takeover.
+            bool replaceOnly = replenishingGuardian || flow.Phase == SessionPhase.Off;
             deadline.Complete();
             string snapshot = recoverySnapshot;
+            string profile = recoveryProfile;
             RecoveryReaders.Lease reader = RegisterReader(readers);
             System.Threading.Interlocked.Increment(ref pendingRecoveryCreations);
             Task.Run(delegate {
                 IRecoveryExecutor replacement = null;
                 try {
-                    replacement = CreateExecutor(snapshot);
+                    replacement = CreateExecutor(snapshot, profile);
                     IRecoveryExecutor ready = replacement;
-                    if (Post(delegate { ReplacementReady(token, ready, reader, message); })) replacement = null;
+                    if (Post(delegate { ReplacementReady(token, ready, reader, message, replaceOnly); })) replacement = null;
                 } catch (Exception ex) {
                     ConfirmFailedCreation(reader, ex);
                     string problem = ex.Message;
@@ -483,9 +735,27 @@ namespace OledPrototype
             });
         }
 
-        private void ReplacementReady(long token, IRecoveryExecutor replacement, RecoveryReaders.Lease reader, string message)
+        private void ReplacementReady(long token, IRecoveryExecutor replacement, RecoveryReaders.Lease reader,
+            string message, bool replaceOnly)
         {
             if (disposed || !handoff.IsCurrent(token) || !flow.NeedsRecovery) { StopExecutor(replacement, reader); return; }
+            if (replaceOnly) {
+                try {
+                    replacement.Arm();
+                    if (!replacement.IsAlive) throw new InvalidOperationException("Replacement watchdog has exited.");
+                } catch (Exception ex) {
+                    StopExecutor(replacement, reader);
+                    ReplacementFailed(token, ex.Message);
+                    return;
+                }
+                if (guardian != null) StopExecutor(guardian, guardianReader);
+                guardian = replacement; guardianReader = reader; guardianArmed = true;
+                recoveryUnavailable = replenishingGuardian = false; handoff.Reset();
+                if (flow.Phase == SessionPhase.Restoring) deadline.Start(clock.ElapsedMilliseconds);
+                Program.Log("replacement_watchdog_protection_continued");
+                Notify();
+                return;
+            }
             if (!handoff.TryTransfer(replacement, false)) {
                 StopExecutor(replacement, reader); ReplacementFailed(token, "替代恢复进程未存活并armed / Replacement executor not live and armed"); return;
             }
@@ -510,7 +780,7 @@ namespace OledPrototype
             if (!localRecoveryTried && flow.BeginRecovery()) {
                 localRecoveryTried = true;
                 // Queued after any late APPLY/Restore, never parallel with it.
-                StartRestore();
+                StartRestore(sceneVersion(), false);
             }
         }
 
@@ -656,13 +926,25 @@ namespace OledPrototype
         }
         private IntPtr Decide(InputKind kind, int id, bool injected, IntPtr hook, int code, IntPtr w, IntPtr l)
         {
+            long version = sceneVersion();
+            SessionPhase phase = flow.Phase;
+            bool freshDown = !injected && phase == SessionPhase.Off &&
+                (kind == InputKind.KeyDown || kind == InputKind.ButtonDown) && gate.IsFreshWakePress(id);
+            bool retryDeferredProof = freshDown && deferredProofPending;
+            bool protect = (phase != SessionPhase.Off && phase != SessionPhase.Restoring) ||
+                (proofAfterApplyUntil == 0 && offOutput.CanWake(version));
+            if (!injected && phase == SessionPhase.Off && !protect &&
+                (kind == InputKind.KeyDown || kind == InputKind.ButtonDown) && gate.IsFreshWakePress(id))
+                offOutput.RetryStalledReadOnInput(clock.ElapsedMilliseconds);
             InputDecision d = gate.Handle(kind, id, injected,
-                flow.Phase == SessionPhase.SwitchingOff ? transitionTime : clock.ElapsedMilliseconds);
+                phase == SessionPhase.SwitchingOff ? transitionTime : clock.ElapsedMilliseconds, protect);
             if (!injected) {
+                if (retryDeferredProof)
+                    RetryDeferredOffProofOnUserAction();
                 if ((kind == InputKind.KeyDown || kind == InputKind.ButtonDown) && d.Block) swallowed.Add(id);
                 if (kind == InputKind.KeyUp || kind == InputKind.ButtonUp) swallowed.Remove(id);
             }
-            if (d.RequestWake) BeginInvoke(new Action(Wake));
+            if (d.RequestWake) BeginInvoke(new Action(delegate { Wake("input", version); }));
             return d.Block ? new IntPtr(1) : Native.CallNextHookEx(hook, code, w, l);
         }
         private IntPtr Keyboard(int code, IntPtr w, IntPtr l)
@@ -685,11 +967,11 @@ namespace OledPrototype
                         hotkeyInput.Matches(Hotkey, (int)e.vkCode, up, injected, CurrentModifiers())) {
                         bool inSettings = ShortcutInSettings != null && ShortcutInSettings();
                         hotkeyInput.HoldShortcut((int)e.vkCode);
-                        BeginInvoke(new Action(delegate { if(ManualRequested!=null) ManualRequested(inSettings); else TryBegin(false); })); return new IntPtr(1);
+                        BeginInvoke(new Action(delegate { if(ManualRequested!=null) ManualRequested(inSettings); })); return new IntPtr(1);
                     }
                 }
                 return Decide(up ? InputKind.KeyUp : InputKind.KeyDown, (int)e.vkCode, injected, keyboardHook, code, w, l);
-            } catch { if (flow.Busy) BeginInvoke(new Action(Wake)); return Native.CallNextHookEx(keyboardHook, code, w, l); }
+            } catch { if (flow.Busy) QueueHookFailureWake(); return Native.CallNextHookEx(keyboardHook, code, w, l); }
         }
         private static uint CurrentModifiers()
         {
@@ -719,7 +1001,12 @@ namespace OledPrototype
                 }
                 ObservePhysicalActivity(kind, (e.flags & 3) != 0, id);
                 return Decide(kind, id, (e.flags & 3) != 0, mouseHook, code, w, l);
-            } catch { if (flow.Busy) BeginInvoke(new Action(Wake)); return Native.CallNextHookEx(mouseHook, code, w, l); }
+            } catch { if (flow.Busy) QueueHookFailureWake(); return Native.CallNextHookEx(mouseHook, code, w, l); }
+        }
+        private void QueueHookFailureWake()
+        {
+            long version = sceneVersion();
+            if (offOutput.CanWake(version)) Post(delegate { Wake("input_hook_error", version); });
         }
         private void ReleaseHooks()
         {

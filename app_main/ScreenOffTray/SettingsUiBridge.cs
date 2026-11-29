@@ -31,21 +31,34 @@ namespace ScreenOffTray
         private void ObserveSetupPresentation()
         {
             if(_settingsHost!=null) {
-                if(_migrationDone && _uiShown && _setup.HasSettledResult){_setupPrompts.AcknowledgeVisibleState(_setup.IsReady,SetupPromptPolicy.AttentionKey(_setup.Result,_setup.LastPreparationError));SavePromptHistory();}
+                if(_migrationDone && _setup.HasPresentableResult && (_setup.IsReady || (_uiShown && !_setup.HasTrustedPreparation))){
+                    _setupPrompts.AcknowledgeVisibleState(_setup.IsReady,SetupPromptPolicy.AttentionKey(_setup.Result,_setup.LastPreparationError));
+                    SavePromptHistory();
+                }
                 return;
             }
             if(_initialSetupRequested){QueueInitialSetup();return;}
-            var notice=_setupPrompts.Observe(_setup.HasSettledResult,_setup.IsReady,
+            // Once preparation is trusted, a display-scene transition is a tray
+            // notification. Opening the full Settings process here made ordinary
+            // screen-off, wake and remote-display handoffs look like random popups.
+            if(_setup.HasTrustedPreparation && !_forceStartupGuide) return;
+            var notice=_setupPrompts.Observe(_setup.HasPresentableResult,_setup.IsReady,
                 !_migrationDone || _session.IsBusy || SettingsOpen || _exiting || _noticeAwaitingPresentation,
-                SetupPromptPolicy.AttentionKey(_setup.Result,_setup.LastPreparationError));
-            if(notice==SetupNotice.Introduction || notice==SetupNotice.Attention){_noticeAwaitingPresentation=true;_initialSetupRequested=true;QueueInitialSetup();}
+                SetupPromptPolicy.AttentionKey(_setup.Result,_setup.LastPreparationError),!_setup.HasTrustedPreparation);
+            if(notice==SetupNotice.Introduction || notice==SetupNotice.Attention){
+                _noticeAwaitingPresentation=true;_initialSetupRequested=true;QueueInitialSetup();
+            }
             else SavePromptHistory();
         }
         private void QueueInitialSetup()
         {
             if(_initialSetupQueued || _settingsHost!=null || (!_migrationDone && _migrationChoices==null && _settingsFailure==null) || _exiting || _session.IsBusy)return;
             _initialSetupQueued=true;
-            Post(delegate{_initialSetupQueued=false;if(_initialSetupRequested)ShowSettings();});
+            Post(delegate {
+                _initialSetupQueued=false;
+                if(!_initialSetupRequested || _exiting)return;
+                ShowSettings();
+            });
         }
         private void ShowInitialSetup(){ShowSettings();}
         private void ShowSettings()
@@ -72,7 +85,8 @@ namespace ScreenOffTray
             _uiShown=true;_noticeAwaitingPresentation=false;
             if (_migrationDone && !_session.IsBusy) {
                 _setupPrompts.MarkIntroductionShown();
-                if(_setup.HasSettledResult)_setupPrompts.AcknowledgeVisibleState(_setup.IsReady,SetupPromptPolicy.AttentionKey(_setup.Result,_setup.LastPreparationError));
+                if(_setup.HasPresentableResult && (_setup.IsReady || !_setup.HasTrustedPreparation))
+                    _setupPrompts.AcknowledgeVisibleState(_setup.IsReady,SetupPromptPolicy.AttentionKey(_setup.Result,_setup.LastPreparationError));
                 SavePromptHistory();
             }
             UpdateMenuState();
@@ -85,8 +99,11 @@ namespace ScreenOffTray
             if(_setup.Preparing){_explicitPreparation=false;_setup.CancelPreparation();}
             if(_exiting){ContinueExit();return;}
             if (_migrationDone && !_session.IsBusy) {
-                if(_setup.HasSettledResult)_setupPrompts.AcknowledgeVisibleState(_setup.IsReady,SetupPromptPolicy.AttentionKey(_setup.Result,_setup.LastPreparationError));
-                else _setupPrompts.DeferPendingCheck();
+                if(_setup.HasTrustedPreparation) {
+                    if(_setup.HasPresentableResult)ObserveSetupPresentation();
+                } else if(_setup.HasPresentableResult) {
+                    _setupPrompts.AcknowledgeVisibleState(_setup.IsReady,SetupPromptPolicy.AttentionKey(_setup.Result,_setup.LastPreparationError));
+                } else _setupPrompts.DeferPendingCheck();
             }
             UpdateMenuState();
         }
@@ -97,10 +114,18 @@ namespace ScreenOffTray
         private void PublishUiState()
         {var host=_settingsHost;if(host!=null)host.Publish(CreateUiState());}
 
+        private long SceneWarningForSettings()
+        {
+            if(!_migrationDone || _settingsFailure!=null || !_displayOffSupported || !_session.CanStartSession ||
+                !_setup.HasTrustedPreparation || _setup.IsReady || !_setup.HasPresentableResult)return 0;
+            return _setupPrompts.OfferSceneWarning(SetupPromptPolicy.AttentionKey(_setup.Result,_setup.LastPreparationError));
+        }
+
         private ViewState CreateUiState()
         {
             var panel=ReadPlaybackPanel();
             bool ready=_setup.HasVerifiedProfile && _displayOffSupported && _settingsFailure==null && _migrationDone && _session.CanStartSession;
+            bool settling=_setup.SceneSettling;
             bool loading=!_migrationDone && _migrationChoices==null && _settingsFailure==null;
             string[] whitelist=panel.AppliedOptions==null || panel.AppliedOptions.WhitelistPaths==null?new string[0]:(string[])panel.AppliedOptions.WhitelistPaths.Clone();
             bool playbackBlocks=panel.Timing.PauseReason==AutoOffPauseReason.Playback;
@@ -114,12 +139,16 @@ namespace ScreenOffTray
                 !_displayOffSupported?(en?"Display off unavailable":"关屏暂不可用"):
                 _setup.Preparing?(en?"Preparing displays…":"正在准备显示…"):
                 ready?(_setup.Checking?(en?"✓ Ready · refreshing":"✓ 显示已就绪 · 复检中"):(en?"✓ Display ready":"✓ 显示已就绪")):
+                settling?(en?"Checking displays…":"正在核验显示…"):
+                _setup.ScenePaused?(en?"Screen-off paused":"显示场景变化 · 关屏暂停"):
                 _setup.Checking?(en?"Checking displays…":"正在核验显示…"):(en?"Display off is not enabled":"关屏未启用");
             Func<bool,string> detail=en=>_settingsFailure!=null?_settingsFailure:!_displayOffSupported?LocalizeSession(_displayOffUnavailableReason,en):
                 !_session.CanStartSession || loading?heading(en):SetupDetail(en);
             return new ViewState{
-                Version=_snapshotVersion,StatusZh=heading(false),StatusEn=heading(true),Ready=ready,Checking=_setup.Checking,Preparing=_setup.Preparing,
+                Version=_snapshotVersion,StatusZh=heading(false),StatusEn=heading(true),Ready=ready,Checking=_setup.Checking,Settling=settling,Preparing=_setup.Preparing,
+                SceneWarningId=SceneWarningForSettings(),
                 CanPrepare=_migrationDone && _session.CanStartSession && !_exiting && !_savingSettings && !_savingWhitelist && !_updateApplying && _settingsFailure==null && !_setup.HasVerifiedProfile && _setup.CanPrepareDisplay,
+                CanRecheck=_migrationDone && _session.CanStartSession && !_exiting && !_savingSettings && !_savingWhitelist && !_updateApplying && _settingsFailure==null && _setup.CanRecheck,
                 CanClose=!_savingSettings && !_setup.Preparing && !_updateApplying,Saving=_savingSettings || _updateApplying,SavingWhitelist=_savingWhitelist,
                 DetailZh=detail(false),DetailEn=detail(true),Diagnostics=String.Join("\r\n",new[]{_setup.Diagnostics,panel.SettingsWarning,panel.Audio!=null && !panel.Audio.Known?panel.Audio.Error:null,_uiFailure}).Trim(),
                 ProtectionZh=panel.Timing.Blocked || panel.Timing.PlaybackLimitReached?AutoOffStatusText.Format(panel.Timing,_timeoutMinutes,false):"",
@@ -153,6 +182,10 @@ namespace ScreenOffTray
                 if(_exiting){completed(new Packet{Error="程序正在退出 / Application is exiting",Code="closing"});return;}
                 if(_updateApplying){completed(new Packet{Error="正在准备更新 / Preparing update",Code="busy"});return;}
                 switch(request.Kind) {
+                    case "setupNoticeShown":
+                        if(request.State!=null && _settingsHost!=null && _setup.HasTrustedPreparation && !_setup.IsReady &&
+                            _setupPrompts.AcknowledgeSceneWarning(request.State.SceneWarningId))SavePromptHistory();
+                        completed(new Packet());return;
                     case "save":
                         error=await SaveUiValues(request.Values);break;
                     case "whitelistAdd":case "whitelistRemove":
