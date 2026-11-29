@@ -16,8 +16,12 @@ namespace ScreenOffTray.Tests
         private static void Check(bool value,string name){if(!value)throw new Exception(name);checks++;Console.WriteLine("PASS "+name);}
         private sealed class Registrar:IHotkeyRegistrar {public bool TryRegister(int id,HotkeyBinding binding,out string error){throw new Exception("No registration allowed");}public bool Unregister(int id){throw new Exception("No registration allowed");}}
         private sealed class Evidence:IDisplayEvidenceStore {public DisplayEvidence Load(){return new DisplayEvidence{Observed="p",Completed="p",Checked=DateTime.UtcNow.ToString("o")};}public void Save(DisplayEvidence value){throw new Exception("No persistence allowed");}}
-        private sealed class Clock:IAutoSetupClock {public long Milliseconds{get{return 0;}}}
-        private sealed class Scheduler:IAutoSetupScheduler {public IDisposable Schedule(Action action,int ms){throw new Exception("No work scheduled");}}
+        private sealed class Clock:IAutoSetupClock {public long Now;public long Milliseconds{get{return Now;}}}
+        private sealed class Scheduler:IAutoSetupScheduler
+        {
+            private sealed class Deadline:IDisposable {public void Dispose(){}}
+            public IDisposable Schedule(Action action,int ms){return new Deadline();}
+        }
         private sealed class Http:HttpMessageHandler {protected override System.Threading.Tasks.Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,System.Threading.CancellationToken token){throw new Exception("No HTTP allowed");}}
         private static int Main()
         {
@@ -28,7 +32,10 @@ namespace ScreenOffTray.Tests
                 Set(session,"stopBarrier",new RecoveryStopBarrier());
                 typeof(OledSession).GetProperty("Supported",Fields).GetSetMethod(true).Invoke(session,new object[]{true});
                 var root=(TrayApplicationContext)FormatterServices.GetUninitializedObject(typeof(TrayApplicationContext));
-                using(var setup=new DisplaySetupState(a=>{throw new Exception("No native work permitted");},new Evidence(),()=>{throw new Exception();},()=>{throw new Exception();},new Clock(),new Scheduler()))
+                var sceneClock=new Clock();
+                var sceneCallbacks=new System.Collections.Concurrent.ConcurrentQueue<Action>();
+                var physicalScene=new DisplaySetupResult{Profile="p",PhysicalOnly=true,Compatible=true,SceneObserved=true};
+                using(var setup=new DisplaySetupState(a=>sceneCallbacks.Enqueue(a),new Evidence(),()=>{throw new Exception("No display writes");},()=>physicalScene,sceneClock,new Scheduler()))
                 using(var updates=new UpdateChecker("",new Version("0.1.9.11"),new Http(),TimeSpan.FromSeconds(2),4096)) {
                     Set(setup,"ready",true);
                     var options=new PlaybackOptions{WhitelistPaths=new[]{@"C:\Fixture\player.exe"}};
@@ -137,15 +144,47 @@ namespace ScreenOffTray.Tests
                             !(bool)root.GetType().GetField("_initialSetupRequested",Fields).GetValue(root),
                             "acknowledgement of a visible warning survives view refresh and temporary verification");
                     }
+                    var offFlow=new SessionFlow();
+                    offFlow.TryBegin(true,false);offFlow.BeginSwitch();offFlow.MarkOff();
+                    Set(session,"flow",offFlow);
+                    Set(session,"gate",new InputGate());
+                    Set(session,"exitNotifications",new ExitNotifications());
+                    Set(session,"sceneVersion",new Func<long>(()=>setup.TopologyVersion));
+                    var managedOnly=new OffOutputCheck(read=>System.Threading.Tasks.Task.FromResult(read()));
+                    managedOnly.Arm(0,()=>OffOutputReading.ManagedOff);
+                    Set(session,"offOutput",managedOnly);
+                    var checkOff=typeof(TrayApplicationContext).GetMethod("CheckOffOutput",Fields);
+                    checkOff.Invoke(root,null);checkOff.Invoke(root,null);
+                    Check(sceneNotices.Count==1 && !setup.IsReady && offFlow.Phase==SessionPhase.Off,
+                        "return to managed virtual-only off state cannot announce that the physical scene is ready");
+                    Set(session,"flow",new SessionFlow());
                     Set(root,"_initialSetupQueued",false);Set(root,"_savingPromptHistory",false);
                     Set(root,"_paused",true); Set(root,"_triggeredForIdlePeriod",true);
-                    Set(setup,"verifiedTopologyVersion",1L);
-                    Set(setup,"ready",true);
-                    observeScene.Invoke(root,null);
-                    Check(!(bool)root.GetType().GetField("_sceneTrayNoticeShown",Fields).GetValue(root) &&
+                    Action presentScene=delegate{observeScene.Invoke(root,null);};
+                    setup.Changed+=presentScene;
+                    Action readScene=delegate {
+                        sceneClock.Now+=2000;
+                        setup.CheckSettlingScene();
+                        Action done;
+                        if(!System.Threading.SpinWait.SpinUntil(()=>!sceneCallbacks.IsEmpty,3000) || !sceneCallbacks.TryDequeue(out done))
+                            throw new Exception("Expected isolated scene check");
+                        done();
+                    };
+                    setup.SignalTopologyChange(); setup.Invalidate();
+                    readScene();
+                    Check(!setup.IsReady && sceneNotices.Count==1,"the first read of a returning physical display does not notify");
+                    sceneClock.Now+=1000;
+                    setup.SignalTopologyChange(); setup.Invalidate();
+                    readScene();
+                    Check(!setup.IsReady && sceneNotices.Count==1,"an intervening topology change restarts the stability check and keeps the tray quiet");
+                    readScene();
+                    setup.Changed-=presentScene;
+                    Check(setup.IsReady && !(bool)root.GetType().GetField("_sceneTrayNoticeShown",Fields).GetValue(root) &&
                         String.Equals((string)root.GetType().GetField("_lastSceneTrayNotice",Fields).GetValue(root),"resumed-manually-paused") &&
                         sceneNotices.Count==2 && sceneNotices[1]=="resumed-manually-paused",
                         "display recovery sends one notice and preserves the user's manual pause");
+                    observeScene.Invoke(root,null);
+                    Check(sceneNotices.Count==2,"repeated observations of a verified physical scene do not repeat the recovery notification");
                     string trustedProfile=(string)typeof(DisplaySetupState).GetField("completedProfile",Fields).GetValue(setup);
                     bool sceneNotifications=(bool)typeof(DisplaySetupState).GetField("sceneNotificationsAvailable",Fields).GetValue(setup);
                     Set(setup,"completedProfile","");Set(setup,"ready",false);Set(setup,"checking",false);

@@ -94,15 +94,6 @@ namespace ScreenOffTray
                 return;
             }
             bool restored = reading == OffOutputReading.PhysicalActive;
-            if (restored || reading == OffOutputReading.ManagedOff) {
-                if (_sceneWasPaused) {
-                    _sceneWasPaused = false;
-                    NotifySceneRecoveredOnce();
-                    _autoTiming.ResetCountdown();
-                    _session.RestartIdleCountdown();
-                    _triggeredForIdlePeriod = false;
-                }
-            }
             if (!restored && reading != OffOutputReading.PhysicalActiveUntrusted) return;
 
             OledPrototype.Program.Log("off_output_check_original_physical_active");

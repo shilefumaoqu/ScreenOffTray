@@ -1,3 +1,11 @@
+# ScreenOffTray 0.2.11
+
+- 熄屏巡检遇到读取异常时，约 5 秒后补查。只有核实仍是本次关屏占用的显示布局，才重新允许实体键鼠唤醒。
+- 恢复守护优先使用已发布的精确回读凭据。精确凭据失配时保留当前显示布局。
+- 退出远程或虚拟显示场景后，原实体屏通过稳定性复检才在托盘提示恢复并重新计时。已设置的手动暂停继续生效。
+
+If a screen-off health check fails, ScreenOffTray performs a bounded recheck so physical wake can recover. The recovery watchdog honors the verified layout, and the tray only announces recovery after the original physical display is stable and verified.
+
 # ScreenOffTray 0.2.10
 
 - 已完成显示准备的用户，在关屏、唤醒或远程屏切换导致显示场景变化时，只在托盘显示状态和通知；不再自动打开完整设置窗口。

@@ -935,7 +935,7 @@ namespace OledPrototype
                 (proofAfterApplyUntil == 0 && offOutput.CanWake(version));
             if (!injected && phase == SessionPhase.Off && !protect &&
                 (kind == InputKind.KeyDown || kind == InputKind.ButtonDown) && gate.IsFreshWakePress(id))
-                offOutput.RetryStalledReadOnInput(clock.ElapsedMilliseconds);
+                offOutput.RetryUnconfirmedReadOnInput(clock.ElapsedMilliseconds);
             InputDecision d = gate.Handle(kind, id, injected,
                 phase == SessionPhase.SwitchingOff ? transitionTime : clock.ElapsedMilliseconds, protect);
             if (!injected) {
