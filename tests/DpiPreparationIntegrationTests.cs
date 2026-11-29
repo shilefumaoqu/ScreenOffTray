@@ -185,11 +185,34 @@ namespace ScreenOffTray.Tests {
                "a changed topology version prevents credential publication");
            Check(DisplayBackend.SaveOffProof(proofPath+".plan",onlyVirtual) && File.Exists(proofPath+".plan"),
                "the pre-APPLY managed route plan is persisted before screen turn-off");
-           Check(DisplayBackend.SaveOffProof(proofPath,onlyVirtual) && DisplayBackend.SaveOffProof(proofPath,plannedFallback),
+           bool exactProof;
+       string recoveryPath=proofPath.Substring(0,proofPath.Length-4);
+       var recoveryLog=new System.Collections.Generic.List<string>();
+       var plannedProof=Guardian.LoadOffRecoveryProof(recoveryPath,out exactProof,recoveryLog.Add);
+       Check(plannedProof!=null && !exactProof,"watchdog can use the plan when exact proof publication was interrupted");
+       Check(DisplayBackend.SaveOffProof(proofPath,onlyVirtual) && DisplayBackend.SaveOffProof(proofPath,plannedFallback),
                "a newer verified off proof atomically replaces the earlier proof");
            Check(DisplayBackend.PublishOffProofReady(proofPath) && File.Exists(proofPath+".ready"),
                "only a post-version-check ready marker exposes the proof to the watchdog");
-           using(var replacementStream=new FileStream(proofPath,FileMode.Open,FileAccess.Read,FileShare.Read)) {
+           var exactSnapshot=Guardian.LoadOffRecoveryProof(recoveryPath,out exactProof,recoveryLog.Add);
+       Check(exactProof && exactSnapshot!=null && !DisplayBackend.MatchesManagedOff(exactSnapshot,onlyVirtual) &&
+           DisplayBackend.MatchesDeferredManagedOff(plannedProof,onlyVirtual),
+           "a published exact proof wins over a plan that would accept the changed timing or clip");
+       int exactAttempts=0, planAttempts=0, applyAttempts=0;
+       Check(!Guardian.TryRecoverOffProof(exactSnapshot,exactProof,
+           exact => {
+               exactAttempts++;
+               return DisplayBackend.TryApplyManagedRestore(exact,()=>onlyVirtual,()=>{},()=>applyAttempts++,submit,()=>true);
+           }, plan => { planAttempts++; applyAttempts++; return true; }) &&
+           exactAttempts==1 && planAttempts==0 && applyAttempts==0,
+           "the real watchdog selection never attempts plan recovery after an exact mismatch");
+       string savedMarker=File.ReadAllText(proofPath+".ready");
+       File.WriteAllText(proofPath+".ready","invalid hash");
+       Check(Guardian.LoadOffRecoveryProof(recoveryPath,out exactProof,recoveryLog.Add)==null &&
+           exactProof && recoveryLog.Count==1,
+           "invalid published exact proof cannot fall back to the weaker plan");
+       File.WriteAllText(proofPath+".ready",savedMarker);
+       using(var replacementStream=new FileStream(proofPath,FileMode.Open,FileAccess.Read,FileShare.Read)) {
                var stored=DisplayBackend.ReadSnapshot(replacementStream,true);
                Check(stored.Paths[0].Target.Refresh.Numerator==plannedFallback.Paths[0].Target.Refresh.Numerator &&
                    stored.Modes[2].Desktop.Clip.Right==plannedFallback.Modes[2].Desktop.Clip.Right,

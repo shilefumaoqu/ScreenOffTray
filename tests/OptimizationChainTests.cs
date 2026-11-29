@@ -220,7 +220,7 @@ namespace ScreenOffTray.Tests
             explicitCheck.Poll(1000, 1);
             Check(explicitCheck.Poll(OffOutputCheck.QueryLimit, 1) == OffOutputReading.Unknown,
                 "an invalidated native read still reaches the deadline");
-            explicitCheck.RetryStalledReadOnInput(31000);
+            explicitCheck.RetryUnconfirmedReadOnInput(31000);
             explicitCheck.Poll(31000, 1);
             Check(current != originalRead, "a fresh press can recheck ownership even while an overdue task has not returned");
             current.SetResult(OffOutputReading.ManagedOff);
@@ -229,6 +229,58 @@ namespace ScreenOffTray.Tests
             originalRead.SetResult(OffOutputReading.External);
             Check(explicitCheck.Poll(31002, 1) == null && explicitCheck.CanWake(1),
                 "the timed-out read cannot replace the independent proof");
+
+            var timedOutBeforeChange=new OffOutputCheck(query=>{current=new TaskCompletionSource<OffOutputReading>();return current.Task;});
+            timedOutBeforeChange.Arm(0,()=>OffOutputReading.ManagedOff);
+            timedOutBeforeChange.Poll(0,1);
+            var staleTask=current;
+            long timeout=OffOutputCheck.QueryLimit;
+            Check(timedOutBeforeChange.Poll(timeout,1)==OffOutputReading.Unknown,
+                "a native read can time out before the topology changes");
+            timedOutBeforeChange.Poll(timeout+1,2);
+            timedOutBeforeChange.RetryUnconfirmedReadOnInput(timeout+2);
+            timedOutBeforeChange.Poll(timeout+2,2);
+            Check(current!=staleTask,"fresh physical input can retry a read that timed out before a topology change");
+            current.SetResult(OffOutputReading.ManagedOff);
+            Check(timedOutBeforeChange.Poll(timeout+3,2)==OffOutputReading.ManagedOff && timedOutBeforeChange.CanWake(2),
+                "the independent read restores wake for the new scene without accepting the stalled result");
+            staleTask.SetResult(OffOutputReading.External);
+
+            int routineReads=0;
+            var routine=new OffOutputCheck(query=>{routineReads++;current=new TaskCompletionSource<OffOutputReading>();return current.Task;});
+            routine.Arm(0,()=>OffOutputReading.ManagedOff);
+            routine.Poll(0,1);
+            current.SetResult(OffOutputReading.ManagedOff);
+            routine.Poll(1,1);
+            long health=OffOutputCheck.Interval;
+            routine.Poll(health,1);
+            current.SetException(new InvalidOperationException("temporary display read failure"));
+            Check(routine.Poll(health+1,1)==OffOutputReading.Unknown && !routine.CanWake(1),
+                "routine failure still revokes stale wake proof");
+            routine.Poll(health+5000,1);
+            Check(routineReads==2,"routine retry waits five seconds");
+            routine.Poll(health+5001,1);
+            Check(routineReads==3,"a failed routine poll retries without another topology event or a thirty-minute wait");
+            current.SetResult(OffOutputReading.ManagedOff);
+            routine.Poll(health+5002,1);
+            var wakeGate=new InputGate();
+            wakeGate.StartOff(0,null);
+            var firstPress=wakeGate.Handle(InputKind.KeyDown,16,false,health+5002,routine.CanWake(1));
+            var firstRelease=wakeGate.Handle(InputKind.KeyUp,16,false,health+5003,routine.CanWake(1));
+            Check(firstPress.Block && firstPress.RequestWake && firstRelease.Block,
+                "restored proof consumes and pairs the first physical wake key");
+            long later=health+5001+OffOutputCheck.Interval;
+            routine.Poll(later,1);
+            current.SetException(new InvalidOperationException("persistent display read failure"));
+            routine.Poll(later+1,1);
+            routine.Poll(later+5001,1);
+            current.SetException(new InvalidOperationException("persistent display read failure"));
+            routine.Poll(later+5002,1);
+            routine.Poll(later+10003,1);
+            Check(routineReads==5,"persistent routine failure does not start continuous polling");
+            routine.RetryUnconfirmedReadOnInput(later+10004);
+            routine.Poll(later+10004,1);
+            Check(routineReads==6 && !routine.CanWake(1),"fresh input requests one read without granting wake on an unknown layout");
 
             int lateReads = 0;
             var justLate = new OffOutputCheck(query => {

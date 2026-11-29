@@ -17,7 +17,7 @@ namespace OledPrototype
         private Task<OffOutputReading> pending, stalled;
         private long next, expires, settlingUntil;
         private long pendingTopology, observedVersion = -1, managedVersion = -1, managedSince = -1, originalSince = -1;
-        private bool acceptsPending, timedOut, inputRetryUsed;
+        private bool acceptsPending, timedOut, inputRetryUsed, unconfirmed, unknownRetryUsed;
         internal bool WasExternal { get; private set; }
 
         internal OffOutputCheck() : this(query => Task.Run(query)) { }
@@ -38,7 +38,7 @@ namespace OledPrototype
             WasExternal = false;
             managedVersion = managedSince = originalSince = -1;
             timedOut = pending != null && expires == 0;
-            inputRetryUsed = false;
+            inputRetryUsed = unconfirmed = unknownRetryUsed = false;
         }
 
         internal void Disarm()
@@ -59,9 +59,15 @@ namespace OledPrototype
             settlingUntil = now + QueryLimit;
         }
 
-        internal void RetryStalledReadOnInput(long now)
+        internal void RetryUnconfirmedReadOnInput(long now)
         {
-            if (!Armed || !timedOut || inputRetryUsed || stalled != null) return;
+            if (!Armed || (!unconfirmed && !timedOut) || inputRetryUsed) return;
+            if (pending == null) {
+                inputRetryUsed = true;
+                RecheckAt(now);
+                return;
+            }
+            if (!timedOut || stalled != null) return;
             // An explicit fresh press can request one independent read. The
             // press still passes through while the scene is unknown. Ordinary
             // timer and display events never replace an outstanding read.
@@ -81,6 +87,7 @@ namespace OledPrototype
             }
             if (Armed && observedVersion != topologyVersion) {
                 observedVersion = topologyVersion;
+                inputRetryUsed = unconfirmed = unknownRetryUsed = false;
                 CheckSoon(now);
             }
             if (pending != null && pending.IsCompleted) {
@@ -114,6 +121,7 @@ namespace OledPrototype
 
         private OffOutputReading? Observe(OffOutputReading result, long now, long version)
         {
+            unconfirmed = result == OffOutputReading.Unknown;
             if (result == OffOutputReading.ManagedOffUnsealed) {
                 managedVersion = managedSince = originalSince = -1;
                 return result;
@@ -121,12 +129,19 @@ namespace OledPrototype
             if (result == OffOutputReading.ManagedOff) {
                 if (managedVersion != version) managedSince = now;
                 managedVersion = version;
+                unknownRetryUsed = inputRetryUsed = false;
             } else managedVersion = managedSince = -1;
             if (result != OffOutputReading.PhysicalActive) {
                 originalSince = -1;
                 if (result != OffOutputReading.ManagedOff) WasExternal = true;
                 if (result != OffOutputReading.ManagedOff && now <= settlingUntil)
-                    next = Math.Min(next, now + (result == OffOutputReading.Unknown ? 5000 : ReturnStability));
+                    RecheckAt(now + (unconfirmed ? 5000 : ReturnStability));
+                else if (unconfirmed && !timedOut && !unknownRetryUsed) {
+                    // A failed routine read invalidates wake but should not leave
+                    // a settled off session without a fresh read for 30 minutes.
+                    unknownRetryUsed = true;
+                    RecheckAt(now + 5000);
+                }
                 return result;
             }
             if (originalSince < 0) originalSince = now;

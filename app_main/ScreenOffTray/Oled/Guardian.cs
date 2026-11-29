@@ -158,6 +158,32 @@ namespace OledPrototype
             }
         }
 
+        internal static DisplayBackend.Snapshot LoadOffRecoveryProof(string path, out bool exact, Action<string> log)
+        {
+            string proof = RuntimeMaintenance.OffProofPath(path);
+            string marker = RuntimeMaintenance.OffProofReadyPath(path);
+            exact = File.Exists(marker);
+            // A published exact proof supersedes the pre-APPLY plan, even if
+            // it fails validation. Only interrupted publication can use the plan.
+            string chosen = exact ? proof : RuntimeMaintenance.OffProofPlanPath(path);
+            if (!File.Exists(chosen)) return null;
+            try {
+                if (exact && !String.Equals(File.ReadAllText(marker).Trim(), DisplayBackend.FileSha256(proof),
+                    StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("off proof hash differs from ready marker");
+                using (var file = File.OpenRead(chosen)) return DisplayBackend.ReadSnapshot(file, true);
+            } catch (Exception ex) {
+                log("watchdog_off_evidence_unreadable: " + ex.Message);
+                return null;
+            }
+        }
+
+        internal static bool TryRecoverOffProof(DisplayBackend.Snapshot proof, bool exact,
+            Func<DisplayBackend.Snapshot, bool> tryExact, Func<DisplayBackend.Snapshot, bool> tryPlan)
+        {
+            return proof != null && (exact ? tryExact(proof) : tryPlan(proof));
+        }
+
         private static int RecoverOwned(string path, string trustedProfile, IRecoveryStop stop, Mutex trayInstance)
         {
             // The child held a handle before acknowledging Ready, so another
@@ -168,31 +194,13 @@ namespace OledPrototype
             try {
                 DisplayBackend.Snapshot snapshot;
                 using (var file = File.OpenRead(path)) snapshot = DisplayBackend.ReadSnapshot(file);
-                DisplayBackend.Snapshot off = null;
-                DisplayBackend.Snapshot plannedOffLayout = null;
-                string proof = RuntimeMaintenance.OffProofPath(path);
-                string proofReady = RuntimeMaintenance.OffProofReadyPath(path);
-                string proofPlan = RuntimeMaintenance.OffProofPlanPath(path);
-                if (File.Exists(proof) && File.Exists(proofReady)) {
-                    try {
-                        string expectedHash = File.ReadAllText(proofReady).Trim();
-                        string actualHash = DisplayBackend.FileSha256(proof);
-                        if (!String.Equals(expectedHash, actualHash, StringComparison.OrdinalIgnoreCase))
-                            throw new InvalidDataException("off proof hash differs from ready marker");
-                        using (var file = File.OpenRead(proof)) off = DisplayBackend.ReadSnapshot(file, true);
-                    }
-                    catch (Exception ex) { Program.Log("watchdog_off_proof_unreadable: " + ex.Message); }
-                }
-                if (File.Exists(proofPlan)) {
-                    try {
-                        using (var file = File.OpenRead(proofPlan)) plannedOffLayout = DisplayBackend.ReadSnapshot(file, true);
-                    } catch (Exception ex) { Program.Log("watchdog_off_plan_unreadable: " + ex.Message); }
-                }
+                bool exactOffProof;
+                DisplayBackend.Snapshot off = LoadOffRecoveryProof(path, out exactOffProof, Program.Log);
                 long originalSince = -1;
                 bool applied = false;
                 int applyAttempts = 0;
                 string lastFailure = null;
-                if (off == null && plannedOffLayout == null) Program.Log("watchdog_waiting_for_original_scene; no_off_layout");
+                if (off == null) Program.Log("watchdog_waiting_for_original_scene; no_off_layout");
                 do {
                     if (stop.Requested) return 0;
                     int wait = 15000;
@@ -209,13 +217,11 @@ namespace OledPrototype
                             wait = 2000;
                         } else {
                             originalSince = -1;
-                            if (applyAttempts < 3) {
-                                bool strictApplied = false;
-                                if (off != null)
-                                    strictApplied = DisplayBackend.TryRecoverManaged(snapshot, off, () => stop.Requested, () => applyAttempts++);
-                                if (!strictApplied && plannedOffLayout != null)
-                                    strictApplied = DisplayBackend.TryRecoverPlanned(snapshot, plannedOffLayout, () => stop.Requested, () => applyAttempts++);
-                                applied = applied || strictApplied;
+                            if (off != null && applyAttempts < 3) {
+                                bool recovered = TryRecoverOffProof(off, exactOffProof,
+                                    proof => DisplayBackend.TryRecoverManaged(snapshot, proof, () => stop.Requested, () => applyAttempts++),
+                                    proof => DisplayBackend.TryRecoverPlanned(snapshot, proof, () => stop.Requested, () => applyAttempts++));
+                                applied = applied || recovered;
                                 if (applied) wait = 2000;
                             }
                         }
