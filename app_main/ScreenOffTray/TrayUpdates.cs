@@ -43,16 +43,43 @@ namespace ScreenOffTray
         private void CancelDownload()
         {if(_downloadCancellation!=null)_downloadCancellation.Cancel();}
 
+        private string UpdateBlockReason(bool english)
+        {
+            if(_exiting)
+                return english?"ScreenOffTray is exiting. Reopen it to check for updates.":"ScreenOffTray 正在退出。请重新打开软件检查更新。";
+
+            string reason;
+            if(_session.IsBusy)
+                reason=LocalizeSession(_session.StateText,english);
+            else if(_setup.Preparing)
+                reason=english?"Display preparation is in progress":"正在准备显示";
+            else if(_savingSettings)
+                reason=english?"Settings are being saved":"正在保存设置";
+            else if(_savingWhitelist)
+                reason=english?"The playback allowlist is being saved":"正在保存播放保护白名单";
+            else
+                return null;
+
+            return reason+(english?". The downloaded installer is still available. When this finishes, select Save and restart to update again."
+                :"。安装包已保留，完成后请再次点击「保存并重启更新」。");
+        }
+
         private async Task<string> ApplyUpdate(FormValues values)
         {
-            if(_updatePackage==null || _updateApplying || _exiting || _savingSettings || _savingWhitelist || _setup.Preparing || _session.IsBusy)
-                return "当前不能安装更新，请等待保存和显示操作完成 / Wait for saving and display operations before updating";
+            string language=values==null?null:values.Language;
+            bool english=String.IsNullOrEmpty(language)?_text.English:language=="en";
+            if(_updateApplying)
+                return english?"An update is already being prepared.":"正在准备更新，请稍候。";
+            if(_updatePackage==null)
+                return english?"Check for updates and download the installer first.":"请先检查更新并下载安装包。";
+            string blocked=UpdateBlockReason(english);
+            if(blocked!=null)return blocked;
             _updateApplying=true;_updatePhase="applying";RefreshUpdatePanel();
             try {
                 string error=await SaveUiValues(values);if(error!=null)return error;
                 using(var handoff=await UpdateInstall.Prepare(_updatePackage,_text.English?"en":"zh-CN")) {
-                    if(_exiting || _session.IsBusy || _setup.Preparing || _savingSettings || _savingWhitelist)
-                        return "状态已改变，本次更新未执行，请重试 / State changed; update was not applied. Retry.";
+                    blocked=UpdateBlockReason(english);
+                    if(blocked!=null)return blocked;
                     handoff.Commit();_updateHandedOff=true;ExitApplication();return null;
                 }
             }catch(Exception ex){
