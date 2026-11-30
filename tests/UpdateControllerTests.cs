@@ -11,9 +11,15 @@ namespace ScreenOffTray
     {internal static Task<UpdateHandoff> Next;internal static Task<UpdateHandoff> Prepare(UpdatePackage package,string language){return Next;}}
     internal sealed partial class TrayApplicationContext
     {
-        private sealed class Session {internal bool IsBusy;}
+        private sealed class Session
+        {
+            internal bool IsBusy;
+            internal string StateText="显示场景已变化 · 等待原屏 / Waiting for the original display scene";
+        }
         private sealed class Setup {internal bool Preparing;}
-        private sealed class Text {internal bool English;}
+        private sealed class Text {internal bool English=false;}
+        private static string LocalizeSession(string status,bool english)
+        {return status.Split(new[]{" / "},StringSplitOptions.None)[english?1:0];}
         private readonly Session _session=new Session();private readonly Setup _setup=new Setup();private readonly Text _text=new Text();
         private bool _exiting,_savingSettings,_savingWhitelist;
         private UpdateCheckResult _updateResult;
@@ -27,10 +33,20 @@ namespace ScreenOffTray
         private static async Task Run()
         {
             var empty=new TrayApplicationContext();Check(await empty.ApplyUpdate(new FormValues())!=null && empty.saves==0 && empty.exits==0,"no package cannot save or exit");
-            foreach(string busy in new[]{"session","setup","settings","whitelist"}) {
-                var owner=Owner();owner._session.IsBusy=busy=="session";owner._setup.Preparing=busy=="setup";owner._savingSettings=busy=="settings";owner._savingWhitelist=busy=="whitelist";
-                Check(await owner.ApplyUpdate(new FormValues())!=null && owner.saves==0 && owner.exits==0,busy+" busy rejects update");
+            var reasons=new[]{"等待原屏","正在准备显示","正在保存设置","正在保存播放保护白名单"};
+            for(int i=0;i<reasons.Length;i++) {
+                var owner=Owner();
+                owner._session.IsBusy=i==0;owner._setup.Preparing=i==1;owner._savingSettings=i==2;owner._savingWhitelist=i==3;
+                var package=owner._updatePackage;
+                string message=await owner.ApplyUpdate(new FormValues{Language="zh-CN"});
+                Check(message.Contains(reasons[i]) && message.Contains("安装包已保留") && owner.saves==0 &&
+                    owner.exits==0 && owner._updatePackage==package,"blocked update reports the active reason and retains its package: "+i);
             }
+            var display=Owner();display._session.IsBusy=true;
+            string english=await display.ApplyUpdate(new FormValues{Language="en"});
+            Check(english.StartsWith("Waiting for the original display scene.",StringComparison.Ordinal) &&
+                english.Contains("Save and restart to update again") && !english.Contains("等待原屏"),
+                "update block follows the current settings window language");
             var saving=Owner();var saved=new TaskCompletionSource<string>();saving.saveResult=saved.Task;
             var pending=saving.ApplyUpdate(new FormValues());Check(saving._updateApplying && saving.saves==1,"saving closes update gate before yielding");
             Check(await saving.ApplyUpdate(new FormValues())!=null && saving.saves==1,"duplicate apply never repeats a save or handoff");
@@ -38,8 +54,10 @@ namespace ScreenOffTray
             var failure=Owner();var rejected=new TaskCompletionSource<UpdateHandoff>();rejected.SetException(new IOException("helper rejected"));UpdateInstall.Next=rejected.Task;
             Check(await failure.ApplyUpdate(new FormValues())=="helper rejected" && failure.exits==0 && !failure._updateApplying && failure._updatePackage==null && failure._updateResult==null && failure._updatePhase=="failed","rejected package releases cache and allows a fresh update check without exiting");
             var race=Owner();var prepared=new TaskCompletionSource<UpdateHandoff>();UpdateInstall.Next=prepared.Task;
-            var racing=race.ApplyUpdate(new FormValues());race._setup.Preparing=true;var handoff=new UpdateHandoff();prepared.SetResult(handoff);
-            Check(await racing!=null && !handoff.Committed && handoff.Disposed && race.exits==0,"changed display state after await rejects and releases handoff");
+            var racing=race.ApplyUpdate(new FormValues{Language="en"});race._setup.Preparing=true;var handoff=new UpdateHandoff();prepared.SetResult(handoff);
+            string blocked=await racing;
+            Check(blocked.StartsWith("Display preparation is in progress.",StringComparison.Ordinal) && !handoff.Committed &&
+                handoff.Disposed && race.exits==0 && race._updatePackage!=null,"late display change reports its reason and releases uncommitted handoff");
             var success=Owner();handoff=new UpdateHandoff();UpdateInstall.Next=Task.FromResult(handoff);
             Check(await success.ApplyUpdate(new FormValues())==null && handoff.Committed && handoff.Disposed && success.exits==1 && success._updateHandedOff && success._updatePackage!=null,"commit precedes normal exit and preserves installer ownership");
             Console.WriteLine("Checks="+checks+"; actual TrayUpdates control flow, fake collaborators only; no product host, UAC, installation or real settings");
