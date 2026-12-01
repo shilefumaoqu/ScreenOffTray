@@ -1,3 +1,11 @@
+# ScreenOffTray 0.2.12
+
+- 修复 0.2.11 在 Windows 补齐目标显示模式之前就取消关屏的问题。恢复守护仍优先使用切屏后核实的恢复凭据。
+- 普通升级核对旧程序及恢复守护是否退出、安装文件是否正常。新版启动后检查驱动和显示条件，现有驱动和设置随升级保留。
+- 更新提示明确区分文件是否已替换、程序是否已启动，以及关屏是否可用。
+
+Fixed a screen-off regression caused by validating a mode Windows assigns only during the switch. Routine upgrades preserve the existing driver and settings, and the new version checks display readiness after launch. Update messages report installation, launch, and screen-off availability separately.
+
 # ScreenOffTray 0.2.11
 
 - 熄屏巡检遇到读取异常时，约 5 秒后补查。只有核实仍是本次关屏占用的显示布局，才重新允许实体键鼠唤醒。

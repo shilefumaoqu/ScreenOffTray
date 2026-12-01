@@ -55,6 +55,8 @@ namespace ScreenOffTray.Tests {
             Test("0.2.9","v0.2.11",UpdateCheckStatus.Available);
             Test("0.2.10","v0.2.11",UpdateCheckStatus.Available);
             Test("0.2.11","v0.2.10",UpdateCheckStatus.UpToDate);
+            Test("0.2.11.0","v0.2.12",UpdateCheckStatus.Available);
+            Test("0.2.12","v0.2.12",UpdateCheckStatus.UpToDate);
             using(var client=new UpdateChecker("test/repo",new Version("0.2.4"),new AssetFake("https://github.com/test/repo/releases/download/v0.2.6/ScreenOffTray-0.2.6-Setup-x64.exe"),TimeSpan.FromSeconds(2),16384)) {
                 var result=client.CheckAsync(CancellationToken.None).GetAwaiter().GetResult();
                 if(result.Status!=UpdateCheckStatus.Available || result.InstallerDownload==null || result.InstallerDownload.AbsoluteUri!="https://github.com/test/repo/releases/download/v0.2.6/ScreenOffTray-0.2.6-Setup-x64.exe")throw new Exception("Exact installer asset was not selected");
@@ -73,7 +75,7 @@ namespace ScreenOffTray.Tests {
                 if(checker.CheckAsync(CancellationToken.None).Result.Status!=UpdateCheckStatus.NotConfigured || field.GetValue(checker)!=null)throw new Exception("Blank update source created HTTP client");
             }
             if(unused.Disposals!=1)throw new Exception("Unconsumed handler ownership was not released once");
-            Console.WriteLine("PASS update-parser and installer-asset checks, including installed 0.2.9 and 0.2.10 to 0.2.11; fake HTTP only"); return 0;
+            Console.WriteLine("PASS update-parser and installer-asset checks, including 0.2.11 to 0.2.12; fake HTTP only"); return 0;
             } catch(Exception error) { Console.WriteLine(error.GetType().FullName); Console.WriteLine(error.Message); return 1; }
         }
         private static void Test(string current,string tag,UpdateCheckStatus expected) {

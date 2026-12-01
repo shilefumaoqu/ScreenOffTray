@@ -2,7 +2,7 @@
 
 # ScreenOffTray
 
-[简体中文](README.md) · [Download for Windows](https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.2.11) · [Report an issue](https://github.com/shilefumaoqu/ScreenOffTray/issues)
+[简体中文](README.md) · [Download for Windows](https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.2.12) · [Report an issue](https://github.com/shilefumaoqu/ScreenOffTray/issues)
 
 **Turn off the display while your applications keep running.**
 
@@ -54,12 +54,12 @@ The theme choices use Pane's System / Light / Dark naming. Reference-manual test
 
 ## Install and get started
 
-1. Download `ScreenOffTray-0.2.11-Setup-x64.exe` from [v0.2.11 Release](https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.2.11), run it and approve the Windows administrator prompt. Setup works offline and does not download the .NET runtime.
+1. Download `ScreenOffTray-0.2.12-Setup-x64.exe` from [v0.2.12 Release](https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.2.12), run it and approve the Windows administrator prompt. Setup works offline and does not download the .NET runtime.
 2. During first-time setup, choose “Prepare and enable display off” in Settings. The display may flicker; avoid changing Windows display settings during preparation. If safe matching fails, display-off stays disabled and a reason is shown.
 3. Open Settings from the tray menu to adjust the timeout, shortcut and language. Save applies ordinary drafts; Cancel or closing the window discards them. Display-off is deferred while Settings is open.
 4. Press `Ctrl+Alt+F10` or choose “Turn off now” in the tray menu. Closing Settings leaves the background app running; use “Exit” in the tray menu to quit it.
 
-Version 0.2.6 can upgrade from About → Check for updates. On 0.2.5 or earlier, download the installer manually and exit the previous version from the tray before running Setup. Setup preserves settings and refuses to overwrite a running app. Everyday use requires no administrator rights. The application and installer are unsigned. The driver retains its upstream signature.
+Versions 0.2.6 through 0.2.11 can upgrade from About → Check for updates. On 0.2.5 or earlier, download the installer manually and exit the previous version from the tray before running Setup. Setup preserves settings and refuses to overwrite a running app. Everyday use requires no administrator rights. The application and installer are unsigned. The driver retains its upstream signature.
 
 ## Playback protection and limits
 
