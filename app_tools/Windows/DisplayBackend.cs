@@ -204,7 +204,7 @@ namespace OledPrototype
                 // Refresh availability and validation without replacing the original.
                 VerifySnapshot(original, CaptureActive());
                 Plan current = BuildPlan(original, ReadRoutes(Query(QueryAll)), prepared.DevicePath);
-                ValidatePlan(current);
+                ValidatePlan(current, false);
                 VerifySnapshot(original, CaptureActive());
                 Snapshot expected = new Snapshot { Paths = current.Paths, Modes = current.Modes,
                     DevicePaths = new[] { current.DevicePath }, AdapterPaths = new[] { current.AdapterPath } };
@@ -216,16 +216,13 @@ namespace OledPrototype
                     offAttempted = true;
                     restoredVerified = false;
                     prepared = current;
-                    Set(current.Paths, current.Modes, BaseSetFlags | ApplyFlag |
-                        (current.AllowModeChanges ? AllowChanges : 0), "切换到指定virtual-only拓扑");
+                    // Keep the recovery plan as soon as APPLY takes ownership.
+                    managedOff = expected;
+                    pendingOffPlan = expected;
+                    pendingOffProof = proof;
+                    deferredProofSealedVersion = long.MinValue;
+                    Set(current.Paths, current.Modes, BaseSetFlags | ApplyFlag, "切换到指定virtual-only拓扑");
                 })) return false;
-                // Keep the submitted plan as an in-memory recovery target until
-                // a readback can prove the exact active layout. A transient CCD
-                // failure must not turn the managed off scene into an external one.
-                managedOff = expected;
-                pendingOffPlan = expected;
-                pendingOffProof = proof;
-                deferredProofSealedVersion = long.MinValue;
                 // A failed APPLY/readback keeps the snapshot with the session
                 // and its guard. Recovery must acquire its own scene permission.
                 Snapshot actual = null;
@@ -449,9 +446,12 @@ namespace OledPrototype
             if (current.Paths.Length != 1 || !SameText(current.DevicePaths[0], off.DevicePaths[0]) ||
                 !SameText(current.AdapterPaths[0], off.AdapterPaths[0])) return false;
             PathInfo expected = off.Paths[0], actual = current.Paths[0];
+            // Without a target mode, Windows may choose the path's output scaling.
+            // The actual route and source mode must still match the submitted plan.
             return SameRoute(expected, actual) && actual.Target.Available != 0 &&
                 actual.Target.Technology == expected.Target.Technology &&
-                actual.Target.Rotation == expected.Target.Rotation && actual.Target.Scaling == expected.Target.Scaling &&
+                actual.Target.Rotation == expected.Target.Rotation &&
+                (expected.Target.ModeIndex == Invalid || actual.Target.Scaling == expected.Target.Scaling) &&
                 SameSource(GetSource(off, expected), GetSource(current, actual));
         }
 
@@ -778,7 +778,7 @@ namespace OledPrototype
                 DevicePath = chosen.Device.DevicePath, AdapterPath = chosen.Device.AdapterPath, OriginalPhysicalIndex = physical };
         }
 
-        private static void ValidatePlan(Plan plan)
+        private static void ValidatePlan(Plan plan, bool allowFlexibleValidation = true)
         {
             int strict = SetCode(plan.Paths, plan.Modes, BaseSetFlags | ValidateFlag);
             if (strict == 0)
@@ -787,6 +787,9 @@ namespace OledPrototype
                 plan.ValidationDescription = "严格VALIDATE通过";
                 return;
             }
+            // The watchdog cannot safely claim a source mode Windows was allowed to change.
+            if (!allowFlexibleValidation)
+                throw new InvalidOperationException("无法按原源模式安全切换，未提交关屏：" + Error(strict));
             int flexible = SetCode(plan.Paths, plan.Modes, BaseSetFlags | ValidateFlag | AllowChanges);
             if (flexible != 0)
                 throw new InvalidOperationException("virtual-only校验失败；严格校验：" + Error(strict) +

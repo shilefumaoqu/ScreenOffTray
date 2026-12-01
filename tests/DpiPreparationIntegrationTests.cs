@@ -196,11 +196,21 @@ namespace ScreenOffTray.Tests {
        var plannedProof=Guardian.LoadOffRecoveryProof(recoveryPath,out exactProof,recoveryLog.Add);
        Check(plannedProof!=null && !exactProof && DisplayBackend.MatchesDeferredManagedOff(plannedProof,onlyVirtual),
            "watchdog can use the source-only plan after reading back the exact managed route");
+       var outputScaled=new DisplayBackend.Snapshot{Paths=(DisplayBackend.PathInfo[])onlyVirtual.Paths.Clone(),
+           Modes=onlyVirtual.Modes,DevicePaths=onlyVirtual.DevicePaths,AdapterPaths=onlyVirtual.AdapterPaths};
+       outputScaled.Paths[0].Target.Scaling=3;
+       Check(DisplayBackend.MatchesDeferredManagedOff(plannedProof,outputScaled) &&
+           !DisplayBackend.MatchesManagedOff(guardProof,outputScaled),
+           "Windows-selected output scaling can match the source-only plan but cannot override verified scaling");
+       var changedSource=new DisplayBackend.Snapshot{Paths=outputScaled.Paths,
+           Modes=(DisplayBackend.ModeInfo[])outputScaled.Modes.Clone(),DevicePaths=outputScaled.DevicePaths,AdapterPaths=outputScaled.AdapterPaths};
+       changedSource.Modes[0].Source.Width--;
        Check(!DisplayBackend.MatchesDeferredManagedOff(plannedProof,foreignOutput) &&
            !DisplayBackend.MatchesDeferredManagedOff(plannedProof,both) &&
            !DisplayBackend.MatchesDeferredManagedOff(plannedProof,rotated) &&
+           !DisplayBackend.MatchesDeferredManagedOff(plannedProof,changedSource) &&
            !DisplayBackend.MatchesDeferredManagedOff(plannedProof,planned),
-           "the source-only plan cannot claim a foreign, mixed, rotated or incomplete live layout");
+           "the source-only plan rejects a foreign, mixed, rotated, resized or incomplete live layout");
        File.Copy(proofPath+".plan",proofPath);
        Check(DisplayBackend.PublishOffProofReady(proofPath) &&
            Guardian.LoadOffRecoveryProof(recoveryPath,out exactProof,recoveryLog.Add)==null &&
