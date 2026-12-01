@@ -33,6 +33,7 @@ namespace OledPrototype
             ApplyFlag = 0x80, AllowChanges = 0x400, SetVirtualAware = 0x8000;
         internal const uint BaseSetFlags = UseSupplied | SetVirtualAware;
         internal const int MaxPaths = 256, MaxModes = 1024, MaxFileBytes = 1024 * 1024;
+        private const int MaxAllPathsQueryBufferBytes = 1024 * 1024;
         private const ulong RecoveryMagic = 0x3144434344454c4fUL;
         private const uint RecoveryVersion = 1;
         private readonly object sync = new object();
@@ -914,6 +915,16 @@ namespace OledPrototype
             return snapshot;
         }
 
+        internal static bool IsQueryBufferWithinLimits(uint type, uint paths, uint modes)
+        {
+            if (type == QueryActive) return paths <= MaxPaths && modes <= MaxModes;
+
+            // All-paths enumeration includes possible routes that never enter a recovery snapshot.
+            long bufferBytes = (long)paths * Marshal.SizeOf(typeof(PathInfo)) +
+                (long)modes * Marshal.SizeOf(typeof(ModeInfo));
+            return bufferBytes <= MaxAllPathsQueryBufferBytes;
+        }
+
         private static Snapshot Query(uint type)
         {
             if (type != QueryAll && type != QueryActive) throw new ArgumentOutOfRangeException("type");
@@ -925,8 +936,8 @@ namespace OledPrototype
                 int error = Native.GetDisplayConfigBufferSizes(flags, out paths, out modes);
                 if (error == 122) continue;
                 if (error != 0) throw NativeError("GetDisplayConfigBufferSizes", error);
-                if (paths > MaxPaths || modes > MaxModes)
-                    throw new InvalidOperationException("显示配置规模超出原型上限：paths=" + paths + "; modes=" + modes);
+                if (!IsQueryBufferWithinLimits(type, paths, modes))
+                    throw new InvalidOperationException("显示配置查询规模超出上限：paths=" + paths + "; modes=" + modes);
                 PathInfo[] pathArray = new PathInfo[paths];
                 ModeInfo[] modeArray = new ModeInfo[modes];
                 uint allocatedPaths = paths, allocatedModes = modes;

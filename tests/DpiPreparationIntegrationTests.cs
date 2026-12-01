@@ -116,6 +116,16 @@ namespace ScreenOffTray.Tests {
   }
   static int Main(){try{
    Check(DisplaySetupState.CreateDefaultAutoPlatform() is DpiMatchedAutoSetup,"actual production factory selects the preparation-only DPI adapter without starting product Main");
+   Check(DisplayBackend.IsQueryBufferWithinLimits(DisplayBackend.QueryAll,582,1746),
+       "all-paths query accepts the buffer size that blocked an upgrade");
+   Check(DisplayBackend.IsQueryBufferWithinLimits(DisplayBackend.QueryAll,8192,7168) &&
+       !DisplayBackend.IsQueryBufferWithinLimits(DisplayBackend.QueryAll,8192,7169) &&
+       !DisplayBackend.IsQueryBufferWithinLimits(DisplayBackend.QueryAll,uint.MaxValue,uint.MaxValue),
+       "all-paths query enforces the combined byte budget without count overflow");
+   Check(DisplayBackend.IsQueryBufferWithinLimits(DisplayBackend.QueryActive,256,1024) &&
+       !DisplayBackend.IsQueryBufferWithinLimits(DisplayBackend.QueryActive,257,1024) &&
+       !DisplayBackend.IsQueryBufferWithinLimits(DisplayBackend.QueryActive,256,1025),
+       "active path queries retain their existing path and mode bounds");
    var output=new Scene();
    Check(DisplayBackend.HasOriginalPhysicalOutput(output.Plan.Original,output.VirtualOnly,output.Current),"physical-only output matches the original physical display");
    var planned=new DisplayBackend.Snapshot{Paths=output.VirtualOnly.Paths,Modes=output.VirtualOnly.Modes,DevicePaths=new[]{"virtual"},AdapterPaths=new[]{"virtual-adapter"}};
