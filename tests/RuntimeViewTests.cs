@@ -61,6 +61,15 @@ namespace ScreenOffTray.Tests
                     var recheckable=(ViewState)export.Invoke(root,null);
                     Check(recheckable.CanRecheck && !recheckable.CanPrepare,
                         "read-only recheck remains available when preparation itself is blocked");
+                    bool startupReported=false;
+                    Set(root,"_uiShown",true);
+                    Set(root,"_startupConfirmation",new Action<bool,bool>((ready,shown)=>startupReported=!ready && shown));
+                    typeof(TrayApplicationContext).GetMethod("CheckStartupConfirmation",Fields).Invoke(root,null);
+                    var afterStartup=(ViewState)export.Invoke(root,null);
+                    Check(startupReported && !afterStartup.Ready && afterStartup.Applied.Minutes==again.Applied.Minutes &&
+                        afterStartup.Applied.Startup==again.Applied.Startup && setup.HasTrustedPreparation,
+                        "startup is confirmed with settings visible and prior values intact when the virtual display is unavailable");
+                    Set(root,"_uiShown",false);
                     Set(setup,"ready",true);
                     Set(root,"_paused",true);
                     Set(root,"_autoTiming",new AutoOffTiming(()=>0));
