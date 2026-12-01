@@ -4,7 +4,7 @@
 #endif
 
 #ifndef ReleaseVersion
-#define ReleaseVersion "0.2.11"
+#define ReleaseVersion "0.2.12"
 #endif
 #ifndef RollbackOnly
 #define RollbackOnly "0"
@@ -160,18 +160,37 @@ begin
     if not GetVersionNumbers(AddBackslash(WizardDirValue)+'ScreenOffTray.exe',VersionMS,VersionLS) then begin
       Result := '无法核实旧程序版本，已停止升级。'; Exit;
     end;
-    { Numeric file version 0.2.11.0. }
-    if (VersionMS > 2) or ((VersionMS = 2) and (VersionLS > 720896)) then begin
+    { Numeric file version 0.2.12.0. }
+    if (VersionMS > 2) or ((VersionMS = 2) and (VersionLS > 786432)) then begin
       Result := '已安装版本更高，请使用对应版本安装包。'; Exit;
     end;
   end;
 #endif
-  if ResumeFirstInstall then VerifyMode := '--verify-first-install-pending' else VerifyMode := '--verify-existing';
+  if ResumeFirstInstall then VerifyMode := '--verify-first-install-pending'
+#if RollbackOnly == "1"
+  else VerifyMode := '--verify-existing';
+#else
+  else VerifyMode := '--verify-processes';
+#endif
+  Log('Upgrade verifier mode: ' + VerifyMode);
   if not Exec(ExpandConstant('{tmp}\ScreenOffTray.UpgradeCheck.exe'),
-    VerifyMode + ' --app-dir "' + WizardDirValue + '"', ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) then
-    Result := '无法启动只读升级核验。程序文件尚未覆盖。'
-  else if Code <> 0 then
-    Result := '现有程序或恢复守护仍在运行，或驱动/收据核验未通过（' + IntToStr(Code) + '）。升级不会安装或修复驱动。若首次安装要求重启，请重启后以 /RESUMEFIRSTINSTALL=1 重新运行本安装包，明确继续该次首次安装。';
+    VerifyMode + ' --app-dir "' + WizardDirValue + '"', ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) then begin
+    if AfterCopy then
+      Result := '无法启动安装核验助手，未启动新版程序。请查看安装日志。'
+    else
+      Result := '无法启动安装核验助手，程序文件尚未覆盖。请查看安装日志。';
+  end
+  else if Code <> 0 then begin
+    Log('Upgrade verifier was rejected: mode=' + VerifyMode + '; exit=' + IntToStr(Code));
+    if (VerifyMode = '--verify-processes') and AfterCopy then
+      Result := '复制后无法确认程序、设置窗口与恢复守护均已退出，未启动新版程序。请从托盘正常退出，等显示恢复结束后查看安装状态。'
+    else if VerifyMode = '--verify-processes' then
+      Result := '文件尚未替换。旧程序、设置窗口或恢复守护仍在运行，或无法核实其退出。请从托盘正常退出，等显示恢复结束后重试。'
+    else if ResumeFirstInstall then
+      Result := '首次安装续跑的驱动核验未通过（' + IntToStr(Code) + '）。请确认已按首次安装提示重启，并查看安装日志。'
+    else
+      Result := '回退所需的驱动或进程核验未通过（' + IntToStr(Code) + '）。请查看安装日志。';
+  end;
 end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
@@ -208,7 +227,7 @@ begin
 #if RollbackOnly == "1"
   Result := (HighVersion = 2) and (LowVersion = 393216);
 #else
-  Result := (HighVersion = 2) and (LowVersion = 720896);
+  Result := (HighVersion = 2) and (LowVersion = 786432);
 #endif
 end;
 
@@ -260,7 +279,7 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Started: Boolean;
-  MediaFile: String;
+  MediaFile, VerificationError: String;
 #if RollbackOnly == "0"
   MediaMatches: Boolean;
 #endif
@@ -280,7 +299,8 @@ begin
     if not MediaMatches then FailMediaCopy;
 #endif
     if IsUpgrade and (not ResumeFirstInstall) then begin
-      if VerifyUpgrade(True) <> '' then RaiseException('升级后核验未通过；未启动程序，未操作驱动。');
+      VerificationError := VerifyUpgrade(True);
+      if VerificationError <> '' then RaiseException(VerificationError);
       if not InstalledVersionMatches('ScreenOffTray.exe') or
         not InstalledVersionMatches('ScreenOffTray.Settings.exe') or
         not InstalledVersionMatches('ScreenOffTray.DriverSetup.exe') then
@@ -346,7 +366,7 @@ begin
       MsgBox('文件已安装，但无法启动 ScreenOffTray。请从开始菜单打开程序，不要重复安装显示驱动。', mbError, MB_OK)
 #if HasSettingsUi == "1"
     else if Code = 10 then
-      MsgBox('程序已启动，关屏配置尚未完成。请在已打开的设置窗口中完成准备；无需重新安装。', mbInformation, MB_OK)
+      MsgBox('程序已启动，关屏暂不可用。请在已打开的设置窗口中查看原因。', mbInformation, MB_OK)
     else if Code <> 0 then
       MsgBox('文件已安装，但15秒内未收到完整启动确认。程序可能仍在初始化，请先核对托盘；若未启动，可从开始菜单重试。请保留安装日志，不要重复安装显示驱动。', mbError, MB_OK)
 #endif

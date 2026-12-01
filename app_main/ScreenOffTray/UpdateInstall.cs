@@ -99,11 +99,17 @@ namespace ScreenOffTray
                 return true;
             }catch{return false;}
         }
-        private static bool StartVerified(string directory)
+        private static int StartVerified(string directory)
         {
-            using(var process=Process.Start(new ProcessStartInfo(Path.Combine(directory,"ScreenOffTray.exe"),"--launch-verified"){UseShellExecute=false,WorkingDirectory=directory,CreateNoWindow=true}))
-                return process!=null && process.WaitForExit(20000) && (process.ExitCode==VerifiedLaunch.Ready || process.ExitCode==VerifiedLaunch.NeedsConfiguration);
+            try {
+                using(var process=Process.Start(new ProcessStartInfo(Path.Combine(directory,"ScreenOffTray.exe"),"--launch-verified"){UseShellExecute=false,WorkingDirectory=directory,CreateNoWindow=true}))
+                    return process!=null && process.WaitForExit(20000)?process.ExitCode:VerifiedLaunch.Failed;
+            }catch(Win32Exception){
+                return VerifiedLaunch.Failed;
+            }
         }
+        private static bool StartupConfirmed(int result)
+        {return result==VerifiedLaunch.Ready || result==VerifiedLaunch.NeedsConfiguration;}
         internal static int Run(string id)
         {
             Guid guid;if(!Guid.TryParseExact(id,"N",out guid) || IsElevated())return 2;
@@ -143,19 +149,44 @@ namespace ScreenOffTray
                         using(var setup=Process.Start(new ProcessStartInfo(Path.Combine(directory,"installer.exe"),InstallerArguments(ticket.Directory)){UseShellExecute=true,Verb="runas",WorkingDirectory=directory})) {
                             if(setup==null)throw new IOException("Installer did not start");
                             setup.WaitForExit();if(setup.ExitCode==3010){Show(ticket,"更新文件已安装，请手动重启 Windows。","Update files installed. Restart Windows manually.");return 10;}
-                            if(setup.ExitCode!=0)throw new IOException("Installer stopped, code "+setup.ExitCode);
+                            // Inno Setup exit 7 means the Preparing to Install stage blocked copying.
+                            if(setup.ExitCode==7)throw new IOException(ticket.Language=="en"
+                                ?"No files were replaced. Check whether the previous app, Settings window or recovery process is still running, and check the setup log."
+                                :"文件尚未替换。请检查旧程序、设置窗口或恢复守护是否仍在运行，并查看安装日志。");
+                            if(setup.ExitCode!=0)throw new IOException((ticket.Language=="en"?"Installer stopped, code ":"安装器已停止，退出码 ")+setup.ExitCode);
                         }
                     }
                     if(!CompleteFiles(ticket.Directory,release.LatestVersion))throw new IOException("Installed program versions do not match");
-                    if(!StartVerified(ticket.Directory))throw new IOException("Files updated, but startup was not confirmed. Check the tray before retrying");
+                    int startup=StartVerified(ticket.Directory);
+                    if(!StartupConfirmed(startup)){
+                        Show(ticket,"新版文件已安装，但尚未确认启动。请先查看托盘；必要时从开始菜单打开。",
+                            "The new files were installed, but startup was not confirmed. Check the tray or open ScreenOffTray from Start.");
+                        return 1;
+                    }
                     installed=true;
-                    Show(ticket,"已更新到 "+release.LatestVersion+"，程序已重新启动。","Updated to "+release.LatestVersion+". The application has restarted.");return 0;
+                    if(startup==VerifiedLaunch.NeedsConfiguration)
+                        Show(ticket,"已更新到 "+release.LatestVersion+" 并启动。关屏暂不可用，请在设置中查看原因。",
+                            "Updated to "+release.LatestVersion+" and started. Screen-off is temporarily unavailable. See Settings for the reason.");
+                    else
+                        Show(ticket,"已更新到 "+release.LatestVersion+"，程序已重新启动。",
+                            "Updated to "+release.LatestVersion+". The application has restarted.");
+                    return 0;
                 }
             }catch(Exception ex) {
                 if(pipe!=null)try{Frames.Write(pipe,new Packet{Kind="updateError",Error=ex is Win32Exception && ((Win32Exception)ex).NativeErrorCode==1223?"Update approval cancelled":ex.Message});}catch{}
                 if(parentExited && ticket!=null) {
-                    bool restarted=CompleteFiles(ticket.Directory,new Version(ticket.CurrentVersion)) && StartVerified(ticket.Directory);
-                    Show(ticket,(restarted?"更新未完成，旧版本已重新启动。\n":"更新未完成，请核对托盘和安装状态后重试。\n")+ex.Message,(restarted?"Update not completed; the previous version restarted.\n":"Update not completed. Check the tray and installed files before retrying.\n")+ex.Message);
+                    var denied=ex as Win32Exception;
+                    string detail=denied!=null && denied.NativeErrorCode==1223
+                        ? (ticket.Language=="en"?"Installation approval was cancelled.":"已取消 Windows 安装确认。")
+                        : ex.Message;
+                    if(CompleteFiles(ticket.Directory,new Version(ticket.CurrentVersion))){
+                        bool restarted=StartupConfirmed(StartVerified(ticket.Directory));
+                        Show(ticket,(restarted?"安装未完成，旧版已重新启动。\n":"安装未完成。请从开始菜单打开旧版。\n")+detail,
+                            (restarted?"Installation did not finish. The previous version restarted.\n":"Installation did not finish. Reopen the previous version from Start.\n")+detail);
+                    }else{
+                        Show(ticket,"安装未确认完成。请查看托盘和安装日志，再确认是否需要重试。\n"+detail,
+                            "Installation did not complete verification. Check the tray and the setup log before retrying.\n"+detail);
+                    }
                 }
                 else if(committed && ticket!=null)Show(ticket,
                     "更新尚未安装，未强制结束程序。请等待保存和显示恢复完成、托盘退出后，从开始菜单重新启动 ScreenOffTray，再检查更新；安装包已保留。\n"+ex.Message,

@@ -171,7 +171,9 @@ namespace OledPrototype
                 if (exact && !String.Equals(File.ReadAllText(marker).Trim(), DisplayBackend.FileSha256(proof),
                     StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("off proof hash differs from ready marker");
-                using (var file = File.OpenRead(chosen)) return DisplayBackend.ReadSnapshot(file, true);
+                using (var file = File.OpenRead(chosen))
+                    return DisplayBackend.ReadSnapshot(file, exact
+                        ? DisplayBackend.SnapshotKind.OffProof : DisplayBackend.SnapshotKind.OffPlan);
             } catch (Exception ex) {
                 log("watchdog_off_evidence_unreadable: " + ex.Message);
                 return null;
