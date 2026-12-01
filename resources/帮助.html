@@ -2,7 +2,7 @@
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>ScreenOffTray 使用帮助 / Help</title>
 <style>body{font:16px/1.7 "Microsoft YaHei UI","Segoe UI",sans-serif;color:#202020;background:#fafafa;max-width:740px;margin:40px auto;padding:0 24px}h1{font-size:28px}h2{font-size:21px;margin-top:32px}kbd{font:inherit;background:#eee;border:1px solid #ccc;border-radius:4px;padding:1px 5px}a{color:#075ca8}li{margin:8px 0}hr{border:0;border-top:1px solid #ccc;margin:40px 0}</style>
-<h1>自动关屏 · ScreenOffTray 0.2.11</h1>
+<h1>自动关屏 · ScreenOffTray 0.2.12</h1>
 <p>只关闭显示器，继续运行当前程序和后台任务。适用于 Windows 10 22H2 / Windows 11 x64，以及一个实体显示器。</p>
 <p>显示场景变化时，自动关屏、快捷键关屏和意外重关会暂停。原来准备好的实体屏以相同分辨率、方向和缩放恢复，且无其他活动输出时，程序会等待布局稳定，做只读检查并重新开始空闲计时。手动暂停会保留。可在设置里查看当前暂停原因。</p>
 <h2>开始使用</h2>
@@ -29,7 +29,7 @@
 <p>显示条件不符时，程序暂停关屏。安装后会直接进入独立首次配置引导，检查通过才显示“已就绪，开始使用”。显示条件不符时，引导会说明如何处理，并留在同一窗口供重新检查；关闭可稍后处理。首次配置未完成时，程序不会关屏。正常就绪启动保持安静。同一次运行的相同未解决异常不反复弹窗，可随时从托盘“设置…”查看。发生恢复失败时请保留运行记录，并使用旧版回退材料，避免盲目重装其他软件的显示驱动。</p>
 <hr>
 <section lang="en"><h1>ScreenOffTray Help</h1>
-<p>Turns off the display while applications and background tasks continue. Version 0.2.11 targets Windows 10 22H2 / Windows 11 x64 with one physical display.</p>
+<p>Turns off the display while applications and background tasks continue. Version 0.2.12 targets Windows 10 22H2 / Windows 11 x64 with one physical display.</p>
 <p>When the display scene changes, automatic off, shortcut off and unexpected-wake retries pause. When the same prepared physical display returns at the same resolution, orientation and scale with no other active output, the app waits for a stable layout, verifies it read-only and restarts the idle timer. A manual pause stays in effect. See Settings for the current pause reason.</p>
 <h2>Get started</h2>
 <p>After installation, choose “Complete setup” or “Adapt display”. The same flow uses the current physical source pixel dimensions for landscape, portrait and different aspect ratios. If Windows already lists the exact virtual mode, no configuration or device reload is needed. Otherwise, the app preserves and backs up a supported, writable configuration, adds the mode, then requests administrator approval only for restarting the verified virtual device. This may flicker or change the display layout; it does not uninstall drivers, close other apps or reboot Windows automatically.</p>
