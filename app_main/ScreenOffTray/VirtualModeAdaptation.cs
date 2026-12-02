@@ -136,7 +136,7 @@ namespace ScreenOffTray
         public void Validate(DisplayBackend.Snapshot value) { inner.Validate(value); }
         public void Apply(DisplayBackend.Snapshot expected, DisplayBackend.Snapshot desired, Action beforeApply) { inner.Apply(expected, desired, beforeApply); }
         public DisplaySetupResult Probe() { return inner.Probe(); }
-        public string SaveRecovery(DisplayBackend.Snapshot original) { return inner.SaveRecovery(original); }
+        public string SaveRecovery(AutoSetupPlan plan) { return inner.SaveRecovery(plan); }
         public IAutoSetupGuardian StartGuardian(string path) { return inner.StartGuardian(path); }
         public void Record(string path, string detail) { inner.Record(path, detail); }
         public Task<bool> CompleteRecoveryAsync(Task<bool> stopped, bool safe)

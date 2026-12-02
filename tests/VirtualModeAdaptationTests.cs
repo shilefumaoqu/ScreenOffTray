@@ -74,7 +74,7 @@ namespace ScreenOffTray.Tests
             public void Validate(DisplayBackend.Snapshot value) { throw new Exception("not reached"); }
             public void Apply(DisplayBackend.Snapshot expected, DisplayBackend.Snapshot desired, Action before) { throw new Exception("APPLY forbidden"); }
             public DisplaySetupResult Probe() { throw new Exception("not reached"); }
-            public string SaveRecovery(DisplayBackend.Snapshot value) { Recoveries++; throw new Exception("recovery forbidden"); }
+            public string SaveRecovery(AutoSetupPlan plan) { Recoveries++; throw new Exception("recovery forbidden"); }
             public IAutoSetupGuardian StartGuardian(string path) { throw new Exception("guardian forbidden"); }
             public void Record(string path, string detail) { }
         }

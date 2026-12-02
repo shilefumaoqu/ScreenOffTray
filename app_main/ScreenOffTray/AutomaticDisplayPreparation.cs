@@ -1,4 +1,5 @@
 using System;
+using ScreenOffTray.Playback;
 
 namespace ScreenOffTray
 {
@@ -85,14 +86,24 @@ namespace ScreenOffTray
 
         internal static bool CanUseScene(DisplaySetupResult scene)
         {
-            return scene != null && scene.SceneObserved && !scene.SceneUnusable && !scene.PreparationBlocked &&
+            return scene != null && scene.SceneObserved && scene.PhysicalOnly && !scene.MultiScreenTrial &&
+                !scene.SceneUnusable && !scene.PreparationBlocked &&
                 !String.IsNullOrEmpty(scene.Profile) && scene.PhysicalWidth != 0 && scene.PhysicalHeight != 0;
+        }
+
+        internal static AutomaticPreparationAdmission CheckActivity(bool startsWithoutIdle, uint desktopIdle,
+            AudioSnapshot audio, PlaybackOptions options, uint physicalIdle)
+        {
+            if ((!startsWithoutIdle && desktopIdle < IdleMilliseconds) ||
+                PlaybackProtection.Classify(audio, options, physicalIdle, false).Blocked)
+                return AutomaticPreparationAdmission.WaitForIdle;
+            return AutomaticPreparationAdmission.Allowed;
         }
 
         internal static bool SameScene(DisplaySetupResult expected, DisplaySetupResult current)
         {
             return expected != null && current != null && expected.Profile == current.Profile &&
-                expected.PhysicalOnly == current.PhysicalOnly;
+                expected.PhysicalOnly == current.PhysicalOnly && expected.MultiScreenTrial == current.MultiScreenTrial;
         }
     }
 }

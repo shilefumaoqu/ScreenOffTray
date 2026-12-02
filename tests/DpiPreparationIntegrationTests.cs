@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using OledPrototype;
 using ScreenOffTray;
+using ScreenOffTray.Playback;
 
 namespace ScreenOffTray.Tests {
  internal static class DpiPreparationIntegrationTests {
@@ -18,8 +19,10 @@ namespace ScreenOffTray.Tests {
   }
   sealed class Guard:IAutoSetupGuardian {
    internal bool Alive=true;internal int Stops,Relinquished;
+   internal readonly List<bool> ApplyStages=new List<bool>();
    public bool IsAlive{get{return Alive;}}
    public void Arm(){} public void Pulse(){} public void Stop(){Stops++;}
+   public void MarkApply(bool physicalOnly){ApplyStages.Add(physicalOnly);}
    public Task<bool> StopAsync(){Stops++;return Task.FromResult(true);}
    public void Relinquish(){Relinquished++;}
   }
@@ -127,6 +130,7 @@ namespace ScreenOffTray.Tests {
    internal bool SaveOk=true,CommitOk=true;internal Action<int> ProbeReturned;
    internal Exception PlanFailure;
    internal Func<AutoSetupPlan> CurrentPlan;
+   internal Action GuardianBeforeApply;
    internal DpiReading Reading=new DpiReading{PhysicalDevice="physical",VirtualDevice="virtual",PhysicalSource="10:1",VirtualSource="20:1",Width=1920,Height=1080,VirtualWidth=1920,VirtualHeight=1080,PhysicalDpi=120,VirtualDpi=168,Min=0,Current=3,Max=3,ExactVirtual=true};
    internal Scene(){
     var physical=new DisplayBackend.PathInfo{Flags=1};
@@ -145,6 +149,8 @@ namespace ScreenOffTray.Tests {
    public DisplayBackend.Snapshot Capture(){return Current;}
    public void Validate(DisplayBackend.Snapshot snapshot){}
    public void Apply(DisplayBackend.Snapshot expected,DisplayBackend.Snapshot desired,Action before){
+    DisplayBackend.VerifySnapshot(expected,Current);
+    if(GuardianBeforeApply!=null)GuardianBeforeApply();
     DisplayBackend.VerifySnapshot(expected,Current);before();Applies++;
     if(Object.ReferenceEquals(desired,Plan.Extended)){
      Events.Add("extend");var paths=(DisplayBackend.PathInfo[])desired.Paths.Clone();var modes=new DisplayBackend.ModeInfo[desired.Modes.Length+1];Array.Copy(desired.Modes,modes,desired.Modes.Length);
@@ -160,7 +166,7 @@ namespace ScreenOffTray.Tests {
      if(ProbeReturned!=null)ProbeReturned(Probes);
      return result;
    }
-   public string SaveRecovery(DisplayBackend.Snapshot original){Events.Add("snapshot");return "fake-recovery-no-file";}
+   public string SaveRecovery(AutoSetupPlan plan){Events.Add("snapshot");return "fake-recovery-no-file";}
    public IAutoSetupGuardian StartGuardian(string path){Events.Add("guardian");return Guard;}
    public void Record(string path,string detail){Recorded=detail;}
    public Task<bool> CompleteRecoveryAsync(Task<bool> stopped,bool safe){Archives++;return Task.FromResult(stopped.Result && safe);}
@@ -257,6 +263,97 @@ namespace ScreenOffTray.Tests {
    Check(!closed.IsPendingFor(valid,false),"a duplicate display notification cannot undo closing the first guide");
    closed.DisplayChanged();
    Check(closed.IsPendingFor(changed,false),"an actual later layout change may start a fresh idle-gated attempt");
+  }
+  static void AutomaticPreparationObservesMultiScreenBaseline(){
+   var single=PreparationScene("single",true,false,false);
+   var multi=PreparationScene("multi",true,false,false);
+   multi.MultiScreenTrial=true;
+   var requests=new AutomaticDisplayPreparation(false);
+   Check(!requests.IsPendingFor(single,false),"ordinary single-screen startup records its scene");
+   requests.DisplayChanged();
+   var callbacks=new ConcurrentQueue<Action>();var evidence=new Evidence();
+   using(var state=new DisplaySetupState(a=>callbacks.Enqueue(a),evidence,
+    ()=>{throw new Exception("Multi-screen observation must be read-only");},()=>multi,new Clock(),new Scheduler())){
+    Check(SettleAutomaticScene(state,callbacks,"the multi-screen scene settles for the real tray poll")==multi,
+     "the tray sees the settled multi-screen result");
+    var tray=(TrayApplicationContext)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(TrayApplicationContext));
+    GC.SuppressFinalize(tray);
+    var fields=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
+    typeof(TrayApplicationContext).GetField("_setup",fields).SetValue(tray,state);
+    typeof(TrayApplicationContext).GetField("_migrationDone",fields).SetValue(tray,true);
+    typeof(TrayApplicationContext).GetField("_automaticPreparation",fields).SetValue(tray,requests);
+    typeof(TrayApplicationContext).GetMethod("PollAutomaticPreparation",fields).Invoke(tray,null);
+    Check(!state.Preparing && evidence.Saves==0,"the tray observes the multi-screen baseline without preparing it");
+   }
+   requests.DisplayChanged();
+   Check(requests.IsPendingFor(single,false) && !requests.StartsWithoutIdle,
+    "returning to the earlier single-screen scene is a real change from the multi-screen baseline");
+  }
+  static void AutomaticPreparationPreservesActiveVirtualDisplay(){
+   foreach(bool activeAtStart in new[]{true,false}){
+    var fake=new Scene();var callbacks=new ConcurrentQueue<Action>();var evidence=new Evidence();
+    var active=AddVirtual(ManyPhysical(1),"virtual").Snapshot;
+    if(activeAtStart)fake.Current=active;
+    using(var state=CreateAutomaticState(fake,callbacks,evidence)){
+     var scene=SettleAutomaticScene(state,callbacks,"the display scene settles before the active virtual screen check");
+     if(activeAtStart){
+      var requests=new AutomaticDisplayPreparation(true);
+      Check(!scene.PhysicalOnly && !requests.IsPendingFor(scene,false) &&
+       !state.TryPrepareAutomatically(scene,()=>AutomaticPreparationAdmission.Allowed),
+       "first install and the automatic state entry both reject an already active managed virtual screen");
+     }else{
+      Check(state.TryPrepareAutomatically(scene,delegate{
+       fake.Current=active;
+       return AutomaticPreparationAdmission.Allowed;
+      }),"an initially physical-only scene reaches the automatic worker");
+      Pump(callbacks,()=>!state.Preparing && state.LastAutoOutcome!=null);
+      Check(!state.LastAutoOutcome.Success,"the worker rejects an active managed virtual screen found on recheck");
+     }
+     Check(Object.ReferenceEquals(active,fake.Current) && fake.Applies==0 && evidence.Saves==0 &&
+      !fake.Events.Contains("guardian"),"automatic preparation leaves the active virtual screen and evidence untouched");
+    }
+   }
+  }
+  static void AutomaticPreparationRechecksPlaybackBeforeFirstApply(){
+   var fake=new Scene();var callbacks=new ConcurrentQueue<Action>();var evidence=new Evidence();
+   var requests=new AutomaticDisplayPreparation(true);
+   var audio=new AudioSnapshot{Known=true};
+   var playing=new AudioSnapshot{Known=true,Sources=new[]{new AudioSource{ExePath=@"C:\Player.exe"}}};
+   var options=new PlaybackOptions{WhitelistPaths=new[]{@"C:\Player.exe"},PlaybackLimitMinutes=1};
+   Func<bool,uint,AutomaticPreparationAdmission> check=(startsWithoutIdle,desktopIdle)=>
+    AutomaticDisplayPreparation.CheckActivity(startsWithoutIdle,desktopIdle,audio,options,0);
+   Check(check(true,0)==AutomaticPreparationAdmission.Allowed &&
+    AutomaticDisplayPreparation.CheckActivity(true,0,playing,options,0)==AutomaticPreparationAdmission.WaitForIdle &&
+    AutomaticDisplayPreparation.CheckActivity(true,0,playing,options,60000)==AutomaticPreparationAdmission.Allowed &&
+    AutomaticDisplayPreparation.CheckActivity(true,0,AudioSnapshot.Unknown("unknown"),options,60000)==AutomaticPreparationAdmission.WaitForIdle,
+    "first install skips desktop idle only and still honors playback, its physical idle cap and unknown audio");
+   using(var state=CreateAutomaticState(fake,callbacks,evidence)){
+    var scene=SettleAutomaticScene(state,callbacks,"the first-install scene settles before the playback check");
+    bool startsWithoutIdle=requests.StartsWithoutIdle;
+    Check(requests.IsPendingFor(scene,false) && state.TryPrepareAutomatically(scene,delegate{
+     if(fake.Events.Contains("guardian"))audio=playing;
+     return check(startsWithoutIdle,0);
+    }),"first-install preparation starts before protected playback begins");
+    requests.MarkAttempt(scene);
+    Pump(callbacks,()=>!state.Preparing && state.LastAutoOutcome!=null);
+    Check(state.WaitingForDesktopIdle && !state.LastAutoOutcome.RecoveryUnresolved && fake.Applies==0 && evidence.Saves==0,
+     "playback appearing after the guardian starts defers before the first APPLY and preserves evidence");
+    requests.WaitForIdleAgain();
+    fake.Clock.Now+=2000;state.CheckSettlingScene();
+    Pump(callbacks,()=>state.SettledScene!=null && state.SettledScene.SceneObserved);
+    scene=state.SettledScene;
+    Check(requests.IsPendingFor(scene,false) && !requests.StartsWithoutIdle &&
+     check(false,5000)==AutomaticPreparationAdmission.WaitForIdle,
+     "the same scene stays queued while playback is protected");
+    audio=new AudioSnapshot{Known=true};
+    Check(check(false,4999)==AutomaticPreparationAdmission.WaitForIdle &&
+     state.TryPrepareAutomatically(scene,()=>check(false,5000)),
+     "the queued retry starts after playback ends and five seconds of desktop idle");
+    requests.MarkAttempt(scene);
+    Pump(callbacks,()=>!state.Preparing && state.IsReady);
+    Check(fake.Applies==2 && evidence.Saves==1 && state.LastAutoOutcome.Success,
+     "only the idle retry writes the display sequence and completed evidence");
+   }
   }
   static void AutomaticPreparationSuccess(){
    var fake=new Scene();var callbacks=new ConcurrentQueue<Action>();var evidence=new Evidence();
@@ -477,6 +574,23 @@ namespace ScreenOffTray.Tests {
    Check(!String.IsNullOrEmpty(fallbackKey) &&
        DisplayBackend.PhysicalFallbackKey(original,fallback)==fallbackKey,
        "the exact survivor set produces a stable fallback identity");
+   var cropped = Clone(fallback);
+   uint desktop = (uint)cropped.Modes.Length;
+   Array.Resize(ref cropped.Modes, cropped.Modes.Length + 1);
+   cropped.Modes[desktop] = new DisplayBackend.ModeInfo { InfoType = 3 };
+   uint sourceMode = DisplayBackend.SourceIndex(cropped.Paths[0]);
+   uint targetMode = cropped.Paths[0].Target.ModeIndex;
+   cropped.Paths[0].Flags |= DisplayBackend.VirtualMode;
+   cropped.Paths[0].Source.ModeIndex = (sourceMode << 16) | 0xffff;
+   cropped.Paths[0].Target.ModeIndex = (targetMode << 16) | desktop;
+   string beforeCrop = DisplayBackend.PhysicalFallbackKey(original, cropped);
+   cropped.Modes[desktop].Desktop.Clip.Right++;
+   string afterClip = DisplayBackend.PhysicalFallbackKey(original, cropped);
+   cropped.Modes[desktop].Desktop.Region.Left++;
+   string afterRegion = DisplayBackend.PhysicalFallbackKey(original, cropped);
+   Check(!String.IsNullOrEmpty(beforeCrop) && !String.IsNullOrEmpty(afterClip) &&
+       !String.IsNullOrEmpty(afterRegion) && beforeCrop != fallbackKey && afterClip != beforeCrop && afterRegion != afterClip,
+       "a changing desktop clip or region on the same original monitors requires a new stability interval");
    var wrongPrimary = Clone(fallback);
    int shift = Source(wrongPrimary,1).X;
    foreach (var path in wrongPrimary.Paths)
@@ -562,6 +676,97 @@ namespace ScreenOffTray.Tests {
     if (Waits.Count == StopOnWait) Requested = true;
     return Requested;
    }
+  }
+
+  sealed class ExitedPreparationParent : IRecoveryParent
+  {
+   public int Id { get { return 1; } }
+   public long StartTicks { get { return 2; } }
+   public bool HasExited { get { return true; } }
+   public void Kill() { throw new Exception("An already exited parent must not be killed."); }
+   public bool WaitForExit(int milliseconds) { throw new Exception("An already exited parent must not be waited on."); }
+  }
+
+  static void PreparationGuardianRecovery()
+  {
+   var scene = new Scene();
+   scene.Apply(scene.Plan.Original, scene.Plan.Extended, () => {});
+   var extended = scene.Current;
+   var mixed = Clone(extended);
+   mixed.Modes[DisplayBackend.SourceIndex(mixed.Paths[1])].Source.X = -1920;
+   var route = scene.VirtualOnly;
+   var routeProof = new DisplayBackend.Snapshot { Paths = route.Paths, Modes = route.Modes,
+       DevicePaths = new[] { route.DevicePath }, AdapterPaths = new[] { route.AdapterPath } };
+   string path = Path.Combine(Path.GetTempPath(), "preparation-test-" + Guid.NewGuid().ToString("N") + ".bin");
+   string planPath = RuntimeMaintenance.OffProofPlanPath(path);
+   try {
+    using (var stream = new FileStream(path, FileMode.CreateNew)) DisplayBackend.WriteSnapshot(stream, mixed);
+    Check(Throws(() => Guardian.LoadPreparationPlan(path)), "preparation guardian refuses missing proof before Ready");
+    DisplayBackend.SaveOffPlan(planPath, routeProof);
+    var plan = Guardian.LoadPreparationPlan(path);
+    var log = new List<string>();
+    var stop = new GuardianStop();
+    var parent = new ExitedPreparationParent();
+    Func<bool, bool, int> recover = (first, second) => RecoveryTermination.Run(parent, 1, 2, stop,
+        () => Guardian.RecoverPreparation(plan, first, second, stop, scene, log.Add), log.Add);
+    scene.Applies = 0;
+    scene.Current = mixed;
+    Check(recover(true, false) == 0 && scene.Applies == 0, "already-original layout needs no recovery APPLY");
+    scene.Current = extended;
+    Check(recover(false, false) == 1 && scene.Applies == 0, "parent death before the first submission confers no ownership");
+    Check(recover(true, false) == 0 && scene.Applies == 1, "parent death after first submission restores the owned extension");
+    DisplayBackend.VerifySnapshot(mixed, scene.Current);
+    scene.Current = plan.PhysicalOnly;
+    Check(recover(true, false) == 1 && scene.Applies == 1, "physical-only does not belong to the first submission of a mixed baseline");
+    Check(recover(true, true) == 0 && scene.Applies == 2, "parent death after second submission restores the owned physical-only layout");
+    DisplayBackend.VerifySnapshot(mixed, scene.Current);
+
+    var foreign = Clone(extended);
+    Array.Resize(ref foreign.Paths, 3);
+    Array.Resize(ref foreign.DevicePaths, 3);
+    Array.Resize(ref foreign.AdapterPaths, 3);
+    int sourceIndex = foreign.Modes.Length;
+    Array.Resize(ref foreign.Modes, sourceIndex + 2);
+    var extra = extended.Paths[0];
+    extra.Source.Id++;
+    extra.Target.Id++;
+    extra.Source.ModeIndex = (uint)sourceIndex;
+    extra.Target.ModeIndex = (uint)sourceIndex + 1;
+    foreign.Modes[sourceIndex] = extended.Modes[0];
+    foreign.Modes[sourceIndex].Id = extra.Source.Id;
+    foreign.Modes[sourceIndex].Source.X = 3840;
+    foreign.Modes[sourceIndex + 1] = extended.Modes[1];
+    foreign.Modes[sourceIndex + 1].Id = extra.Target.Id;
+    foreign.Paths[2] = extra;
+    foreign.DevicePaths[2] = "new-external-output";
+    foreign.AdapterPaths[2] = extended.AdapterPaths[0];
+    DisplayBackend.ValidateSnapshot(foreign, true);
+    scene.Current = foreign;
+    Check(recover(true, true) == 1 && scene.Applies == 2 && Object.ReferenceEquals(foreign, scene.Current),
+        "guardian leaves the new external layout untouched");
+    var moved = Clone(extended);
+    moved.Modes[DisplayBackend.SourceIndex(moved.Paths[1])].Source.X++;
+    scene.Current = moved;
+    Check(recover(true, false) == 1 && scene.Applies == 2 && Object.ReferenceEquals(moved, scene.Current),
+        "guardian does not reclaim the same virtual route at an external position");
+    scene.Current = extended;
+    scene.GuardianBeforeApply = () => scene.Current = foreign;
+    Check(recover(true, false) == 1 && scene.Applies == 2 && Object.ReferenceEquals(foreign, scene.Current),
+        "external change during validation prevents recovery APPLY");
+    scene.Current = extended;
+    scene.GuardianBeforeApply = () => stop.Requested = true;
+    Check(recover(true, false) == 0 && scene.Applies == 2, "guardian stop at submission cancels recovery APPLY");
+    Check(File.Exists(path) && File.Exists(planPath) && log.Exists(line => line.Contains("snapshot_retained")),
+        "unverified independent recovery preserves the original snapshot and plan");
+    File.WriteAllText(planPath, "invalid proof");
+    Check(Throws(() => Guardian.LoadPreparationPlan(path)), "corrupt preparation proof never falls through to legacy recovery");
+   } finally {
+    File.Delete(planPath);
+    File.Delete(path);
+   }
+   Check(Program.SelectMode(new[] { Guardian.PreparationCommand, "1", "2", "snapshot", "events", "45" }) == Program.EntryMode.Watchdog &&
+       Program.SelectMode(new[] { Guardian.PreparationCommand, "1", "2", "snapshot", "events", "45", "profile" }) == Program.EntryMode.Invalid,
+       "preparation guardian has its own fail-closed command shape");
   }
 
   static void CheckGuardianReturn(DisplayBackend.Snapshot original, DisplayBackend.Snapshot[] samples,
@@ -700,6 +905,7 @@ namespace ScreenOffTray.Tests {
    LostMiddleDisplayKeepsBothSurvivors();
    MultiScreenPreflightChecksDesktopImage();
    GuardianNeedsStableOriginalReadings();
+   PreparationGuardianRecovery();
    PhysicalFallbackNeedsAStableReading();
    MultiScreenRejectsUnsupportedTopologies();
    MultiScreenPlanIsManualAndUsesPrimaryMode();
@@ -903,6 +1109,7 @@ namespace ScreenOffTray.Tests {
    Check(dpi.Sets==1 && good.Reading.VirtualDpi==120 && good.Probes==4,"one virtual-only setter precedes two extended and two physical-only proofs");
    Check(good.Events.IndexOf("snapshot")<good.Events.IndexOf("guardian") && good.Events.IndexOf("guardian")<good.Events.IndexOf("extend") && good.Events.IndexOf("extend")<good.Events.IndexOf("dpi") && good.Events.IndexOf("dpi")<good.Events.IndexOf("proof-extended"),"snapshot and guardian own recovery before adjustment; slow adjustment is outside read-only proof budget");
    Check(good.Guard.Stops==1 && good.Guard.Relinquished==0 && result.ArchiveConfirmation.Result && good.Archives==1,"adapter forwards successful guardian stop and owned snapshot completion exactly once");
+   Check(String.Join(",", good.Guard.ApplyStages)=="False,True","only the two APPLY submissions publish stages, including through DPI gate rechecks");
    Check(good.Recorded.Contains("virtual_dpi_matching=verified") && good.Recorded.Contains("physical_dpi=120"),"final bounded preparation diagnostic includes actual scale outcome");
    foreach(uint physical in new[]{120u,144u}){
     var fresh=new Scene();fresh.Reading.PhysicalDpi=physical;result=Run(fresh,null,out dpi);
@@ -929,6 +1136,9 @@ namespace ScreenOffTray.Tests {
    Check(!result.Success && dpi.Sets==0 && result.RecoveryUnresolved && !result.OriginalVerified,"foreign display identity prevents DPI write and is not overwritten as a claimed recovery");
    Check(foreign.Guard.Relinquished==1 && foreign.Guard.Stops==0 && !result.ArchiveConfirmation.Result,"unresolved scope change retains recovery responsibility and fault material");
     AutomaticPreparationPolicy();
+    AutomaticPreparationObservesMultiScreenBaseline();
+    AutomaticPreparationPreservesActiveVirtualDisplay();
+    AutomaticPreparationRechecksPlaybackBeforeFirstApply();
     AutomaticPreparationSuccess();
     AutomaticPreparationFailure(1,"preflight user activity");
     AutomaticPreparationFailure(4,"final automatic gate user activity");

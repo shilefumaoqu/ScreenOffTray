@@ -2,6 +2,7 @@
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -9,6 +10,7 @@ using ScreenOffTray.Properties;
 using ScreenOffTray.Ui;
 using OledPrototype;
 using ScreenOffTray.Playback;
+using Timer = System.Windows.Forms.Timer;
 
 namespace ScreenOffTray
 {
@@ -32,7 +34,7 @@ namespace ScreenOffTray
         private bool _savingSettings, _savingPromptHistory, _drainingSettings, _settingsDrained, _sessionExitReady;
         private AutoOffTimingResult _autoTimingState = new AutoOffTimingResult(0, AutoOffPauseReason.AudioUnknown);
         private readonly IAudioMonitor _audioMonitor;
-        private PlaybackOptions _playbackOptions;
+        private volatile PlaybackOptions _playbackOptions;
         private string _playbackWhitelistWarning, _playbackLimitWarning;
         private AutoOffPauseReason? _lastLoggedAutoPause;
         private bool _finishingExit;
@@ -43,7 +45,7 @@ namespace ScreenOffTray
         private readonly SetupPromptPolicy _setupPrompts;
         private readonly AutomaticDisplayPreparation _automaticPreparation;
         private bool _automaticPreparationRunning, _displaySessionLocked;
-        private long _automaticPreparationVersion;
+        private long _automaticPreparationVersion, _lastPhysicalActivityAt;
         private bool _migrationDone, _historySaveWarning;
         private bool SettingsOpen { get { return _settingsHost != null; } }
         private string _hotkeyLoadWarning;
@@ -52,7 +54,8 @@ namespace ScreenOffTray
         private long _lastManualNoticeAt;
         private string _lastManualNotice;
         private int _timeoutMinutes;
-        private bool _paused, _triggeredForIdlePeriod, _keepAwakeRequested, _exiting;
+        private volatile bool _paused, _exiting;
+        private bool _triggeredForIdlePeriod, _keepAwakeRequested;
         private uint _lastPhysicalInputVersion;
         private readonly UpdateChecker _updates;
         private System.Threading.CancellationTokenSource _updateCancellation;
@@ -85,6 +88,7 @@ namespace ScreenOffTray
             } catch (Exception ex) { _settingsFailure = ex.Message; }
             _setupPrompts = new SetupPromptPolicy(introShown, lastNotice, previouslyPrepared);
             _automaticPreparation = new AutomaticDisplayPreparation(initialSetupRequested);
+            _lastPhysicalActivityAt = _autoClock.ElapsedMilliseconds;
             // Cheap gate only. Native readiness work never runs inside the hook.
             _session = new OledSession(delegate { return _migrationDone && !_exiting && !_savingSettings && !_savingWhitelist && !_updateApplying && _settingsFailure==null && _setup != null && _setup.IsReady; }, binding, ReadAutomaticProtection,
                 commit => _setup != null && _setup.TryCommitOff(commit),
@@ -103,6 +107,7 @@ namespace ScreenOffTray
                 }
             };
             _session.PhysicalObserved = delegate(InputKind kind,int id,bool injected) {
+                if (!injected) Interlocked.Exchange(ref _lastPhysicalActivityAt, _autoClock.ElapsedMilliseconds);
                 if(_manualOff.Observe(kind,id,injected)) Post(delegate { CompleteManualRequest(OffRequestResult.Cancelled); });
             };
             ((AudioMonitor)_audioMonitor).Changed += AudioChanged;
@@ -266,12 +271,12 @@ namespace ScreenOffTray
         }
         private void PollAutomaticPreparation()
         {
-            if (!_migrationDone || _exiting || _setup.Preparing || _automaticPreparationRunning || _setup.MultiScreenTrialScene) return;
+            if (!_migrationDone || _exiting || _setup.Preparing || _automaticPreparationRunning) return;
             var scene = _setup.SettledScene;
             if (!_automaticPreparation.IsPendingFor(scene, _setup.IsReady)) return;
 
             bool startsWithoutIdle = _automaticPreparation.StartsWithoutIdle;
-            if ((_automaticPreparation.FirstInstallPending && !_uiShown) || (!startsWithoutIdle && _autoTimingState.Blocked) ||
+            if ((_automaticPreparation.FirstInstallPending && !_uiShown) ||
                 _manualOff.Pending || _displayRetry.Pending || !_displayOffSupported || !_session.CanStartSession ||
                 _savingSettings || _savingWhitelist || _updateApplying || _settingsFailure != null ||
                 !_setup.CanPrepareDisplay || ReadAutomaticPreparationAdmission(startsWithoutIdle) != AutomaticPreparationAdmission.Allowed) return;
@@ -284,13 +289,18 @@ namespace ScreenOffTray
 
         private AutomaticPreparationAdmission ReadAutomaticPreparationAdmission(bool startsWithoutIdle)
         {
-            if (System.Threading.Volatile.Read(ref _paused) || System.Threading.Volatile.Read(ref _exiting) ||
-                System.Threading.Volatile.Read(ref _displaySessionLocked) || SystemInformation.TerminalServerSession ||
-                !NativeMethods.IsOnInputDesktop()) return AutomaticPreparationAdmission.Blocked;
-            if (startsWithoutIdle) return AutomaticPreparationAdmission.Allowed;
-            uint idle, lastInput;
-            if (!NativeMethods.TryGetLastInput(out idle, out lastInput)) return AutomaticPreparationAdmission.Blocked;
-            return idle >= AutomaticDisplayPreparation.IdleMilliseconds ? AutomaticPreparationAdmission.Allowed : AutomaticPreparationAdmission.WaitForIdle;
+            if (_paused || _exiting || Volatile.Read(ref _displaySessionLocked) ||
+                SystemInformation.TerminalServerSession || !NativeMethods.IsOnInputDesktop())
+                return AutomaticPreparationAdmission.Blocked;
+            uint desktopIdle = 0, lastInput;
+            if (!startsWithoutIdle && !NativeMethods.TryGetLastInput(out desktopIdle, out lastInput))
+                return AutomaticPreparationAdmission.Blocked;
+
+            // The APPLY worker reads a physical input timestamp and fresh audio without touching UI-owned countdown state.
+            long lastPhysicalActivity = Interlocked.Read(ref _lastPhysicalActivityAt);
+            uint physicalIdle = AutoOffMonotonicClock.Elapsed(_autoClock.ElapsedMilliseconds, lastPhysicalActivity);
+            return AutomaticDisplayPreparation.CheckActivity(startsWithoutIdle, desktopIdle,
+                _audioMonitor.Latest, _playbackOptions, physicalIdle);
         }
 
         private void ObserveAutomaticPreparation()

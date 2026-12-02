@@ -20,6 +20,8 @@ namespace ScreenOffTray
                 return EntryMode.InstallationCheck;
             if (String.Equals(args[0], "--watchdog", StringComparison.OrdinalIgnoreCase))
                 return args.Length == 6 || args.Length == 7 ? EntryMode.Watchdog : EntryMode.Invalid;
+            if (String.Equals(args[0], OledPrototype.Guardian.PreparationCommand, StringComparison.OrdinalIgnoreCase))
+                return args.Length == 6 ? EntryMode.Watchdog : EntryMode.Invalid;
             if (String.Equals(args[0], "--recover", StringComparison.OrdinalIgnoreCase))
                 return args.Length == 2 ? EntryMode.Recover : EntryMode.Invalid;
             if (args.Length == 1 && String.Equals(args[0], "--check-display-off-support", StringComparison.OrdinalIgnoreCase))

@@ -27,6 +27,7 @@ namespace OledPrototype
         private readonly PhysicalActivityClock physicalActivity;
         private uint physicalInputVersion;
         private readonly HashSet<int> swallowed = new HashSet<int>();
+        private readonly HashSet<int> wakePairsObservedUp = new HashSet<int>();
         private readonly ExitNotifications exitNotifications = new ExitNotifications();
         private readonly ExitWaitNotice exitWaitNotice = new ExitWaitNotice();
         private readonly RecoveryRetryIntent retryIntent = new RecoveryRetryIntent();
@@ -119,6 +120,15 @@ namespace OledPrototype
             }
         } }
         private bool HasHeldInput { get { return swallowed.Count != 0 || hotkeyInput.HeldShortcutKey != 0; } }
+        private bool HasInputToDrain
+        {
+            get {
+                if (flow.ExitRequested) return HasHeldInput;
+                int shortcut = hotkeyInput.HeldShortcutKey;
+                return (swallowed.Count != 0 && !swallowed.IsSubsetOf(wakePairsObservedUp)) ||
+                    (shortcut != 0 && !wakePairsObservedUp.Contains(shortcut));
+            }
+        }
 
         internal OledSession() : this(delegate { return true; }) { }
 
@@ -478,7 +488,7 @@ namespace OledPrototype
                 attempt.Cancel(); preparation = null;
                 Native.SetThreadExecutionState(0x80000000);
                 gate.Cancel(); deadline.Complete();
-                flow.Complete(clock.ElapsedMilliseconds, HasHeldInput);
+                flow.Complete(clock.ElapsedMilliseconds, HasInputToDrain);
                 Report(ex.Message); Notify();
             }
         }
@@ -487,7 +497,7 @@ namespace OledPrototype
         {
             if (disposed || !attempt.IsCurrent(preparation)) return;
             attempt.Cancel(); preparation = null;
-            flow.Complete(clock.ElapsedMilliseconds, HasHeldInput);
+            flow.Complete(clock.ElapsedMilliseconds, HasInputToDrain);
             Report("未执行关屏：" + message); Notify();
         }
 
@@ -506,7 +516,7 @@ namespace OledPrototype
                 guardian = null; ownedRecoverySnapshot = null; recoveryReaders = null; guardianReader = null;
                 guardianArmed = false; recoverySnapshot = null;
             }
-            flow.Complete(clock.ElapsedMilliseconds, HasHeldInput);
+            flow.Complete(clock.ElapsedMilliseconds, HasInputToDrain);
             if (message != null) Report(message);
             Notify();
             return true;
@@ -694,7 +704,7 @@ namespace OledPrototype
             normalWakeRequested = false;
             deferredProofPending = false;
             guardianArmed = false; handoff.Reset(); recoveryUnavailable = replenishingGuardian = false;
-            flow.Complete(clock.ElapsedMilliseconds, HasHeldInput, displayRestored: true);
+            flow.Complete(clock.ElapsedMilliseconds, HasInputToDrain, displayRestored: true);
             Program.Log(fullLayout ? "original_configuration_restored_and_verified" : "physical_fallback_restored_and_verified"); Notify();
         }
 
@@ -723,10 +733,9 @@ namespace OledPrototype
             if (recoveryUnavailable && !handoff.Pending && !rescue)
                 Rescue("重试替代恢复进程 / Retrying recovery executor", false);
             gate.Tick(flow.Phase == SessionPhase.SwitchingOff ? transitionTime : clock.ElapsedMilliseconds);
-            bool heldInput = HasHeldInput;
-            bool wakeInputsAppearUp = heldInput && flow.CanRecheckWakeRelease && WakeInputsAppearUp();
-            if (flow.Drain(now, heldInput, wakeInputsAppearUp)) {
-                if (heldInput) Program.Log("wake_input_wait_cleared; paired_input_filter_retained");
+            bool wakeInputsAppearUp = flow.CanRecheckWakeRelease && HasInputToDrain && WakeInputsAppearUp();
+            if (DrainHeldInput(now, wakeInputsAppearUp)) {
+                if (wakeInputsAppearUp) Program.Log("wake_input_wait_cleared; paired_input_filter_retained");
                 Notify();
             }
             else if (IsSafeToExit && exitNotifications.ShouldRetry(now)) Notify();
@@ -736,6 +745,20 @@ namespace OledPrototype
                 Report(ExitWaitNotice.Describe(swallowed, heldShortcut != 0, heldShortcut), false);
                 Notify();
             }
+        }
+
+        private bool DrainHeldInput(long now, bool wakeInputsAppearUp)
+        {
+            bool pending = HasInputToDrain;
+            if (!flow.Drain(now, pending, wakeInputsAppearUp)) return false;
+            if (pending) {
+                // Only the readiness wait is cleared. The hooks still own the
+                // pairs, and exit still needs their real physical releases.
+                wakePairsObservedUp.UnionWith(swallowed);
+                int shortcut = hotkeyInput.HeldShortcutKey;
+                if (shortcut != 0) wakePairsObservedUp.Add(shortcut);
+            }
+            return true;
         }
 
         private void Rescue(string message, bool explicitRetry)
@@ -962,9 +985,11 @@ namespace OledPrototype
         private bool WakeInputsAppearUp()
         {
             int shortcutKey = hotkeyInput.HeldShortcutKey;
-            if (shortcutKey != 0 && (Native.GetAsyncKeyState(shortcutKey) & 0x8000) != 0) return false;
+            if (shortcutKey != 0 && !wakePairsObservedUp.Contains(shortcutKey) &&
+                (Native.GetAsyncKeyState(shortcutKey) & 0x8000) != 0) return false;
             foreach (int id in swallowed)
             {
+                if (wakePairsObservedUp.Contains(id)) continue;
                 int key;
                 switch (id)
                 {
@@ -1014,10 +1039,14 @@ namespace OledPrototype
                 if (retryDeferredProof)
                     RetryDeferredOffProofOnUserAction();
                 if ((kind == InputKind.KeyDown || kind == InputKind.ButtonDown) && d.Block) {
+                    wakePairsObservedUp.Remove(id);
                     swallowed.Add(id);
                     if (flow.CanRecheckWakeRelease) flow.ObserveBlockedRepeat();
                 }
-                if (kind == InputKind.KeyUp || kind == InputKind.ButtonUp) swallowed.Remove(id);
+                if (kind == InputKind.KeyUp || kind == InputKind.ButtonUp) {
+                    wakePairsObservedUp.Remove(id);
+                    swallowed.Remove(id);
+                }
             }
             if (d.RequestWake) {
                 string inputSource = WakeInputSource(kind);
@@ -1046,6 +1075,7 @@ namespace OledPrototype
                 hotkeyInput.Observe((int)e.vkCode, up, injected);
                 ObservePhysicalActivity(up ? InputKind.KeyUp : InputKind.KeyDown, injected, (int)e.vkCode);
                 if (hotkeyInput.ConsumePairedShortcut((int)e.vkCode, up, injected)) {
+                    wakePairsObservedUp.Remove((int)e.vkCode);
                     if (!up && flow.CanRecheckWakeRelease) flow.ObserveBlockedRepeat();
                     return new IntPtr(1);
                 }
@@ -1053,6 +1083,7 @@ namespace OledPrototype
                     if (Supported && inputReady && !hotkeys.Changing && gate.CanStartHotkey(Hotkey.Key) &&
                         hotkeyInput.Matches(Hotkey, (int)e.vkCode, up, injected, CurrentModifiers())) {
                         bool inSettings = ShortcutInSettings != null && ShortcutInSettings();
+                        wakePairsObservedUp.Remove((int)e.vkCode);
                         hotkeyInput.HoldShortcut((int)e.vkCode);
                         BeginInvoke(new Action(delegate { if(ManualRequested!=null) ManualRequested(inSettings); })); return new IntPtr(1);
                     }

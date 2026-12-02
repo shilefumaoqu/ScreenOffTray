@@ -526,11 +526,11 @@ namespace OledPrototype
                 if (ordered[0] != anchor) return null;
                 Snapshot relative = BuildPhysicalSubset(original, ordered, anchor);
                 if (SourcesConnected(relative) && MatchesPhysicalSubset(relative, actual))
-                    return PhysicalSubsetKey(original, originalIndexes, anchor, false);
+                    return PhysicalSubsetKey(original, actual, originalIndexes, anchor, false);
                 if (originalIndexes.Length < 2) return null;
                 Snapshot adjacent = BuildPhysicalSubset(original, ordered, anchor, true);
                 return MatchesPhysicalSubset(adjacent, actual)
-                    ? PhysicalSubsetKey(original, originalIndexes, anchor, true) : null;
+                    ? PhysicalSubsetKey(original, actual, originalIndexes, anchor, true) : null;
             } catch (InvalidOperationException) { return null; }
             catch (InvalidDataException) { return null; }
             catch (ArgumentException) { return null; }
@@ -1163,11 +1163,23 @@ namespace OledPrototype
             return -1;
         }
 
-        private static string PhysicalSubsetKey(Snapshot original, int[] indexes, int originIndex, bool adjacent)
+        private static string PhysicalSubsetKey(Snapshot original, Snapshot actual, int[] indexes, int originIndex, bool adjacent)
         {
             List<string> identities = new List<string>();
-            foreach (int index in indexes)
-                identities.Add(original.DevicePaths[index] + "\n" + original.AdapterPaths[index]);
+            for (int i = 0; i < indexes.Length; i++) {
+                int index = indexes[i];
+                string member = original.DevicePaths[index] + "\n" + original.AdapterPaths[index];
+                uint desktop = DesktopIndex(actual.Paths[i]);
+                if (desktop != 0xffff) {
+                    DesktopImage image = GetDesktopImage(actual, desktop);
+                    member += String.Format(System.Globalization.CultureInfo.InvariantCulture,
+                        "\nimage={0},{1},{2},{3},{4},{5},{6},{7},{8},{9}",
+                        image.SourceWidth, image.SourceHeight, image.Region.Left, image.Region.Top,
+                        image.Region.Right, image.Region.Bottom, image.Clip.Left, image.Clip.Top,
+                        image.Clip.Right, image.Clip.Bottom);
+                }
+                identities.Add(member);
+            }
             identities.Sort(StringComparer.OrdinalIgnoreCase);
             StringBuilder key = new StringBuilder();
             string originIdentity = original.DevicePaths[originIndex] + "\n" + original.AdapterPaths[originIndex];

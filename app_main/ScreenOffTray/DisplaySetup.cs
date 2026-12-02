@@ -951,6 +951,7 @@ namespace ScreenOffTray
     {
         bool IsAlive { get; }
         void Arm();
+        void MarkApply(bool physicalOnly);
         void Pulse();
         void Stop();
         Task<bool> StopAsync();
@@ -970,7 +971,7 @@ namespace ScreenOffTray
         void Validate(DisplayBackend.Snapshot snapshot);
         void Apply(DisplayBackend.Snapshot expected, DisplayBackend.Snapshot desired, Action beforeApply);
         DisplaySetupResult Probe();
-        string SaveRecovery(DisplayBackend.Snapshot original);
+        string SaveRecovery(AutoSetupPlan plan);
         IAutoSetupGuardian StartGuardian(string path);
         // A null path is a successful summary for the bounded log, not a sidecar.
         void Record(string path, string detail);
@@ -996,7 +997,7 @@ namespace ScreenOffTray
             IAutoSetupGuardian guardian = null;
             Timer heartbeat = null;
             object guardLock = new object();
-            bool closed = false, applied = false, saved = false, restored = false;
+            bool closed = false, applied = false, physicalApplyStarted = false, saved = false, restored = false;
             int pulseQueued = 0;
             string recoveryPath = null;
             try {
@@ -1006,7 +1007,7 @@ namespace ScreenOffTray
                 DisplayBackend.VerifySnapshot(plan.Original, platform.Capture());
                 attempt.Check();
                 if (beforeFirstApply != null) beforeFirstApply();
-                recoveryPath = platform.SaveRecovery(plan.Original);
+                recoveryPath = platform.SaveRecovery(plan);
                 // This atomic transition races cancellation/deadline. Only its
                 // winner may start the guardian and proceed towards Arm/APPLY.
                 if (!attempt.TryEnterGuarded()) attempt.Check();
@@ -1032,8 +1033,11 @@ namespace ScreenOffTray
                 RequireGuardian(guardian);
                 platform.Apply(plan.Original, plan.Extended, delegate {
                     attempt.Check(); RequireGuardian(guardian);
-                    if (!applied && beforeFirstApply != null) beforeFirstApply();
-                    applied = true;
+                    if (!applied) {
+                        if (beforeFirstApply != null) beforeFirstApply();
+                        guardian.MarkApply(false);
+                        applied = true;
+                    }
                 });
                 var extended = platform.Capture(); DisplayAutoCcd.VerifyExtended(plan, extended);
                 attempt.Check(); RequireGuardian(guardian);
@@ -1045,7 +1049,11 @@ namespace ScreenOffTray
                     throw new AutoSetupUnsupportedException("不支持此配置：未能核实虚拟屏独立且一致的分辨率和缩放；不会降低实体屏模式。 / Unsupported: independent virtual resolution and DPI could not be verified; physical mode is unchanged.");
                 DisplayAutoCcd.VerifyExtended(plan, platform.Capture());
                 attempt.Check(); RequireGuardian(guardian);
-                platform.Apply(extended, plan.PhysicalOnly, delegate { attempt.Check(); RequireGuardian(guardian); });
+                platform.Apply(extended, plan.PhysicalOnly, delegate {
+                    attempt.Check(); RequireGuardian(guardian);
+                    guardian.MarkApply(true);
+                    physicalApplyStarted = true;
+                });
                 DisplayBackend.VerifySnapshot(plan.PhysicalOnly, platform.Capture());
                 attempt.Check(); RequireGuardian(guardian);
                 outcome.Final = ReadSettledProof(delegate { return ReadProof(platform); },
@@ -1074,7 +1082,7 @@ namespace ScreenOffTray
                         var current = platform.Capture();
                         try { DisplayBackend.VerifySnapshot(plan.Original, current); restored = true; }
                         catch {
-                            DisplayAutoCcd.CheckRecoveryScope(plan, current);
+                            DisplayAutoCcd.CheckRecoveryScope(plan, current, physicalApplyStarted);
                             // Apply rechecks current twice, including after strict VALIDATE.
                             platform.Apply(current, plan.Original, delegate {
                                 if (attempt.ElapsedMilliseconds >= 42000) throw new TimeoutException("Local recovery deadline exceeded; guardian retains ownership.");
@@ -1280,14 +1288,16 @@ namespace ScreenOffTray
             var wanted = Source(plan.Extended, plan.Extended.Paths[1]);
             var got = Source(actual, actual.Paths[virtualIndex]);
             if (wanted.Width != got.Width || wanted.Height != got.Height || wanted.X != got.X || wanted.Y != got.Y || wanted.PixelFormat != got.PixelFormat ||
+                actual.Paths[virtualIndex].Target.Technology != plan.Extended.Paths[1].Target.Technology ||
                 actual.Paths[virtualIndex].Target.Rotation != plan.Extended.Paths[1].Target.Rotation ||
                 actual.Paths[virtualIndex].Target.Scaling != plan.Extended.Paths[1].Target.Scaling)
                 throw new InvalidOperationException("虚拟屏未精确扩展至实体屏右侧 / Virtual display was not extended exactly to the physical display's right.");
         }
-        internal static void CheckRecoveryScope(AutoSetupPlan plan, DisplayBackend.Snapshot current)
+        internal static void CheckRecoveryScope(AutoSetupPlan plan, DisplayBackend.Snapshot current, bool physicalApplyStarted)
         {
-            try { DisplayBackend.VerifySnapshot(plan.Original, current); return; } catch (InvalidOperationException) { }
-            try { DisplayBackend.VerifySnapshot(plan.PhysicalOnly, current); return; } catch (InvalidOperationException) { }
+            if (physicalApplyStarted) {
+                try { DisplayBackend.VerifySnapshot(plan.PhysicalOnly, current); return; } catch (InvalidOperationException) { }
+            }
             // Refuse to overwrite third-party outputs, physical mode changes, or
             // a virtual layout that cannot be attributed to this transaction.
             VerifyExtended(plan, current);
@@ -1306,9 +1316,10 @@ namespace ScreenOffTray
     internal sealed class AutoSetupGuardian : IAutoSetupGuardian
     {
         private readonly Guardian guardian;
-        internal AutoSetupGuardian(string path) { guardian = new Guardian(path, 45); }
+        internal AutoSetupGuardian(string path) { guardian = new Guardian(path, 45, preparation: true); }
         public bool IsAlive { get { return guardian.IsAlive; } }
         public void Arm() { guardian.Arm(); }
+        public void MarkApply(bool physicalOnly) { guardian.MarkPreparationApply(physicalOnly); }
         public void Pulse() { guardian.Pulse(); }
         public void Stop() { try { guardian.Stop(); } catch (Exception ex) { OledPrototype.Program.Log("auto_guardian_stop_failed: " + ex); } }
         public Task<bool> StopAsync() { return guardian.StopAsync(); }
@@ -1442,7 +1453,7 @@ namespace ScreenOffTray
                 throw new InvalidOperationException("严格显示切换失败 / Strict display APPLY failed: " + error);
             }
         }
-        public string SaveRecovery(DisplayBackend.Snapshot original)
+        public string SaveRecovery(AutoSetupPlan plan)
         {
             string directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "ScreenOffTray", "首次显示准备");
@@ -1450,9 +1461,13 @@ namespace ScreenOffTray
             maintenance = new RuntimeMaintenance(directory, OledPrototype.Program.Log);
             ownedSnapshot = maintenance.CreateSnapshot(delegate(string destination) {
                 using (var stream = new FileStream(destination, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 4096, FileOptions.WriteThrough)) {
-                    DisplayBackend.WriteSnapshot(stream, original); stream.Flush(true);
-                    stream.Position = 0; DisplayBackend.VerifySnapshot(original, DisplayBackend.ReadSnapshot(stream));
+                    DisplayBackend.WriteSnapshot(stream, plan.Original); stream.Flush(true);
+                    stream.Position = 0; DisplayBackend.VerifySnapshot(plan.Original, DisplayBackend.ReadSnapshot(stream));
                 }
+                var route = plan.VirtualOnly;
+                var evidence = new DisplayBackend.Snapshot { Paths = route.Paths, Modes = route.Modes,
+                    DevicePaths = new[] { route.DevicePath }, AdapterPaths = new[] { route.AdapterPath } };
+                DisplayBackend.SaveOffPlan(RuntimeMaintenance.OffProofPlanPath(destination), evidence);
             });
             return ownedSnapshot.Path;
         }

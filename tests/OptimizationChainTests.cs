@@ -588,23 +588,54 @@ namespace ScreenOffTray.Tests
         {
             var flow=new SessionFlow();var barrier=new RecoveryStopBarrier();
             var session=(OledSession)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(OledSession));
+            GC.SuppressFinalize(session); // Unconstructed form has never owned an HWND or hook.
             var flags=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
             typeof(OledSession).GetField("flow",flags).SetValue(session,flow);typeof(OledSession).GetField("stopBarrier",flags).SetValue(session,barrier);
             var paired=new HashSet<int>{257};
+            var gate=new InputGate();
+            gate.StartOff(0,null);
+            var wake=gate.Handle(InputKind.ButtonDown,257,false,3100);
+            Check(wake.Block && wake.RequestWake,"the first click only wakes the display");
+            gate.MarkDisplayOn(4000);
+            var shortcut=new HotkeyInputState();
+            typeof(OledSession).GetField("gate",flags).SetValue(session,gate);
             typeof(OledSession).GetField("swallowed",flags).SetValue(session,paired);
-            typeof(OledSession).GetField("hotkeyInput",flags).SetValue(session,new HotkeyInputState());
+            typeof(OledSession).GetField("wakePairsObservedUp",flags).SetValue(session,new HashSet<int>());
+            typeof(OledSession).GetField("hotkeyInput",flags).SetValue(session,shortcut);
+            typeof(OledSession).GetField("sceneVersion",flags).SetValue(session,(Func<long>)(()=>0));
+            typeof(OledSession).GetField("clock",flags).SetValue(session,System.Diagnostics.Stopwatch.StartNew());
+            typeof(OledSession).GetField("exitNotifications",flags).SetValue(session,new ExitNotifications());
+            var preparation=typeof(OledSession).GetField("preparation",flags);
+            var drain=typeof(OledSession).GetMethod("DrainHeldInput",flags);
+            Func<long,bool,bool> drainInput=(now,up)=>(bool)drain.Invoke(session,new object[]{now,up});
             flow.Complete(4000,true,displayRestored:true);
-            flow.Drain(4100,true,true);
-            Check(flow.Drain(5100,true,true) && !flow.Busy,"the release fallback can clear the wait before a later exit");
+            Check(!drainInput(4100,true) && drainInput(5100,true) && session.CanStartSession,
+                "the release fallback can clear the wait before the next off request");
+            Check(flow.TryBegin(true,false),"a later off request can begin with an old wake pair");
+            var attempt=new PreparationAttempt(1,5100,false);
+            preparation.SetValue(session,attempt);
+            Check(session.CancelUncommittedOff() && attempt.Cancelled && session.CanStartSession,
+                "cancelling before display commit returns to ready with only the old wake pair");
+            Check(paired.Contains(257),"cancellation leaves the old wake pair owned by the hooks");
+
+            shortcut.HoldShortcut('N');
+            Check(flow.TryBegin(true,false),"a fresh shortcut can start another request");
+            preparation.SetValue(session,new PreparationAttempt(2,5200,false));
+            Check(session.CancelUncommittedOff() && flow.Phase==SessionPhase.Draining && !drainInput(6400,true),
+                "a new shortcut remains protected after cancellation without a physical release");
+            Check(shortcut.ConsumePairedShortcut('N',true,false) && drainInput(6401,false) &&
+                session.CanStartSession && paired.Contains(257),
+                "the real shortcut release clears the new wait without retiring the old click pair");
+
+            var decide=typeof(OledSession).GetMethod("Decide",flags);
             flow.RequestEnd(true);
             Check(!session.IsSafeToExit,"a later exit still requires the wake input pair");
-            paired.Clear();
-            Check(session.IsSafeToExit,"a confirmed release permits exit");
+            Check((IntPtr)decide.Invoke(session,new object[]{InputKind.ButtonUp,257,false,IntPtr.Zero,0,IntPtr.Zero,IntPtr.Zero})==new IntPtr(1) &&
+                session.IsSafeToExit,"the hook consumes the old physical release and permits exit");
             var pending=new TaskCompletionSource<bool>();var confirmation=barrier.Observe(()=>pending.Task,null,delegate{});
             Check(!session.IsSafeToExit,"late setup guardian invalidates a previously ready exit");
             pending.SetResult(true);confirmation.GetAwaiter().GetResult();
             Check(session.IsSafeToExit,"confirmed late guardian permits final exit");
-            GC.SuppressFinalize(session); // Unconstructed form has never owned an HWND or hook.
         }
         private static void MediaRetry()
         {
