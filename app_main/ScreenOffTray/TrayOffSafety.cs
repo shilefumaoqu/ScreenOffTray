@@ -41,8 +41,8 @@ namespace ScreenOffTray
             _sceneTrayNoticeShown = true;
             _lastSceneTrayNotice = "paused";
             ShowSceneTrayNotice(
-                "显示场景发生变化，关屏已暂停。设置窗口不会自动打开；恢复原来的显示场景后会重新计时。",
-                "The display scene changed, so screen-off is paused. Settings will not open automatically; the idle timer restarts when the original scene returns.",
+                "显示场景发生变化，关屏已暂停。稳定后会重新检查；需要你操作时可在设置中查看原因。",
+                "The display setup changed, so screen-off is paused. It will be checked once stable. Open Settings if it needs attention.",
                 ToolTipIcon.Warning);
         }
 
@@ -91,6 +91,10 @@ namespace ScreenOffTray
             if (reading == OffOutputReading.External) {
                 _sceneWasPaused = true;
                 NotifyScenePausedOnce();
+                return;
+            }
+            if (reading == OffOutputReading.PhysicalFallback) {
+                if (!_setup.TryUseScene(version, _session.CompleteObservedPhysicalFallback)) _session.RequestOffOutputCheck();
                 return;
             }
             bool restored = reading == OffOutputReading.PhysicalActive;
@@ -142,14 +146,29 @@ namespace ScreenOffTray
                     "The original display layout is verified. Automatic screen-off is paused.");
                 return;
             }
+            if (_session.MultiScreenRecovery) {
+                UseMultiScreenIdleCountdown();
+                return;
+            }
             UpdateOutputNotice("已确认原显示布局。随后 30 秒无人操作会尝试重新关屏。",
                 "The original display layout is verified. Screen-off will be attempted after 30 seconds without input.");
             _displayRetry.Arm(_autoClock.ElapsedMilliseconds, activity);
         }
 
+        private void UseMultiScreenIdleCountdown()
+        {
+            _displayRetry.Cancel();
+            UpdateOutputNotice("已确认多屏布局。自动关屏将按设置的空闲时间执行。",
+                "The multi-display layout is verified. Automatic screen-off uses the configured idle time.");
+        }
+
         private void PollDisplayRetry()
         {
             if (!_displayRetry.Pending) return;
+            if (_setup.MultiScreenReady) {
+                UseMultiScreenIdleCountdown();
+                return;
+            }
             switch (_displayRetry.Poll(_autoClock.ElapsedMilliseconds, _session.PhysicalInputVersion,
                 _session.CanStartSession, _setup.IsReady, _setup.Checking)) {
                 case DisplayRetryAction.CountingDown:

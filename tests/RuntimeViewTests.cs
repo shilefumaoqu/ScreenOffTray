@@ -2,6 +2,7 @@
 using System.Reflection;
 using System.Runtime.Serialization;
 using System.Net.Http;
+using System.Windows.Forms;
 using ScreenOffTray.Playback;
 using ScreenOffTray.SettingsTransport;
 using ScreenOffTray.Ui;
@@ -23,10 +24,102 @@ namespace ScreenOffTray.Tests
             public IDisposable Schedule(Action action,int ms){return new Deadline();}
         }
         private sealed class Http:HttpMessageHandler {protected override System.Threading.Tasks.Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,System.Threading.CancellationToken token){throw new Exception("No HTTP allowed");}}
+        private static void CheckMultiScreenIdleTimer()
+        {
+            var time = new Clock();
+            var display = new DisplaySetupResult {
+                MultiScreenTrial = true, MultiScreenReady = true, PhysicalCount = 2,
+                Profile = DisplayReadinessPolicy.MultiProfilePrefix + "fixture", Compatible = true, SceneObserved = true
+            };
+            var tray = (TrayApplicationContext)FormatterServices.GetUninitializedObject(typeof(TrayApplicationContext));
+            var session = (OledSession)FormatterServices.GetUninitializedObject(typeof(OledSession));
+            GC.SuppressFinalize(tray);
+            GC.SuppressFinalize(session);
+            using (var setup = new DisplaySetupState(a => a(), new Evidence(),
+                () => { throw new Exception("No display writes"); }, () => display, time, new Scheduler())) {
+                Set(setup, "<Result>k__BackingField", display);
+                Set(setup, "multiScreenProfile", display.Profile);
+                Set(setup, "multiScreenReady", true);
+                Set(setup, "ready", true);
+                var activity = new PhysicalActivityClock(() => time.Now);
+                Set(session, "physicalActivity", activity);
+                Set(session, "flow", new SessionFlow());
+                Set(session, "stopBarrier", new RecoveryStopBarrier());
+                Set(session, "clock", System.Diagnostics.Stopwatch.StartNew());
+                Set(session, "hotkeys", new HotkeyRegistration(new Registrar(), HotkeyBinding.Default));
+                Set(session, "displayReady", new Func<bool>(() => setup.IsReady));
+                int requested = 0;
+                // Stand in for playback starting between the timer tick and the session:
+                // the real automatic session entry is reached, then stops before native work.
+                Set(session, "automaticProtection", new Func<PlaybackProtectionState>(() => {
+                    requested++;
+                    return new PlaybackProtectionState(AutoOffPauseReason.Playback, false, "Player");
+                }));
+                Set(tray, "_session", session);
+                Set(tray, "_setup", setup);
+                var retry = new UnexpectedDisplayRetry();
+                Set(tray, "_displayRetry", retry);
+                typeof(OledSession).GetProperty("Supported", Fields).GetSetMethod(true).Invoke(session, new object[] { true });
+                Set(session, "inputReady", true);
+                Set(tray, "_migrationDone", true);
+                Set(tray, "_timeoutMinutes", 1);
+                Set(tray, "_keepAwakeRequested", true); // No OS power request in this fixture.
+                var tick = typeof(TrayApplicationContext).GetMethod("CheckIdleState", Fields);
+                Action poll = delegate {
+                    Set(tray, "_autoTimingState", new AutoOffTimingResult(activity.IdleMilliseconds, AutoOffPauseReason.None));
+                    tick.Invoke(tray, null);
+                };
+                time.Now = 59999;
+                poll();
+                Check(requested == 0, "two displays stay on before one full idle minute");
+                time.Now++;
+                retry.Arm(0, 0);
+                typeof(TrayApplicationContext).GetMethod("PollDisplayRetry", Fields).Invoke(tray, null);
+                Check(!retry.Pending && requested == 0, "a pending retry from a previous layout is cancelled on a verified multi-screen layout");
+                poll();
+                Check(requested == 1 && !session.IsBusy, "verified two-screen idle reaches automatic session entry at one minute and honors a late playback veto");
+                Set(tray, "_paused", true);
+                poll();
+                Set(tray, "_paused", false);
+                using (var editor = new SettingsPipeHost(a => a(), (p,c) => c(new Packet()), delegate {}, delegate {})) {
+                    Set(tray, "_settingsHost", editor);
+                    typeof(TrayApplicationContext).GetMethod("ShowSettings", Fields).Invoke(tray, null);
+                    Check(!(bool)typeof(TrayApplicationContext).GetField("_keepAwakeRequested", Fields).GetValue(tray),
+                        "opening Settings releases the pre-off idle power hold");
+                    poll();
+                    Set(tray, "_settingsHost", null);
+                }
+                Check(requested == 1, "manual pause and open Settings both suspend multi-screen idle attempts");
+                activity.Observe(false);
+                poll();
+                Check(requested == 1, "fresh physical activity restarts the multi-screen idle minute");
+                time.Now += 60000;
+                setup.SignalTopologyChange();
+                Set(tray, "_keepAwakeRequested", false);
+                poll();
+                Check(requested == 1, "a changed layout cannot start an automatic multi-screen switch using old readiness");
+                Set(setup, "verifiedTopologyVersion", setup.TopologyVersion);
+                Set(tray, "_keepAwakeRequested", true);
+                Set(session, "handoff", new RecoveryHandoff());
+                Set(session, "exitNotifications", new ExitNotifications());
+                Set(session, "automaticProtection", new Func<PlaybackProtectionState>(() => default(PlaybackProtectionState)));
+                PreparationAttempt started = null;
+                session.Changed += delegate {
+                    started = (PreparationAttempt)typeof(OledSession).GetField("preparation", Fields).GetValue(session);
+                    if (started != null) started.Cancel(); // Stop the worker before it can enumerate or switch displays.
+                };
+                poll();
+                Check(started != null && started.Automatic && started.Cancelled &&
+                    (bool)typeof(TrayApplicationContext).GetField("_triggeredForIdlePeriod", Fields).GetValue(tray),
+                    "the unblocked minute starts one automatic preparation for the verified multi-screen layout");
+            }
+        }
+
         private static int Main()
         {
             OledSession session=null;
             try {
+                CheckMultiScreenIdleTimer();
                 session=(OledSession)FormatterServices.GetUninitializedObject(typeof(OledSession));
                 Set(session,"flow",new SessionFlow());Set(session,"hotkeys",new HotkeyRegistration(new Registrar(),HotkeyBinding.Default));
                 Set(session,"stopBarrier",new RecoveryStopBarrier());
@@ -44,6 +137,26 @@ namespace ScreenOffTray.Tests
                     Set(root,"_session",session);Set(root,"_setup",setup);Set(root,"_updates",updates);Set(root,"_migrationDone",true);Set(root,"_text",new UiText("zh-CN"));Set(root,"_timeoutMinutes",3);Set(root,"_playbackOptions",options);Set(root,"_snapshotVersion",51L);
                     Set(root,"_startupEnabled",true);
                     Set(root,"_setupPrompts",new SetupPromptPolicy(true,"",true));
+                    Set(root,"_automaticPreparation",new AutomaticDisplayPreparation(false));
+                    var canApplyPreparation=typeof(TrayApplicationContext).GetMethod("ReadAutomaticPreparationAdmission",Fields);
+                    Set(root,"_paused",true);
+                    Check((AutomaticPreparationAdmission)canApplyPreparation.Invoke(root,new object[]{true})==AutomaticPreparationAdmission.Blocked,
+                        "manual pause takes priority even for automatic first-install preparation");
+                    Set(root,"_paused",false);Set(root,"_displaySessionLocked",true);
+                    Check((AutomaticPreparationAdmission)canApplyPreparation.Invoke(root,new object[]{true})==AutomaticPreparationAdmission.Blocked,
+                        "a locked session cannot start automatic first-install preparation");
+                    Set(root,"_displaySessionLocked",false);
+                    Set(setup,"preparing",true);
+                    var generationBeforeStop=typeof(DisplaySetupState).GetField("generation",Fields).GetValue(setup);
+                    typeof(TrayApplicationContext).GetMethod("SessionChanged",Fields).Invoke(root,null);
+                    Check(setup.Preparing && generationBeforeStop.Equals(typeof(DisplaySetupState).GetField("generation",Fields).GetValue(setup)),
+                        "a session stop notification cannot invalidate preparation before its own guarded completion is published");
+                    Set(setup,"preparing",false);
+                    var snapshotField=typeof(TrayApplicationContext).GetField("_runtimeSnapshot",Fields);
+                    Set(root,"_runtimeSnapshot",new RuntimeSnapshot(50,"previous",true,false,false,audio,options,timing,45000,""));
+                    typeof(TrayApplicationContext).GetMethod("UpdateSettingsSnapshot",Fields).Invoke(root,new object[]{"tray"});
+                    Check(snapshotField.GetValue(root)==null,"tray-only refresh releases the Settings playback snapshot without copying it");
+                    Set(root,"_snapshotVersion",51L);
                     Set(root,"_runtimeSnapshot",new RuntimeSnapshot(51,"test",true,false,false,audio,options,timing,45000,""));
                     audio.Sources[0].DisplayName="producer changed";
                     var export=typeof(TrayApplicationContext).GetMethod("CreateUiState",Fields);
@@ -237,14 +350,21 @@ namespace ScreenOffTray.Tests
                     Set(root,"_paused",false);schedule.Invoke(root,new object[]{7u});
                     Check(retry.Pending,"unpaused unexpected output can schedule retry");
                     retry.Cancel();
+                    Set(session, "recoveryProfile", DisplayReadinessPolicy.MultiProfilePrefix + "fixture");
+                    schedule.Invoke(root, new object[] { 7u });
+                    Check(!retry.Pending, "a verified multi-screen return waits for the configured idle timeout instead of a 30-second retry");
+                    Set(session, "recoveryProfile", null);
                     using(var first=new SettingsPipeHost(a=>a(),(p,c)=>c(new Packet()),delegate{},delegate{},delegate{}))
                     using(var other=new SettingsPipeHost(a=>a(),(p,c)=>c(new Packet()),delegate{},delegate{},delegate{})) {
                         Set(root,"_settingsHost",first);
                         schedule.Invoke(root,new object[]{7u});
                         Check(!retry.Pending,"an existing Settings editor pauses automatic retry before countdown");
-                        typeof(TrayApplicationContext).GetMethod("ShowSettings",Fields).Invoke(root,null);
+                        var trayDoubleClick=typeof(TrayApplicationContext).GetMethod("TrayIconDoubleClick",Fields);
                         var replies=(System.Collections.Generic.Queue<Packet>)typeof(SettingsPipeHost).GetField("replies",Fields).GetValue(first);
-                        Check(replies.Dequeue().Kind=="activate","settings activation goes through while display recovery owns the session");
+                        trayDoubleClick.Invoke(root,new object[]{null,new MouseEventArgs(MouseButtons.Right,2,0,0,0)});
+                        Check(replies.Count==0,"a right double-click leaves Settings activation to the tray menu");
+                        trayDoubleClick.Invoke(root,new object[]{null,new MouseEventArgs(MouseButtons.Left,2,0,0,0)});
+                        Check(replies.Dequeue().Kind=="activate","double-clicking the tray opens or activates Settings through the existing route, including during recovery");
                         flow.Complete(0,false);flow.TryBegin(true,false);
                         var retryAttempt=new PreparationAttempt(1,0,true);
                         Set(session,"automaticRequest",true);Set(session,"preparation",retryAttempt);

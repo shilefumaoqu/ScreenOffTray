@@ -136,7 +136,7 @@ namespace ScreenOffTray.SettingsUi
             {
                 string value;
                 if(StaticTranslations.TryGetValue(text.Text,out value))text.Text=value;
-                else if(text.Text=="版本 0.2.12 · Windows x64")text.Text="Version 0.2.12 · Windows x64";
+                else if(text.Text=="版本 0.3.0 · Windows x64")text.Text="Version 0.3.0 · Windows x64";
             }
             var control=root as ContentControl;
             if(control!=null && control.Content is string)
@@ -463,6 +463,11 @@ namespace ScreenOffTray.SettingsUi
         private void OnProtectionMinutesDown(object sender,RoutedEventArgs e){ProtectionMinutesInput.Text=Math.Max(1,ProtectionMinutes-1).ToString();}
         private void OnProtectionMinutesUp(object sender,RoutedEventArgs e){ProtectionMinutesInput.Text=Math.Min(1440,ProtectionMinutes+1).ToString();}
         private void OnMinutesTextInput(object sender,TextCompositionEventArgs e){int ignored;e.Handled=!Int32.TryParse(e.Text,out ignored);}
+        private void OnMinutesGotFocus(object sender,KeyboardFocusChangedEventArgs e){MinutesInput.SelectAll();}
+        private void OnMinutesMouseDown(object sender, MouseButtonEventArgs e)
+        {
+            if (!MinutesInput.IsKeyboardFocusWithin && MinutesInput.Focus()) e.Handled = true;
+        }
         private void OnHotkeyGotFocus(object sender,KeyboardFocusChangedEventArgs e){HotkeyInput.SelectAll();}
         private void OnHotkeyPreviewKeyDown(object sender,KeyEventArgs e){e.Handled=true;}
         private void OnResetHotkey(object sender,RoutedEventArgs e){HotkeyInput.Text="Ctrl + Alt + F10";ShortcutEdited=true;}

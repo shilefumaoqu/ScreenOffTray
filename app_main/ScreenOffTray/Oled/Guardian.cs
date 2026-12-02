@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -168,12 +169,28 @@ namespace OledPrototype
             string chosen = exact ? proof : RuntimeMaintenance.OffProofPlanPath(path);
             if (!File.Exists(chosen)) return null;
             try {
-                if (exact && !String.Equals(File.ReadAllText(marker).Trim(), DisplayBackend.FileSha256(proof),
-                    StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException("off proof hash differs from ready marker");
+                if (!exact) {
+                    using (var plan = File.OpenRead(chosen))
+                        return DisplayBackend.ReadSnapshot(plan, DisplayBackend.SnapshotKind.OffPlan);
+                }
+
+                string expected = File.ReadAllText(marker).Trim();
                 using (var file = File.OpenRead(chosen))
-                    return DisplayBackend.ReadSnapshot(file, exact
-                        ? DisplayBackend.SnapshotKind.OffProof : DisplayBackend.SnapshotKind.OffPlan);
+                using (var reader = new BinaryReader(file)) {
+                    long length = file.Length;
+                    if (length > DisplayBackend.MaxFileBytes)
+                        throw new InvalidDataException("off proof exceeds the snapshot size limit");
+                    // Hash and parse the same bytes from a single read of the published proof.
+                    byte[] bytes = reader.ReadBytes((int)length);
+                    if (bytes.Length != length) throw new EndOfStreamException("off proof ended before the expected length");
+                    using (var sha = SHA256.Create()) {
+                        string actual = BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "");
+                        if (!String.Equals(expected, actual, StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidDataException("off proof hash differs from ready marker");
+                    }
+                    using (var content = new MemoryStream(bytes, false))
+                        return DisplayBackend.ReadSnapshot(content, DisplayBackend.SnapshotKind.OffProof);
+                }
             } catch (Exception ex) {
                 log("watchdog_off_evidence_unreadable: " + ex.Message);
                 return null;
@@ -198,45 +215,65 @@ namespace OledPrototype
                 using (var file = File.OpenRead(path)) snapshot = DisplayBackend.ReadSnapshot(file);
                 bool exactOffProof;
                 DisplayBackend.Snapshot off = LoadOffRecoveryProof(path, out exactOffProof, Program.Log);
-                long originalSince = -1;
-                bool applied = false;
-                int applyAttempts = 0;
-                string lastFailure = null;
                 if (off == null) Program.Log("watchdog_waiting_for_original_scene; no_off_layout");
-                do {
-                    if (stop.Requested) return 0;
-                    int wait = 15000;
-                    try {
-                        bool original = DisplayBackend.IsOriginalActive(snapshot, () =>
-                            ScreenOffTray.DisplaySetupState.MatchesOffScene(trustedProfile, ScreenOffTray.DisplaySetupProbe.Probe()));
-                        if (original) {
-                            long now = stop.Milliseconds;
-                            if (originalSince >= 0 && now - originalSince >= 2000 && !stop.Requested) {
-                                Program.Log(applied ? "watchdog_recovery_verified" : "watchdog_original_already_restored");
-                                return 0;
-                            }
-                            if (originalSince < 0) originalSince = now;
-                            wait = 2000;
-                        } else {
-                            originalSince = -1;
-                            if (off != null && applyAttempts < 3) {
-                                bool recovered = TryRecoverOffProof(off, exactOffProof,
-                                    proof => DisplayBackend.TryRecoverManaged(snapshot, proof, () => stop.Requested, () => applyAttempts++),
-                                    proof => DisplayBackend.TryRecoverPlanned(snapshot, proof, () => stop.Requested, () => applyAttempts++));
-                                applied = applied || recovered;
-                                if (applied) wait = 2000;
-                            }
-                        }
-                        lastFailure = null;
-                    } catch (Exception ex) {
-                        originalSince = -1;
-                        if (lastFailure != ex.Message) Program.Log("watchdog_owned_scene_check_failed: " + ex.Message);
-                        lastFailure = ex.Message;
-                    }
-                    if (stop.Wait(wait)) return 0;
-                } while (!stop.Requested);
-                return 0;
+                return VerifyOwnedRecovery(stop, () => DisplayBackend.PhysicalFallbackKey(snapshot),
+                    () => DisplayBackend.IsOriginalActive(snapshot, () =>
+                        ScreenOffTray.DisplaySetupState.MatchesOffScene(trustedProfile, ScreenOffTray.DisplaySetupProbe.Probe())),
+                    off == null ? (Func<Action, bool>)null : applying => TryRecoverOffProof(off, exactOffProof,
+                        proof => DisplayBackend.TryRecoverManaged(snapshot, proof, () => stop.Requested, applying),
+                        proof => DisplayBackend.TryRecoverPlanned(snapshot, proof, () => stop.Requested, applying)),
+                    Program.Log);
             } finally { trayInstance.ReleaseMutex(); }
+        }
+
+        internal static int VerifyOwnedRecovery(IRecoveryStop stop, Func<string> readFallback, Func<bool> readOriginal,
+            Func<Action, bool> tryRecover, Action<string> log)
+        {
+            const int stabilityMilliseconds = 2000;
+            long originalSince = -1;
+            string fallbackIdentity = null;
+            bool applied = false;
+            int applyAttempts = 0;
+            string lastFailure = null;
+            while (!stop.Requested) {
+                int wait = 15000;
+                try {
+                    string fallback = readFallback();
+                    if (stop.Requested) return 0;
+                    bool original = fallback == null && readOriginal();
+                    if (stop.Requested) return 0;
+                    if (original || fallback != null) {
+                        // A null key denotes the full original only while a sample is pending.
+                        long now = stop.Milliseconds;
+                        if (originalSince < 0 || fallback != fallbackIdentity) {
+                            originalSince = now;
+                            fallbackIdentity = fallback;
+                        } else if (now - originalSince >= stabilityMilliseconds) {
+                            if (fallback != null) {
+                                log("watchdog_physical_fallback_verified; full_snapshot_retained");
+                                return 1;
+                            }
+                            log(applied ? "watchdog_recovery_verified" : "watchdog_original_already_restored");
+                            return 0;
+                        }
+                        wait = (int)(stabilityMilliseconds - (now - originalSince));
+                    } else {
+                        originalSince = -1;
+                        if (tryRecover != null && applyAttempts < 3) {
+                            bool recovered = tryRecover(() => applyAttempts++);
+                            applied = applied || recovered;
+                            if (applied) wait = stabilityMilliseconds;
+                        }
+                    }
+                    lastFailure = null;
+                } catch (Exception ex) {
+                    originalSince = -1;
+                    if (lastFailure != ex.Message) log("watchdog_owned_scene_check_failed: " + ex.Message);
+                    lastFailure = ex.Message;
+                }
+                if (stop.Wait(wait)) return 0;
+            }
+            return 0;
         }
     }
 }

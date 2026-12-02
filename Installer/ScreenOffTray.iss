@@ -4,7 +4,7 @@
 #endif
 
 #ifndef ReleaseVersion
-#define ReleaseVersion "0.2.12"
+#define ReleaseVersion "0.3.0"
 #endif
 #ifndef RollbackOnly
 #define RollbackOnly "0"
@@ -160,8 +160,8 @@ begin
     if not GetVersionNumbers(AddBackslash(WizardDirValue)+'ScreenOffTray.exe',VersionMS,VersionLS) then begin
       Result := '无法核实旧程序版本，已停止升级。'; Exit;
     end;
-    { Numeric file version 0.2.12.0. }
-    if (VersionMS > 2) or ((VersionMS = 2) and (VersionLS > 786432)) then begin
+    { Numeric file version 0.3.0.0. }
+    if (VersionMS > 3) or ((VersionMS = 3) and (VersionLS > 0)) then begin
       Result := '已安装版本更高，请使用对应版本安装包。'; Exit;
     end;
   end;
@@ -227,7 +227,7 @@ begin
 #if RollbackOnly == "1"
   Result := (HighVersion = 2) and (LowVersion = 393216);
 #else
-  Result := (HighVersion = 2) and (LowVersion = 786432);
+  Result := (HighVersion = 3) and (LowVersion = 0);
 #endif
 end;
 
@@ -335,12 +335,11 @@ procedure CurPageChanged(CurPageID: Integer);
 begin
   if (CurPageID = wpFinished) and (HelperCode = 3010) then
     WizardForm.FinishedLabel.Caption := '驱动需要您手动重启。安装程序不会自动重启。重启后重新运行安装程序完成可用性检查。';
-  if (CurPageID = wpFinished) and DriverReady and IsUpgrade then begin
+  if (CurPageID = wpFinished) and DriverReady and IsUpgrade and (not ResumeFirstInstall) then begin
     WizardForm.FinishedLabel.Caption := '程序已更新，现有驱动和设置已保留。点击完成启动程序。';
   end;
-  if (CurPageID = wpFinished) and DriverReady and (not IsUpgrade) then begin
-    WizardForm.FinishedLabel.Caption := '程序文件已安装。接下来将检查显示条件，并引导您一键完成关屏配置。' + #13#10 + #13#10 +
-      '点击“完成并配置”继续；关屏是否可用，以随后配置窗口的检查结果为准。';
+  if (CurPageID = wpFinished) and DriverReady and ((not IsUpgrade) or ResumeFirstInstall) then begin
+    WizardForm.FinishedLabel.Caption := '程序文件已安装。点击“完成并配置”后会先检查显示条件；符合条件的单屏会自动准备，期间可能短暂闪屏；独立扩展屏进行只读预检。需要确认时，将在设置窗口中提示。';
     WizardForm.NextButton.Caption := '完成并配置';
   end;
 end;
@@ -365,8 +364,10 @@ begin
       Code) then
       MsgBox('文件已安装，但无法启动 ScreenOffTray。请从开始菜单打开程序，不要重复安装显示驱动。', mbError, MB_OK)
 #if HasSettingsUi == "1"
-    else if Code = 10 then
-      MsgBox('程序已启动，关屏暂不可用。请在已打开的设置窗口中查看原因。', mbInformation, MB_OK)
+    else if Code = 10 then begin
+      if IsUpgrade and (not ResumeFirstInstall) then
+        MsgBox('程序已启动，关屏暂不可用。请在已打开的设置窗口中查看原因。', mbInformation, MB_OK)
+    end
     else if Code <> 0 then
       MsgBox('文件已安装，但15秒内未收到完整启动确认。程序可能仍在初始化，请先核对托盘；若未启动，可从开始菜单重试。请保留安装日志，不要重复安装显示驱动。', mbError, MB_OK)
 #endif

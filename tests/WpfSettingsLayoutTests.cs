@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -50,6 +51,46 @@ internal static class WpfSettingsLayoutTests
                 await window.Dispatcher.InvokeAsync(delegate{},DispatcherPriority.ApplicationIdle);
 
                 string tag=english?"en":"zh";
+                var minutes=Field<TextBox>(window,"MinutesInput");
+                Field<Button>(window,"SaveButton").Focus();
+                var minutesClick=new MouseButtonEventArgs(Mouse.PrimaryDevice,0,MouseButton.Left){RoutedEvent=UIElement.PreviewMouseLeftButtonDownEvent};
+                minutes.RaiseEvent(minutesClick);
+                Check(minutesClick.Handled && minutes.IsKeyboardFocused && minutes.SelectionLength==minutes.Text.Length,
+                    tag+" clicking idle minutes focuses and selects the current value");
+                Check(!InputMethod.GetIsInputMethodEnabled(minutes),tag+" idle minutes receives digit input directly");
+                var hit=VisualTreeHelper.HitTest(minutes,new Point(minutes.ActualWidth/2,minutes.ActualHeight/2));
+                Check(hit!=null && (hit.VisualHit==minutes || minutes.IsAncestorOf(hit.VisualHit)),tag+" idle minutes center is hit testable");
+                foreach(Key key in new[]{Key.D1,Key.NumPad1}) {
+                    var keyEvent=new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(minutes),0,key){RoutedEvent=Keyboard.PreviewKeyDownEvent};
+                    minutes.RaiseEvent(keyEvent);
+                    Check(!keyEvent.Handled,tag+" idle minutes does not block "+key+" key input");
+                }
+                minutes.SelectAll();
+                TextCompositionManager.StartComposition(new TextComposition(InputManager.Current,minutes,"12"));
+                Check(minutes.Text=="12" && window.Minutes==12,tag+" idle minutes accepts digit text input");
+                minutes.Clear();
+                TextCompositionManager.StartComposition(new TextComposition(InputManager.Current,minutes,"9"));
+                Check(minutes.Text=="9" && window.Minutes==9,tag+" idle minutes accepts input after clearing");
+                TextCompositionManager.StartComposition(new TextComposition(InputManager.Current,minutes,"x"));
+                Check(minutes.Text=="9",tag+" idle minutes rejects nonnumeric typed text");
+                minutes.Text="9999";Check(window.Minutes==1440,tag+" idle minutes clamps high draft values");
+                minutes.Text="0";Check(window.Minutes==1,tag+" idle minutes clamps low draft values");
+                minutes.Text="";Check(window.Minutes==3,tag+" idle minutes uses existing empty draft fallback");
+                minutes.Text="invalid";Check(window.Minutes==3,tag+" idle minutes uses existing invalid draft fallback");
+                minutes.Text="22";
+                Field<Button>(window,"SaveButton").Focus();
+                Check(minutes.Text=="22" && window.Minutes==22,tag+" idle minutes preserves the draft on focus loss");
+                int saved=0;window.SaveRequested+=delegate{saved=window.Minutes;};
+                Field<Button>(window,"SaveButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Check(saved==22,tag+" save reads the existing minutes contract");
+                var stepGrid=(Grid)minutes.Parent;
+                var down=(Button)stepGrid.Children[0];var up=(Button)stepGrid.Children[2];
+                down.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Check(window.Minutes==21,tag+" idle minutes minus remains functional");
+                up.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Check(window.Minutes==22,tag+" idle minutes plus remains functional");
+                minutes.Text="3";
+
                 Check(Math.Abs(window.Width/window.Height-1.4)<0.001,tag+" preserves the 7:5 window ratio");
                 Check(window.ActualWidth>0 && window.ActualHeight>0,tag+" has a visible native work area");
                 Check(Field<Border>(window,"Shell").Margin==new Thickness(0),tag+" uses the glass shell as the window boundary without a display backdrop");
