@@ -121,6 +121,12 @@ namespace ScreenOffTray
             return _setupPrompts.OfferSceneWarning(SetupPromptPolicy.AttentionKey(_setup.Result,_setup.LastPreparationError));
         }
 
+        private bool CanRecheckDisplay()
+        {
+            return _migrationDone && _session.CanStartSession && !_exiting && !_savingSettings &&
+                !_savingWhitelist && !_updateApplying && _settingsFailure==null && !_setup.SceneSettling && _setup.CanRecheck;
+        }
+
         private ViewState CreateUiState()
         {
             var panel=ReadPlaybackPanel();
@@ -148,7 +154,7 @@ namespace ScreenOffTray
                 Version=_snapshotVersion,StatusZh=heading(false),StatusEn=heading(true),Ready=ready,Checking=_setup.Checking,Settling=settling,Preparing=_setup.Preparing,
                 SceneWarningId=SceneWarningForSettings(),
                 CanPrepare=_migrationDone && _session.CanStartSession && !_exiting && !_savingSettings && !_savingWhitelist && !_updateApplying && _settingsFailure==null && !_setup.HasVerifiedProfile && _setup.CanPrepareDisplay,
-                CanRecheck=_migrationDone && _session.CanStartSession && !_exiting && !_savingSettings && !_savingWhitelist && !_updateApplying && _settingsFailure==null && _setup.CanRecheck,
+                CanRecheck=CanRecheckDisplay(),
                 CanClose=!_savingSettings && !_setup.Preparing && !_updateApplying,Saving=_savingSettings || _updateApplying,SavingWhitelist=_savingWhitelist,
                 DetailZh=detail(false),DetailEn=detail(true),Diagnostics=String.Join("\r\n",new[]{_setup.Diagnostics,panel.SettingsWarning,panel.Audio!=null && !panel.Audio.Known?panel.Audio.Error:null,_uiFailure}).Trim(),
                 ProtectionZh=panel.Timing.Blocked || panel.Timing.PlaybackLimitReached?AutoOffStatusText.Format(panel.Timing,_timeoutMinutes,false):"",
@@ -201,7 +207,7 @@ namespace ScreenOffTray
                         finally{_savingSettings=false;if(_exiting)ContinueExit();}break;
                     case "prepare":if(!StartAutomaticSetup())error="当前不能开始显示准备，请重新核对状态 / Display preparation could not start; check the current state";break;
                     case "cancelPrepare":_explicitPreparation=false;_setup.CancelPreparation();break;
-                    case "recheck":if(_migrationDone && !_setup.Preparing && _session.CanStartSession)_setup.Recheck();else error="显示操作尚未完成，请稍后复检。 / Wait for display work to finish before checking again.";break;
+                    case "recheck":if(CanRecheckDisplay())_setup.Recheck();else error="显示操作尚未完成，请稍后复检。 / Wait for display work to finish before checking again.";break;
                     case "refresh":_audioMonitor.RequestRefresh();break;
                     case "checkUpdate":if(_updateResult!=null && _updateResult.Status==UpdateCheckStatus.Available)DownloadUpdate();else CheckForUpdates(false);break;
                     case "cancelUpdate":CancelDownload();break;

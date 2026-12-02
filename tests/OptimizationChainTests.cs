@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using ScreenOffTray.Playback;
@@ -357,6 +358,37 @@ namespace ScreenOffTray.Tests
             Check(flow.Phase == SessionPhase.Off && flow.ExitRequested && !flow.ReadyToExit,
                 "deferred restore retains both guard responsibility and explicit exit intent");
 
+            var wakeClickGate = new InputGate();
+            var wakeDrain = new SessionFlow();
+            wakeClickGate.StartOff(0, null);
+            var wakeClick = wakeClickGate.Handle(InputKind.ButtonDown, 257, false, 3100);
+            Check(wakeClick.Block && wakeClick.RequestWake, "the original click is consumed to wake");
+            wakeClickGate.MarkDisplayOn(4000);
+            wakeDrain.Complete(4000, true, displayRestored: true);
+            Check(!wakeDrain.Drain(4100, true, true) && !wakeDrain.Drain(5200, true, false),
+                "a still-down sample interrupts release confirmation");
+            Check(!wakeDrain.Drain(5300, true, true), "one up sample cannot clear the wait");
+            wakeDrain.ObserveBlockedRepeat();
+            Check(!wakeDrain.Drain(6400, true, true) && wakeDrain.Drain(7400, true, true) &&
+                wakeDrain.TryBegin(true, false),
+                "after stable up samples the restored session no longer blocks a new request");
+            Check(wakeClickGate.Handle(InputKind.ButtonDown, 257, false, 7410).Block &&
+                !wakeClickGate.Handle(InputKind.ButtonUp, 257, true, 7420).Block &&
+                wakeClickGate.Handle(InputKind.ButtonUp, 257, false, 7430).Block &&
+                !wakeClickGate.Handle(InputKind.ButtonDown, 257, false, 7440).Block,
+                "leaving the wait never leaks the wake click, its repeats, or the paired release");
+            var guardedExit = new SessionFlow();
+            guardedExit.Complete(4000, true, displayRestored: true);
+            guardedExit.Drain(4100, true, true);
+            guardedExit.RequestEnd(true);
+            Check(!guardedExit.Drain(6100, true, true) && !guardedExit.ReadyToExit &&
+                guardedExit.Drain(6200, false) && guardedExit.ReadyToExit,
+                "an explicit exit still waits for the physical pairing to finish");
+            var cancelledOff = new SessionFlow();
+            cancelledOff.Complete(4000, true);
+            Check(!cancelledOff.CanRecheckWakeRelease && !cancelledOff.Drain(6000, true, true),
+                "the release fallback does not run for a cancelled switch");
+
             var retry = new UnexpectedDisplayRetry();
             Check(retry.Poll(90000, 1, true, true, false) == DisplayRetryAction.None, "ordinary wake never arms automatic retry");
             retry.Arm(0, 7);
@@ -399,11 +431,20 @@ namespace ScreenOffTray.Tests
 #if !BASELINE
         private static void ExitBarrier()
         {
-            var flow=new SessionFlow();flow.RequestEnd(true);var barrier=new RecoveryStopBarrier();
+            var flow=new SessionFlow();var barrier=new RecoveryStopBarrier();
             var session=(OledSession)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(OledSession));
             var flags=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
             typeof(OledSession).GetField("flow",flags).SetValue(session,flow);typeof(OledSession).GetField("stopBarrier",flags).SetValue(session,barrier);
-            Check(session.IsSafeToExit,"idle session initially reports safe exit");
+            var paired=new HashSet<int>{257};
+            typeof(OledSession).GetField("swallowed",flags).SetValue(session,paired);
+            typeof(OledSession).GetField("hotkeyInput",flags).SetValue(session,new HotkeyInputState());
+            flow.Complete(4000,true,displayRestored:true);
+            flow.Drain(4100,true,true);
+            Check(flow.Drain(5100,true,true) && !flow.Busy,"the release fallback can clear the wait before a later exit");
+            flow.RequestEnd(true);
+            Check(!session.IsSafeToExit,"a later exit still requires the wake input pair");
+            paired.Clear();
+            Check(session.IsSafeToExit,"a confirmed release permits exit");
             var pending=new TaskCompletionSource<bool>();var confirmation=barrier.Observe(()=>pending.Task,null,delegate{});
             Check(!session.IsSafeToExit,"late setup guardian invalidates a previously ready exit");
             pending.SetResult(true);confirmation.GetAwaiter().GetResult();

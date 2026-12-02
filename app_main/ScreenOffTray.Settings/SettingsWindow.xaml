@@ -65,14 +65,15 @@
               </RadioButton>
             </StackPanel>
 
-            <Button x:Name="SidebarStatusButton" Grid.Row="2" Style="{StaticResource LinkButton}" HorizontalContentAlignment="Left"
-                    Padding="7,8" ToolTip="重新检查显示条件" Click="OnCheckClick">
-              <StackPanel Orientation="Horizontal">
-                <Ellipse x:Name="SidebarStatusDot" Width="7" Height="7" Fill="{DynamicResource Success}" Margin="0,0,8,0" VerticalAlignment="Center"/>
-                <TextBlock x:Name="SidebarStatusText" Text="显示已就绪" Foreground="{DynamicResource Text1}" FontSize="12"/>
-                <TextBlock x:Name="SidebarCheckText" Text="检查" Foreground="{DynamicResource Accent}" FontSize="12" Margin="12,0,0,0"/>
-              </StackPanel>
-            </Button>
+            <StackPanel Grid.Row="2" Orientation="Horizontal" MinHeight="22">
+              <Ellipse x:Name="SidebarStatusDot" Width="7" Height="7" Fill="{DynamicResource Success}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+              <TextBlock x:Name="SidebarStatusText" Text="显示已就绪" Foreground="{DynamicResource Text1}" FontSize="12" VerticalAlignment="Center"/>
+              <Button x:Name="SidebarStatusButton" Style="{StaticResource LinkButton}" Margin="12,0,0,0"
+                      IsEnabled="{Binding IsEnabled, ElementName=RecheckButton, FallbackValue=False}"
+                      ToolTip="重新检查显示条件" Click="OnCheckClick">
+                <TextBlock x:Name="SidebarCheckText" Text="检查"/>
+              </Button>
+            </StackPanel>
           </Grid>
         </Border>
 
@@ -154,7 +155,7 @@
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                       <TextBlock x:Name="PrepareStateText" Text="已就绪" FontSize="12" Foreground="{DynamicResource Success}" Margin="0,0,12,0" VerticalAlignment="Center"/>
-                      <Button x:Name="RecheckButton" Style="{StaticResource SecondaryButton}" Content="重新检查" Click="OnCheckClick"/>
+                      <Button x:Name="RecheckButton" Style="{StaticResource SecondaryButton}" Content="重新检查" IsEnabled="False" Click="OnCheckClick"/>
                     </StackPanel>
                   </Grid>
                 </Border>

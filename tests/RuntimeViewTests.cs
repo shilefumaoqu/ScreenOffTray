@@ -61,6 +61,15 @@ namespace ScreenOffTray.Tests
                     var recheckable=(ViewState)export.Invoke(root,null);
                     Check(recheckable.CanRecheck && !recheckable.CanPrepare,
                         "read-only recheck remains available when preparation itself is blocked");
+                    var wakeWait=(SessionFlow)typeof(OledSession).GetField("flow",Fields).GetValue(session);
+                    wakeWait.Complete(0,true,displayRestored:true);
+                    var waiting=(ViewState)export.Invoke(root,null);
+                    Check(!waiting.CanRecheck && waiting.StatusZh.Contains("等待键鼠松开"),
+                        "recheck permission is false while the session waits for wake input");
+                    wakeWait.Drain(100,true,true);
+                    wakeWait.Drain(1100,true,true);
+                    Check(((ViewState)export.Invoke(root,null)).CanRecheck,
+                        "recheck permission returns after the restored session leaves the wait");
                     bool startupReported=false;
                     Set(root,"_uiShown",true);
                     Set(root,"_startupConfirmation",new Action<bool,bool>((ready,shown)=>startupReported=!ready && shown));
@@ -103,7 +112,7 @@ namespace ScreenOffTray.Tests
                         !String.IsNullOrEmpty((string)manualReason.Invoke(root,null)), "untrusted scene blocks automatic, manual and shared retry entry points");
                     setup.Invalidate();
                     var verifying=(ViewState)export.Invoke(root,null);
-                    Check(!verifying.Ready && verifying.Settling && !verifying.Checking && !verifying.CanPrepare &&
+                    Check(!verifying.Ready && verifying.Settling && !verifying.Checking && !verifying.CanPrepare && !verifying.CanRecheck &&
                         verifying.SceneWarningId==0 && verifying.StatusEn=="Checking displays…" && verifying.StatusZh=="正在核验显示…",
                         "pending verification of a saved layout displays progress and suppresses repeat preparation");
                     var promptHistory=new SetupPromptPolicy(true,"",true);

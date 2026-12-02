@@ -216,7 +216,7 @@ namespace ScreenOffTray.SettingsUi
             NoticeTitle.Text=T("显示准备","Display preparation");
             NoticeBody.Text=migrationNeeded?T("发现不同的旧关闭时间，请选择要保留的值。","Previous timeouts differ. Choose the value to keep."):(detail??"");
             DiagnosticText.Text=diagnostics??"";
-            RecheckButton.IsEnabled=(ready || canRecheck) && !working;
+            RecheckButton.IsEnabled=canRecheck && !working;
             NoticeAction.IsEnabled=canPrepare && !working;
             NoticeAction.Content=T("一键准备","Prepare");
             CancelPrepareButton.Visibility=preparing?Visibility.Visible:Visibility.Collapsed;
@@ -310,7 +310,7 @@ namespace ScreenOffTray.SettingsUi
             PlaybackNavText.Visibility=labels;
             AboutNavText.Visibility=labels;
             SidebarStatusText.Visibility=labels;
-            SidebarCheckText.Visibility=labels;
+            SidebarStatusButton.Visibility=labels;
         }
 
         public void SetStatus(string ready,string source,string caption,string protection)
@@ -443,7 +443,7 @@ namespace ScreenOffTray.SettingsUi
         {
             int value;if(MigrationChoices.SelectedItem is int && MigrationRequested!=null){value=(int)MigrationChoices.SelectedItem;MigrationRequested(value);}
         }
-        private void OnCheckClick(object sender,RoutedEventArgs e){if(RecheckRequested!=null)RecheckRequested();}
+        private void OnCheckClick(object sender,RoutedEventArgs e){if(((Button)sender).IsEnabled && RecheckRequested!=null)RecheckRequested();}
         private void OnRefreshPlayback(object sender,RoutedEventArgs e){if(RefreshRequested!=null)RefreshRequested();}
         private void OnRemoveWhitelist(object sender,RoutedEventArgs e){if(WhitelistRemoveRequested!=null)WhitelistRemoveRequested();}
         private void OnUpdateClick(object sender,RoutedEventArgs e){if(UpdateRequested!=null)UpdateRequested();}
