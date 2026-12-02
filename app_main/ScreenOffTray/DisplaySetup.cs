@@ -1302,7 +1302,7 @@ namespace ScreenOffTray
                 int error = GetDisplayConfigBufferSizes(flags, out pc, out mc);
                 if (error == 122) continue;
                 if (error != 0) throw VirtualModeNotReadyException.CcdError("GetDisplayConfigBufferSizes", error);
-                if (pc > DisplayBackend.MaxPaths || mc > DisplayBackend.MaxModes) throw new InvalidOperationException("CCD buffer limit exceeded.");
+                if (!DisplayBackend.IsQueryBufferWithinLimits(kind, pc, mc)) throw new InvalidOperationException("CCD buffer limit exceeded.");
                 var paths = new DisplayBackend.PathInfo[pc]; var modes = new DisplayBackend.ModeInfo[mc];
                 uint pmax = pc, mmax = mc;
                 error = QueryDisplayConfig(flags, ref pc, paths, ref mc, modes, IntPtr.Zero);
@@ -1630,14 +1630,16 @@ namespace ScreenOffTray
         private static List<Output> ReadOutputs()
         {
             DisplayBackend.CheckLayout();
+            const uint flags = DisplayBackend.QueryAll | DisplayBackend.QueryVirtualAware;
             uint pc = 0, mc = 0; DisplayBackend.PathInfo[] paths = null; DisplayBackend.ModeInfo[] modes = null;
             int error = 122;
             for (int i = 0; i < 3 && error == 122; i++) {
-                error = GetDisplayConfigBufferSizes(0x11, out pc, out mc);
+                error = GetDisplayConfigBufferSizes(flags, out pc, out mc);
                 if (error != 0) continue;
-                if (pc > 256 || mc > 1024) throw new InvalidOperationException("显示配置规模超限 / Display topology is too large.");
+                if (!DisplayBackend.IsQueryBufferWithinLimits(DisplayBackend.QueryAll, pc, mc))
+                    throw new InvalidOperationException("显示配置规模超限 / Display topology is too large.");
                 paths = new DisplayBackend.PathInfo[pc]; modes = new DisplayBackend.ModeInfo[mc];
-                error = QueryDisplayConfig(0x11, ref pc, paths, ref mc, modes, IntPtr.Zero);
+                error = QueryDisplayConfig(flags, ref pc, paths, ref mc, modes, IntPtr.Zero);
             }
             if (error != 0) throw VirtualModeNotReadyException.CcdError("QueryDisplayConfig", error);
             if (paths == null) throw new InvalidOperationException("QueryDisplayConfig returned no buffer.");
