@@ -205,29 +205,25 @@ namespace OledPrototype
                 // Refresh availability and validation without replacing the original.
                 VerifySnapshot(original, CaptureActive());
                 Plan current = BuildPlan(original, ReadRoutes(Query(QueryAll)), prepared.DevicePath);
-                ValidatePlan(current);
+                ValidatePlan(current, false);
                 VerifySnapshot(original, CaptureActive());
                 Snapshot expected = new Snapshot { Paths = current.Paths, Modes = current.Modes,
                     DevicePaths = new[] { current.DevicePath }, AdapterPaths = new[] { current.AdapterPath } };
-                ValidateOffProof(expected);
-                if (proof != null) {
-                    if (!SaveOffProof(proof + ".plan", expected))
-                        throw new IOException("无法写入关屏恢复计划，未执行关屏。");
-                }
+                if (proof == null)
+                    ValidateOffPlan(expected);
+                else if (!SaveOffPlan(proof + ".plan", expected))
+                    throw new IOException("无法写入关屏恢复计划，未执行关屏。");
                 if (!submit(delegate {
                     offAttempted = true;
                     restoredVerified = false;
                     prepared = current;
-                    Set(current.Paths, current.Modes, BaseSetFlags | ApplyFlag |
-                        (current.AllowModeChanges ? AllowChanges : 0), "切换到指定virtual-only拓扑");
+                    // Keep the recovery plan as soon as APPLY takes ownership.
+                    managedOff = expected;
+                    pendingOffPlan = expected;
+                    pendingOffProof = proof;
+                    deferredProofSealedVersion = long.MinValue;
+                    Set(current.Paths, current.Modes, BaseSetFlags | ApplyFlag, "切换到指定virtual-only拓扑");
                 })) return false;
-                // Keep the submitted plan as an in-memory recovery target until
-                // a readback can prove the exact active layout. A transient CCD
-                // failure must not turn the managed off scene into an external one.
-                managedOff = expected;
-                pendingOffPlan = expected;
-                pendingOffProof = proof;
-                deferredProofSealedVersion = long.MinValue;
                 // A failed APPLY/readback keeps the snapshot with the session
                 // and its guard. Recovery must acquire its own scene permission.
                 Snapshot actual = null;
@@ -451,9 +447,12 @@ namespace OledPrototype
             if (current.Paths.Length != 1 || !SameText(current.DevicePaths[0], off.DevicePaths[0]) ||
                 !SameText(current.AdapterPaths[0], off.AdapterPaths[0])) return false;
             PathInfo expected = off.Paths[0], actual = current.Paths[0];
+            // Without a target mode, Windows may choose the path's output scaling.
+            // The actual route and source mode must still match the submitted plan.
             return SameRoute(expected, actual) && actual.Target.Available != 0 &&
                 actual.Target.Technology == expected.Target.Technology &&
-                actual.Target.Rotation == expected.Target.Rotation && actual.Target.Scaling == expected.Target.Scaling &&
+                actual.Target.Rotation == expected.Target.Rotation &&
+                (expected.Target.ModeIndex == Invalid || actual.Target.Scaling == expected.Target.Scaling) &&
                 SameSource(GetSource(off, expected), GetSource(current, actual));
         }
 
@@ -528,6 +527,18 @@ namespace OledPrototype
         internal static bool SaveOffProofWithHash(string path, Snapshot snapshot, Func<bool> canPublish,
             out string proofHash)
         {
+            return SaveOffEvidence(path, snapshot, SnapshotKind.OffProof, canPublish, out proofHash);
+        }
+
+        internal static bool SaveOffPlan(string path, Snapshot snapshot)
+        {
+            string unused;
+            return SaveOffEvidence(path, snapshot, SnapshotKind.OffPlan, null, out unused);
+        }
+
+        private static bool SaveOffEvidence(string path, Snapshot snapshot, SnapshotKind kind, Func<bool> canPublish,
+            out string proofHash)
+        {
             proofHash = null;
             string temporary = path + ".tmp-" + Guid.NewGuid().ToString("N");
             bool ownedTemporary = false;
@@ -537,7 +548,7 @@ namespace OledPrototype
                     FileShare.None, 4096, FileOptions.WriteThrough))
                 {
                     ownedTemporary = true;
-                    WriteSnapshot(file, snapshot, true);
+                    WriteSnapshot(file, snapshot, kind);
                     file.Flush(true);
                 }
                 proofHash = FileSha256(temporary);
@@ -768,7 +779,7 @@ namespace OledPrototype
                 DevicePath = chosen.Device.DevicePath, AdapterPath = chosen.Device.AdapterPath, OriginalPhysicalIndex = physical };
         }
 
-        private static void ValidatePlan(Plan plan)
+        private static void ValidatePlan(Plan plan, bool allowFlexibleValidation = true)
         {
             int strict = SetCode(plan.Paths, plan.Modes, BaseSetFlags | ValidateFlag);
             if (strict == 0)
@@ -777,6 +788,9 @@ namespace OledPrototype
                 plan.ValidationDescription = "严格VALIDATE通过";
                 return;
             }
+            // The watchdog cannot safely claim a source mode Windows was allowed to change.
+            if (!allowFlexibleValidation)
+                throw new InvalidOperationException("无法按原源模式安全切换，未提交关屏：" + Error(strict));
             int flexible = SetCode(plan.Paths, plan.Modes, BaseSetFlags | ValidateFlag | AllowChanges);
             if (flexible != 0)
                 throw new InvalidOperationException("virtual-only校验失败；严格校验：" + Error(strict) +
@@ -1168,11 +1182,35 @@ namespace OledPrototype
             if (desktop != 0xffff) GetDesktopImage(snapshot, desktop);
         }
 
-        internal static void WriteSnapshot(Stream stream, Snapshot snapshot, bool offProof = false)
+        private static void ValidateOffPlan(Snapshot snapshot)
+        {
+            ValidateArrayShapes(snapshot);
+            if (snapshot.Paths.Length != 1 || snapshot.Modes.Length != 1)
+                throw new InvalidDataException("关屏计划必须包含唯一输出及其源模式。");
+            PathInfo path = snapshot.Paths[0];
+            // CCD fills in the target and desktop modes when applying this plan.
+            if (path.Target.ModeIndex != Invalid || path.Target.Available == 0 ||
+                !IsKnownVirtual(path.Target.Technology, snapshot.AdapterPaths[0]))
+                throw new InvalidDataException("关屏计划必须指定可用虚拟屏，目标模式由 Windows 分配。");
+        }
+
+        internal enum SnapshotKind { Original, OffPlan, OffProof }
+
+        private static void ValidateSavedSnapshot(Snapshot snapshot, SnapshotKind kind)
+        {
+            switch (kind)
+            {
+                case SnapshotKind.Original: ValidateSnapshot(snapshot); break;
+                case SnapshotKind.OffPlan: ValidateOffPlan(snapshot); break;
+                case SnapshotKind.OffProof: ValidateOffProof(snapshot); break;
+                default: throw new ArgumentOutOfRangeException("kind");
+            }
+        }
+
+        internal static void WriteSnapshot(Stream stream, Snapshot snapshot, SnapshotKind kind = SnapshotKind.Original)
         {
             CheckLayout();
-            if (offProof) ValidateOffProof(snapshot);
-            else ValidateSnapshot(snapshot);
+            ValidateSavedSnapshot(snapshot, kind);
             using (BinaryWriter writer = new BinaryWriter(stream, Encoding.UTF8, true))
             {
                 writer.Write(RecoveryMagic); writer.Write(RecoveryVersion);
@@ -1188,7 +1226,7 @@ namespace OledPrototype
             }
         }
 
-        internal static Snapshot ReadSnapshot(Stream stream, bool offProof = false)
+        internal static Snapshot ReadSnapshot(Stream stream, SnapshotKind kind = SnapshotKind.Original)
         {
             CheckLayout();
             if (!stream.CanSeek || stream.Length - stream.Position > MaxFileBytes)
@@ -1213,8 +1251,7 @@ namespace OledPrototype
                     snapshot.AdapterPaths[i] = ReadText(reader);
                 }
                 if (stream.Position != stream.Length) throw new InvalidDataException("恢复文件含额外尾部数据。");
-                if (offProof) ValidateOffProof(snapshot);
-                else ValidateSnapshot(snapshot);
+                ValidateSavedSnapshot(snapshot, kind);
                 return snapshot;
             }
         }

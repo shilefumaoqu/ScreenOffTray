@@ -128,7 +128,12 @@ namespace ScreenOffTray.Tests {
        "active path queries retain their existing path and mode bounds");
    var output=new Scene();
    Check(DisplayBackend.HasOriginalPhysicalOutput(output.Plan.Original,output.VirtualOnly,output.Current),"physical-only output matches the original physical display");
-   var planned=new DisplayBackend.Snapshot{Paths=output.VirtualOnly.Paths,Modes=output.VirtualOnly.Modes,DevicePaths=new[]{"virtual"},AdapterPaths=new[]{"virtual-adapter"}};
+   var virtualRoute=output.VirtualOnly.Paths[0];
+   virtualRoute.Flags=DisplayBackend.VirtualMode;
+   var offPlan=DisplayBackend.BuildPlan(output.Current,new List<DisplayBackend.Route>{new DisplayBackend.Route{
+       Path=virtualRoute,Device=new DisplayTarget{Available=true,Technology=17,DevicePath="virtual",AdapterPath="virtual-adapter"}
+   }},"virtual");
+   var planned=new DisplayBackend.Snapshot{Paths=offPlan.Paths,Modes=offPlan.Modes,DevicePaths=new[]{offPlan.DevicePath},AdapterPaths=new[]{offPlan.AdapterPath}};
    var virtualPaths=(DisplayBackend.PathInfo[])planned.Paths.Clone();
    virtualPaths[0].Flags |= DisplayBackend.VirtualMode;
    virtualPaths[0].Source.ModeIndex=0xffff;
@@ -173,9 +178,9 @@ namespace ScreenOffTray.Tests {
    Check(DisplayBackend.TryApplyManagedRestore(onlyVirtual,()=>onlyVirtual,changed,changed,submit,()=>true) && work==5,
        "owned display permits one validated restoration");
    using (var proof = new MemoryStream()) {
-       DisplayBackend.WriteSnapshot(proof,onlyVirtual,true);
+       DisplayBackend.WriteSnapshot(proof,onlyVirtual,DisplayBackend.SnapshotKind.OffProof);
        proof.Position = 0;
-       var guardProof = DisplayBackend.ReadSnapshot(proof,true);
+       var guardProof = DisplayBackend.ReadSnapshot(proof,DisplayBackend.SnapshotKind.OffProof);
        Check(DisplayBackend.MatchesManagedOff(guardProof,onlyVirtual),"watchdog can read the verified virtual-only layout");
        onlyVirtual.Paths[0].Target.Refresh = new DisplayBackend.Rational { Numerator=60000,Denominator=1001 };
        Check(!DisplayBackend.MatchesManagedOff(guardProof,onlyVirtual),"watchdog rejects timing changes with unchanged connector identity");
@@ -193,13 +198,36 @@ namespace ScreenOffTray.Tests {
        try {
            Check(!DisplayBackend.SaveOffProof(proofPath,onlyVirtual,()=>false) && !File.Exists(proofPath),
                "a changed topology version prevents credential publication");
-           Check(DisplayBackend.SaveOffProof(proofPath+".plan",onlyVirtual) && File.Exists(proofPath+".plan"),
-               "the pre-APPLY managed route plan is persisted before screen turn-off");
+           Check(DisplayBackend.SaveOffPlan(proofPath+".plan",planned) && File.Exists(proofPath+".plan"),
+               "the real BuildPlan output persists before APPLY without a target mode");
            bool exactProof;
        string recoveryPath=proofPath.Substring(0,proofPath.Length-4);
        var recoveryLog=new System.Collections.Generic.List<string>();
        var plannedProof=Guardian.LoadOffRecoveryProof(recoveryPath,out exactProof,recoveryLog.Add);
-       Check(plannedProof!=null && !exactProof,"watchdog can use the plan when exact proof publication was interrupted");
+       Check(plannedProof!=null && !exactProof && DisplayBackend.MatchesDeferredManagedOff(plannedProof,onlyVirtual),
+           "watchdog can use the source-only plan after reading back the exact managed route");
+       var outputScaled=new DisplayBackend.Snapshot{Paths=(DisplayBackend.PathInfo[])onlyVirtual.Paths.Clone(),
+           Modes=onlyVirtual.Modes,DevicePaths=onlyVirtual.DevicePaths,AdapterPaths=onlyVirtual.AdapterPaths};
+       outputScaled.Paths[0].Target.Scaling=3;
+       Check(DisplayBackend.MatchesDeferredManagedOff(plannedProof,outputScaled) &&
+           !DisplayBackend.MatchesManagedOff(guardProof,outputScaled),
+           "Windows-selected output scaling can match the source-only plan but cannot override verified scaling");
+       var changedSource=new DisplayBackend.Snapshot{Paths=outputScaled.Paths,
+           Modes=(DisplayBackend.ModeInfo[])outputScaled.Modes.Clone(),DevicePaths=outputScaled.DevicePaths,AdapterPaths=outputScaled.AdapterPaths};
+       changedSource.Modes[0].Source.Width--;
+       Check(!DisplayBackend.MatchesDeferredManagedOff(plannedProof,foreignOutput) &&
+           !DisplayBackend.MatchesDeferredManagedOff(plannedProof,both) &&
+           !DisplayBackend.MatchesDeferredManagedOff(plannedProof,rotated) &&
+           !DisplayBackend.MatchesDeferredManagedOff(plannedProof,changedSource) &&
+           !DisplayBackend.MatchesDeferredManagedOff(plannedProof,planned),
+           "the source-only plan rejects a foreign, mixed, rotated, resized or incomplete live layout");
+       File.Copy(proofPath+".plan",proofPath);
+       Check(DisplayBackend.PublishOffProofReady(proofPath) &&
+           Guardian.LoadOffRecoveryProof(recoveryPath,out exactProof,recoveryLog.Add)==null &&
+           exactProof && recoveryLog.Count==1,
+           "a matching ready hash does not let an incomplete plan stand in for exact proof");
+       File.Delete(proofPath+".ready");
+       recoveryLog.Clear();
        Check(DisplayBackend.SaveOffProof(proofPath,onlyVirtual) && DisplayBackend.SaveOffProof(proofPath,plannedFallback),
                "a newer verified off proof atomically replaces the earlier proof");
            Check(DisplayBackend.PublishOffProofReady(proofPath) && File.Exists(proofPath+".ready"),
@@ -223,7 +251,7 @@ namespace ScreenOffTray.Tests {
            "invalid published exact proof cannot fall back to the weaker plan");
        File.WriteAllText(proofPath+".ready",savedMarker);
        using(var replacementStream=new FileStream(proofPath,FileMode.Open,FileAccess.Read,FileShare.Read)) {
-               var stored=DisplayBackend.ReadSnapshot(replacementStream,true);
+               var stored=DisplayBackend.ReadSnapshot(replacementStream,DisplayBackend.SnapshotKind.OffProof);
                Check(stored.Paths[0].Target.Refresh.Numerator==plannedFallback.Paths[0].Target.Refresh.Numerator &&
                    stored.Modes[2].Desktop.Clip.Right==plannedFallback.Modes[2].Desktop.Clip.Right,
                    "replacement proof contains the newer topology rather than the stale snapshot");
