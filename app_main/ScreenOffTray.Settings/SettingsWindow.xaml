@@ -65,14 +65,15 @@
               </RadioButton>
             </StackPanel>
 
-            <Button x:Name="SidebarStatusButton" Grid.Row="2" Style="{StaticResource LinkButton}" HorizontalContentAlignment="Left"
-                    Padding="7,8" ToolTip="重新检查显示条件" Click="OnCheckClick">
-              <StackPanel Orientation="Horizontal">
-                <Ellipse x:Name="SidebarStatusDot" Width="7" Height="7" Fill="{DynamicResource Success}" Margin="0,0,8,0" VerticalAlignment="Center"/>
-                <TextBlock x:Name="SidebarStatusText" Text="显示已就绪" Foreground="{DynamicResource Text1}" FontSize="12"/>
-                <TextBlock x:Name="SidebarCheckText" Text="检查" Foreground="{DynamicResource Accent}" FontSize="12" Margin="12,0,0,0"/>
-              </StackPanel>
-            </Button>
+            <StackPanel Grid.Row="2" Orientation="Horizontal" MinHeight="22">
+              <Ellipse x:Name="SidebarStatusDot" Width="7" Height="7" Fill="{DynamicResource Success}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+              <TextBlock x:Name="SidebarStatusText" Text="显示已就绪" Foreground="{DynamicResource Text1}" FontSize="12" VerticalAlignment="Center"/>
+              <Button x:Name="SidebarStatusButton" Style="{StaticResource LinkButton}" Margin="12,0,0,0"
+                      IsEnabled="{Binding IsEnabled, ElementName=RecheckButton, FallbackValue=False}"
+                      ToolTip="重新检查显示条件" Click="OnCheckClick">
+                <TextBlock x:Name="SidebarCheckText" Text="检查"/>
+              </Button>
+            </StackPanel>
           </Grid>
         </Border>
 
@@ -154,7 +155,7 @@
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                       <TextBlock x:Name="PrepareStateText" Text="已就绪" FontSize="12" Foreground="{DynamicResource Success}" Margin="0,0,12,0" VerticalAlignment="Center"/>
-                      <Button x:Name="RecheckButton" Style="{StaticResource SecondaryButton}" Content="重新检查" Click="OnCheckClick"/>
+                      <Button x:Name="RecheckButton" Style="{StaticResource SecondaryButton}" Content="重新检查" IsEnabled="False" Click="OnCheckClick"/>
                     </StackPanel>
                   </Grid>
                 </Border>
@@ -175,7 +176,9 @@
                           <Grid Width="102">
                             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
                             <Button Grid.Column="0" Style="{StaticResource IconButton}" Content="−" FontSize="16" Click="OnMinutesDown"/>
-                            <TextBox x:Name="MinutesInput" Grid.Column="1" Text="3" Style="{StaticResource InputBox}" BorderThickness="0" Background="Transparent" TextAlignment="Center" VerticalContentAlignment="Center" FontSize="12" Padding="0" PreviewTextInput="OnMinutesTextInput"/>
+                            <TextBox x:Name="MinutesInput" Grid.Column="1" Text="3" Style="{StaticResource InputBox}" BorderThickness="0" Background="Transparent" TextAlignment="Center" VerticalContentAlignment="Center" FontSize="12" Padding="0"
+                                     InputMethod.IsInputMethodEnabled="False" PreviewTextInput="OnMinutesTextInput"
+                                     PreviewMouseLeftButtonDown="OnMinutesMouseDown" GotKeyboardFocus="OnMinutesGotFocus"/>
                             <Button Grid.Column="2" Style="{StaticResource IconButton}" Content="+" FontSize="15" Click="OnMinutesUp"/>
                           </Grid>
                         </Border>
@@ -314,7 +317,7 @@
                   <Image Source="Assets/app-icon.png" Width="82" Height="82" Stretch="Uniform"/>
                   <StackPanel Grid.Column="1" VerticalAlignment="Center">
                     <TextBlock Text="ScreenOffTray" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource Text1}"/>
-                    <TextBlock Text="版本 0.2.12 · Windows x64" FontSize="12" Foreground="{DynamicResource Text2}" Margin="0,5,0,0"/>
+                    <TextBlock Text="版本 0.3.0 · Windows x64" FontSize="12" Foreground="{DynamicResource Text2}" Margin="0,5,0,0"/>
                     <TextBlock Text="只关闭显示器，后台程序和任务继续运行。" FontSize="12" Foreground="{DynamicResource Text2}" Margin="0,5,0,0"/>
                     <TextBlock x:Name="UpdateStatusText" Visibility="Collapsed" TextWrapping="Wrap" FontSize="11" Foreground="{DynamicResource Accent}" Margin="0,6,0,0"/>
                     <ProgressBar x:Name="UpdateProgress" Visibility="Collapsed" Height="4" Maximum="100" Foreground="{DynamicResource Accent}" Margin="0,8,16,0"/>

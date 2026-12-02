@@ -11,9 +11,12 @@ namespace OledPrototype
         internal bool EndRequested { get; private set; }
         internal bool ExitRequested { get; private set; }
         private long? idleEpoch;
+        private bool restoredWithHeldInput;
+        private long? wakeInputQuietSince;
         internal bool Busy { get { return Phase != SessionPhase.Awake; } }
         internal bool NeedsRecovery { get { return Phase == SessionPhase.SwitchingOff || Phase == SessionPhase.Off || Phase == SessionPhase.Restoring; } }
         internal bool ReadyToExit { get { return ExitRequested && !Busy; } }
+        internal bool CanRecheckWakeRelease { get { return Phase == SessionPhase.Draining && restoredWithHeldInput && !ExitRequested; } }
 
         internal bool TryBegin(bool ready, bool externalDisplayRequired, bool automatic = true)
         {
@@ -55,15 +58,30 @@ namespace OledPrototype
             Phase = SessionPhase.Restoring;
             return true;
         }
-        internal void Complete(long now, bool heldInput)
+        internal void Complete(long now, bool heldInput, bool displayRestored = false)
         {
             RestartIdle(now);
             Phase = heldInput ? SessionPhase.Draining : SessionPhase.Awake;
+            restoredWithHeldInput = heldInput && displayRestored;
+            wakeInputQuietSince = null;
         }
         internal void RestartIdle(long now) { idleEpoch = now; }
-        internal bool Drain(long now, bool heldInput)
+        internal void ObserveBlockedRepeat() { wakeInputQuietSince = null; }
+        internal bool Drain(long now, bool heldInput, bool wakeInputsAppearUp = false)
         {
-            if (Phase != SessionPhase.Draining || heldInput) return false;
+            if (Phase != SessionPhase.Draining) return false;
+            if (heldInput)
+            {
+                if (!CanRecheckWakeRelease || !wakeInputsAppearUp)
+                {
+                    wakeInputQuietSince = null;
+                    return false;
+                }
+                if (!wakeInputQuietSince.HasValue || now < wakeInputQuietSince.Value) wakeInputQuietSince = now;
+                if (now - wakeInputQuietSince.Value < 1000) return false;
+                // This clears the session wait only. The hooks still own the
+                // swallowed press and release, even if Windows reports the key up.
+            }
             Complete(now, false);
             return true;
         }

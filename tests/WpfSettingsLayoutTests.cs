@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -50,6 +51,46 @@ internal static class WpfSettingsLayoutTests
                 await window.Dispatcher.InvokeAsync(delegate{},DispatcherPriority.ApplicationIdle);
 
                 string tag=english?"en":"zh";
+                var minutes=Field<TextBox>(window,"MinutesInput");
+                Field<Button>(window,"SaveButton").Focus();
+                var minutesClick=new MouseButtonEventArgs(Mouse.PrimaryDevice,0,MouseButton.Left){RoutedEvent=UIElement.PreviewMouseLeftButtonDownEvent};
+                minutes.RaiseEvent(minutesClick);
+                Check(minutesClick.Handled && minutes.IsKeyboardFocused && minutes.SelectionLength==minutes.Text.Length,
+                    tag+" clicking idle minutes focuses and selects the current value");
+                Check(!InputMethod.GetIsInputMethodEnabled(minutes),tag+" idle minutes receives digit input directly");
+                var hit=VisualTreeHelper.HitTest(minutes,new Point(minutes.ActualWidth/2,minutes.ActualHeight/2));
+                Check(hit!=null && (hit.VisualHit==minutes || minutes.IsAncestorOf(hit.VisualHit)),tag+" idle minutes center is hit testable");
+                foreach(Key key in new[]{Key.D1,Key.NumPad1}) {
+                    var keyEvent=new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(minutes),0,key){RoutedEvent=Keyboard.PreviewKeyDownEvent};
+                    minutes.RaiseEvent(keyEvent);
+                    Check(!keyEvent.Handled,tag+" idle minutes does not block "+key+" key input");
+                }
+                minutes.SelectAll();
+                TextCompositionManager.StartComposition(new TextComposition(InputManager.Current,minutes,"12"));
+                Check(minutes.Text=="12" && window.Minutes==12,tag+" idle minutes accepts digit text input");
+                minutes.Clear();
+                TextCompositionManager.StartComposition(new TextComposition(InputManager.Current,minutes,"9"));
+                Check(minutes.Text=="9" && window.Minutes==9,tag+" idle minutes accepts input after clearing");
+                TextCompositionManager.StartComposition(new TextComposition(InputManager.Current,minutes,"x"));
+                Check(minutes.Text=="9",tag+" idle minutes rejects nonnumeric typed text");
+                minutes.Text="9999";Check(window.Minutes==1440,tag+" idle minutes clamps high draft values");
+                minutes.Text="0";Check(window.Minutes==1,tag+" idle minutes clamps low draft values");
+                minutes.Text="";Check(window.Minutes==3,tag+" idle minutes uses existing empty draft fallback");
+                minutes.Text="invalid";Check(window.Minutes==3,tag+" idle minutes uses existing invalid draft fallback");
+                minutes.Text="22";
+                Field<Button>(window,"SaveButton").Focus();
+                Check(minutes.Text=="22" && window.Minutes==22,tag+" idle minutes preserves the draft on focus loss");
+                int saved=0;window.SaveRequested+=delegate{saved=window.Minutes;};
+                Field<Button>(window,"SaveButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Check(saved==22,tag+" save reads the existing minutes contract");
+                var stepGrid=(Grid)minutes.Parent;
+                var down=(Button)stepGrid.Children[0];var up=(Button)stepGrid.Children[2];
+                down.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Check(window.Minutes==21,tag+" idle minutes minus remains functional");
+                up.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Check(window.Minutes==22,tag+" idle minutes plus remains functional");
+                minutes.Text="3";
+
                 Check(Math.Abs(window.Width/window.Height-1.4)<0.001,tag+" preserves the 7:5 window ratio");
                 Check(window.ActualWidth>0 && window.ActualHeight>0,tag+" has a visible native work area");
                 Check(Field<Border>(window,"Shell").Margin==new Thickness(0),tag+" uses the glass shell as the window boundary without a display backdrop");
@@ -57,6 +98,15 @@ internal static class WpfSettingsLayoutTests
                 Check(Field<ComboBox>(window,"WhitelistCombo").Items.Count==10,tag+" renders all ten allowlist entries");
                 Check(Field<Border>(window,"FooterBar").ActualHeight>0,tag+" keeps a fixed footer");
                 Check(Field<Button>(window,"SaveButton").IsVisible && Field<Button>(window,"CancelButton").IsVisible,tag+" keeps save and cancel visible");
+                var recheck=Field<Button>(window,"RecheckButton");
+                var sidebarCheck=Field<Button>(window,"SidebarStatusButton");
+                int rechecks=0, preparations=0;
+                window.RecheckRequested+=delegate{rechecks++;};window.PrepareRequested+=delegate{preparations++;};
+                Check(!recheck.IsEnabled && !sidebarCheck.IsEnabled,tag+" disables both checks before the first setup state");
+                recheck.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));sidebarCheck.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                var sidebarStatus=Field<TextBlock>(window,"SidebarStatusText");
+                Check(rechecks==0 && sidebarStatus.IsEnabled && sidebarStatus.IsVisible,
+                    tag+" blocks initial requests and keeps sidebar status readable");
                 var setupNotice=Field<Border>(window,"SetupNotice");
                 window.SetStatus(english?"Checking displays…":"正在核验显示…","","","");
                 window.ShowSetup(false,false,false,false,"Checking display conditions","previous preparation succeeded",true);
@@ -70,14 +120,23 @@ internal static class WpfSettingsLayoutTests
                 Check(setupNotice.Visibility==Visibility.Visible && Field<TextBlock>(window,"NoticeIcon").Text=="!",
                     tag+" still shows attention for a completed mismatching check");
                 window.ShowSetup(false,false,false,false,"The virtual endpoint is unavailable","unavailable",false,true);
-                Check(Field<Button>(window,"RecheckButton").IsEnabled && !Field<Button>(window,"NoticeAction").IsEnabled,
+                Check(recheck.IsEnabled && sidebarCheck.IsEnabled && !Field<Button>(window,"NoticeAction").IsEnabled,
                     tag+" keeps read-only recheck independent from the preparation gate");
                 window.ShowSetup(true,false,false,false,"Ready","");
-                int rechecks=0, preparations=0;
-                window.RecheckRequested+=delegate{rechecks++;};window.PrepareRequested+=delegate{preparations++;};
-                var recheck=Field<Button>(window,"RecheckButton");
+                Check(!recheck.IsEnabled && !sidebarCheck.IsEnabled,tag+" respects a missing recheck permission even when ready");
+                foreach(int state in new[]{0,1,2}) {
+                    window.ShowSetup(true,state==0,state==1,false,"Working","",state==2,true);
+                    recheck.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));sidebarCheck.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Check(!recheck.IsEnabled && !sidebarCheck.IsEnabled && rechecks==0,
+                        tag+" blocks both checks during "+new[]{"checking","preparing","settling"}[state]);
+                }
+                window.ShowSetup(true,false,false,false,"Ready","",false,true);
+                window.SetBusy(true);
+                Check(!recheck.IsEnabled && !sidebarCheck.IsEnabled,tag+" disables both checks when the view is busy");
+                window.SetBusy(false);
                 recheck.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                Check(recheck.IsEnabled && rechecks==1 && preparations==0,tag+" rechecks without starting preparation");
+                sidebarCheck.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Check(recheck.IsEnabled && sidebarCheck.IsEnabled && rechecks==2 && preparations==0,tag+" both checks raise the same event without starting preparation");
                 Check(Field<StackPanel>(window,"PlayingRows").Children.Count>0,tag+" renders the isolated current playback row");
                 var summary=Field<TextBlock>(window,"PlaybackSummary");
                 Check(summary.Text.Contains(english?"add an app":"加入白名单后"),tag+" does not claim an unlisted playing app is protected");

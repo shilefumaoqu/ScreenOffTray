@@ -17,8 +17,13 @@ $installerVersion = [regex]::Match($installer, '#define ReleaseVersion "(\d+\.\d
 if ($installerVersion -ne $version) { throw 'Installer and assembly release versions differ.' }
 $parts = [version]$version
 $revision = [Math]::Max(0, $parts.Revision)
+$expectedHigh = ($parts.Major -shl 16) -bor $parts.Minor
 $expectedLow = ($parts.Build -shl 16) -bor $revision
-$threshold = [uint32]([regex]::Match($installer, 'VersionLS > (\d+)').Groups[1].Value)
+$gate = [regex]::Match($installer, 'VersionMS > (\d+)\) or \(\(VersionMS = (\d+)\) and \(VersionLS > (\d+)\)\)')
+if (!$gate.Success -or [uint32]$gate.Groups[1].Value -ne $expectedHigh -or [uint32]$gate.Groups[2].Value -ne $expectedHigh) { throw 'Installer upgrade high version differs from release version.' }
+$threshold = [uint32]$gate.Groups[3].Value
+$installed = [regex]::Match($installer, '(?s)function InstalledVersionMatches.*?#else\s+Result := \(HighVersion = (\d+)\) and \(LowVersion = (\d+)\);')
+if (!$installed.Success -or [uint32]$installed.Groups[1].Value -ne $expectedHigh -or [uint32]$installed.Groups[2].Value -ne $expectedLow) { throw 'Installed file version check differs from release version.' }
 if ($threshold -ne $expectedLow) { throw 'Installer upgrade threshold differs from release version.' }
 
 Expect (Read-Text 'app_main/ScreenOffTray.Settings/app.manifest') ('<assemblyIdentity version="'+[regex]::Escape($fullVersion)+'" name="ScreenOffTray.Settings"') 'settings manifest'
@@ -37,4 +42,4 @@ if (!$Candidate) { foreach ($relative in @('README.md','README_EN.md')) {
     Expect $readme ('ScreenOffTray-'+[regex]::Escape($version)+'-Setup-x64\.exe') ($relative + ' installer name')
 }
 }
-Write-Output ('PASS release '+$version+' is consistent across assembly, manifest, settings, help, installer, builder (README links checked for published releases)')
+Write-Output ('PASS release '+$version+' is consistent across assembly, manifest, settings, help, installer, builder (README links checked unless Candidate is set)')

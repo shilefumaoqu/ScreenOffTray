@@ -15,6 +15,8 @@ namespace OledPrototype
     // All state changes run on the UI thread; CCD work never runs inside a hook or timer.
     internal sealed class OledSession : Control
     {
+        private const int WhKeyboardLl = 13;
+        private const int WhMouseLl = 14;
         private readonly SessionFlow flow = new SessionFlow();
         private readonly InputGate gate = new InputGate();
         private readonly TransitionDeadline deadline = new TransitionDeadline();
@@ -25,6 +27,7 @@ namespace OledPrototype
         private readonly PhysicalActivityClock physicalActivity;
         private uint physicalInputVersion;
         private readonly HashSet<int> swallowed = new HashSet<int>();
+        private readonly HashSet<int> wakePairsObservedUp = new HashSet<int>();
         private readonly ExitNotifications exitNotifications = new ExitNotifications();
         private readonly ExitWaitNotice exitWaitNotice = new ExitWaitNotice();
         private readonly RecoveryRetryIntent retryIntent = new RecoveryRetryIntent();
@@ -54,7 +57,16 @@ namespace OledPrototype
         private bool deferredProofPending;
         private string recoverySnapshot;
         private string recoveryProfile;
-        private Func<bool> recoveryVerifyScene;
+        private Func<DisplaySetupResult> recoveryVerifyScene;
+        private VerifiedDisplayReturn? verifiedReturn;
+
+        internal VerifiedDisplayReturn? TakeVerifiedReturn()
+        {
+            if (!CanStartSession) return null;
+            VerifiedDisplayReturn? proof = verifiedReturn;
+            verifiedReturn = null;
+            return proof;
+        }
         private PreparationAttempt preparation;
         private long preparationId, displayVersion;
         private long endAttemptVersion = -1;
@@ -84,7 +96,7 @@ namespace OledPrototype
         internal string UnavailableReason { get; private set; }
         internal bool IsBusy { get { return flow.Busy; } }
         internal bool CanStartSession { get { return !disposed && !flow.Busy && stopBarrier.Pending == 0 && !stopBarrier.Unconfirmed && System.Threading.Volatile.Read(ref outstandingRecoveryReaders) == 0; } }
-        internal bool IsSafeToExit { get { return !disposed && flow.ReadyToExit && stopBarrier.Pending == 0; } }
+        internal bool IsSafeToExit { get { return !disposed && flow.ReadyToExit && stopBarrier.Pending == 0 && !HasHeldInput; } }
         internal bool ExitRetryAvailable { get { return !disposed && exitNotifications.Failed; } }
         internal Task PendingMaintenance { get { lock (pendingMaintenance) return Task.WhenAll(pendingMaintenance.ToArray()); } }
         internal HotkeyBinding Hotkey { get { return hotkeys.Hotkey; } }
@@ -108,6 +120,15 @@ namespace OledPrototype
             }
         } }
         private bool HasHeldInput { get { return swallowed.Count != 0 || hotkeyInput.HeldShortcutKey != 0; } }
+        private bool HasInputToDrain
+        {
+            get {
+                if (flow.ExitRequested) return HasHeldInput;
+                int shortcut = hotkeyInput.HeldShortcutKey;
+                return (swallowed.Count != 0 && !swallowed.IsSubsetOf(wakePairsObservedUp)) ||
+                    (shortcut != 0 && !wakePairsObservedUp.Contains(shortcut));
+            }
+        }
 
         internal OledSession() : this(delegate { return true; }) { }
 
@@ -132,8 +153,8 @@ namespace OledPrototype
             hotkeys.Initialize(out hotkeyError);
             keyboardProc = Keyboard; mouseProc = Mouse;
             IntPtr module = Native.GetModuleHandle(null);
-            keyboardHook = Native.SetWindowsHookEx(13, keyboardProc, module, 0);
-            mouseHook = Native.SetWindowsHookEx(14, mouseProc, module, 0);
+            keyboardHook = Native.SetWindowsHookEx(WhKeyboardLl, keyboardProc, module, 0);
+            mouseHook = Native.SetWindowsHookEx(WhMouseLl, mouseProc, module, 0);
             hooksAvailable = keyboardHook != IntPtr.Zero && mouseHook != IntPtr.Zero;
             Supported = hotkeys.Registered && hooksAvailable;
             UnavailableReason = hooksAvailable ? hotkeyError :
@@ -187,6 +208,7 @@ namespace OledPrototype
         internal uint PhysicalInputVersion { get { return physicalInputVersion; } }
         internal bool VerifiedOff { get { return flow.Phase == SessionPhase.Off && offOutput.Armed; } }
         internal bool NormalWakeRequested { get { return normalWakeRequested; } }
+        internal bool MultiScreenRecovery { get { return DisplayReadinessPolicy.IsMultiProfile(recoveryProfile); } }
         internal bool ShouldRetryUnexpectedOff { get { return !offOutput.WasExternal && !flow.EndRequested &&
             !restoreSubmitted && !normalWakeRequested && !pendingFaultRecovery; } }
 
@@ -292,7 +314,7 @@ namespace OledPrototype
             offOutput.CheckSoon(clock.ElapsedMilliseconds);
         }
 
-        internal bool TryBegin(bool automatic, Func<bool> verifyScene, string trustedProfile)
+        internal bool TryBegin(bool automatic, Func<DisplaySetupResult> verifyScene, string trustedProfile, bool multiScreen = false)
         {
             if (hotkeys.Changing || !CanStartSession) return false;
             // The physical hotkey enters here directly. It must obey the same
@@ -305,6 +327,7 @@ namespace OledPrototype
                 if (displayRequired) NotifyAutomaticProtection(protection.PauseReason);
             }
             if (!flow.TryBegin(Supported && inputReady && !rescue, displayRequired, automatic)) return false;
+            verifiedReturn = null;
             automaticRequest = automatic;
             endAttemptVersion = -1; endAttempts = 0; proofAfterApplyUntil = 0;
             restoreSubmitted = pendingFaultRecovery = normalWakeRequested = false;
@@ -333,9 +356,9 @@ namespace OledPrototype
                     if (accepted.Count != 1) throw new InvalidOperationException("需要唯一可用的独立 MttVDD 虚拟屏幕。不会改用其他驱动或系统关屏命令。");
                     DisplayTarget target = accepted[0];
                     DisplayBackend prepared = new DisplayBackend();
-                    prepared.Prepare(target.DevicePath);
+                    prepared.Prepare(target.DevicePath, multiScreen);
                     if (!attempt.Pending) return;
-                    if (verifyScene != null && !verifyScene()) {
+                    if (verifyScene != null && verifyScene() == null) {
                         Post(delegate {
                             if (!ReferenceEquals(attempt, preparation)) return;
                             if (OffSceneRejected != null) OffSceneRejected();
@@ -382,7 +405,7 @@ namespace OledPrototype
             return new GuardianExecutor(new Guardian(snapshot, 0, profile));
         }
 
-        private void Prepared(PreparationAttempt attempt, DisplayBackend prepared, IRecoveryExecutor preparedGuardian, string snapshot, RuntimeMaintenance.OwnedSnapshot snapshotOwner, RecoveryReaders readers, RecoveryReaders.Lease reader, Func<bool> verifyScene, string profile)
+        private void Prepared(PreparationAttempt attempt, DisplayBackend prepared, IRecoveryExecutor preparedGuardian, string snapshot, RuntimeMaintenance.OwnedSnapshot snapshotOwner, RecoveryReaders readers, RecoveryReaders.Lease reader, Func<DisplaySetupResult> verifyScene, string profile)
         {
             if (disposed || !attempt.IsCurrent(preparation) || attempt.Expired(clock.ElapsedMilliseconds) || flow.EndRequested || !displayReady()) {
                 StopAndArchive(preparedGuardian, snapshotOwner, readers, reader, true);
@@ -435,18 +458,18 @@ namespace OledPrototype
                             Post(delegate { CancelPreparation(attempt, null); });
                             return;
                         }
-                        var inspect = prepared.CreateOffObservation(verifyScene, sceneVersion);
+                        var inspect = CreateOffObservation(prepared, verifyScene);
                         Post(delegate {
                             if (ReferenceEquals(preparation, attempt)) preparation = null;
                             if (rescue || operation != displayVersion) return;
                             MarkOff(inspect);
-                            Program.Log("virtual_only_configuration_verified; normal_unlimited");
+                            Program.Log("virtual_only_configuration_verified; normal_unlimited; trigger=" + (attempt.Automatic ? "automatic" : "manual"));
                             Notify();
                             if (flow.EndRequested) Wake("pending_end", scheduledEnd: true);
                         });
                     } catch (Exception ex) {
                         string message = ex.Message;
-                        var inspect = committed ? prepared.CreateOffObservation(verifyScene, sceneVersion) : null;
+                        var inspect = committed ? CreateOffObservation(prepared, verifyScene) : null;
                         Post(delegate {
                             if (!committed) { CancelPreparation(attempt, "未执行关屏：" + message); return; }
                             if (ReferenceEquals(preparation, attempt)) preparation = null;
@@ -465,7 +488,7 @@ namespace OledPrototype
                 attempt.Cancel(); preparation = null;
                 Native.SetThreadExecutionState(0x80000000);
                 gate.Cancel(); deadline.Complete();
-                flow.Complete(clock.ElapsedMilliseconds, HasHeldInput);
+                flow.Complete(clock.ElapsedMilliseconds, HasInputToDrain);
                 Report(ex.Message); Notify();
             }
         }
@@ -474,7 +497,7 @@ namespace OledPrototype
         {
             if (disposed || !attempt.IsCurrent(preparation)) return;
             attempt.Cancel(); preparation = null;
-            flow.Complete(clock.ElapsedMilliseconds, HasHeldInput);
+            flow.Complete(clock.ElapsedMilliseconds, HasInputToDrain);
             Report("未执行关屏：" + message); Notify();
         }
 
@@ -493,7 +516,7 @@ namespace OledPrototype
                 guardian = null; ownedRecoverySnapshot = null; recoveryReaders = null; guardianReader = null;
                 guardianArmed = false; recoverySnapshot = null;
             }
-            flow.Complete(clock.ElapsedMilliseconds, HasHeldInput);
+            flow.Complete(clock.ElapsedMilliseconds, HasInputToDrain);
             if (message != null) Report(message);
             Notify();
             return true;
@@ -506,7 +529,7 @@ namespace OledPrototype
 
         internal bool CancelUncommittedOff() { return preparation != null && CancelPreparation(preparation, null); }
 
-        private void MarkOff(Func<DisplayBackend.OriginalOutput> inspect)
+        private void MarkOff(Func<OffOutputSample> inspect)
         {
             deadline.Complete();
             flow.MarkOff();
@@ -514,17 +537,30 @@ namespace OledPrototype
             ArmOffObservation(inspect);
         }
 
-        private void ArmOffObservation(Func<DisplayBackend.OriginalOutput> inspect)
+        private void ArmOffObservation(Func<OffOutputSample> inspect)
         {
-            offOutput.Arm(clock.ElapsedMilliseconds, delegate {
-                switch (inspect()) {
+            offOutput.Arm(clock.ElapsedMilliseconds, inspect);
+        }
+
+        private Func<OffOutputSample> CreateOffObservation(DisplayBackend observedBackend, Func<DisplaySetupResult> verifyScene)
+        {
+            return delegate {
+                // A timed-out query can overlap the one explicit retry. Keep
+                // each query's probe result local to that query.
+                DisplaySetupResult verifiedScene = null;
+                var inspect = observedBackend.CreateOffObservation(verifyScene == null ? (Func<bool>)null :
+                    delegate { return (verifiedScene = verifyScene()) != null; }, sceneVersion);
+                string fallbackIdentity;
+                switch (inspect(out fallbackIdentity)) {
                     case DisplayBackend.OriginalOutput.ManagedOff: return OffOutputReading.ManagedOff;
                     case DisplayBackend.OriginalOutput.ManagedOffUnsealed: return OffOutputReading.ManagedOffUnsealed;
-                    case DisplayBackend.OriginalOutput.Restored: return OffOutputReading.PhysicalActive;
+                    case DisplayBackend.OriginalOutput.Restored: return new OffOutputSample(verifiedScene);
+                    case DisplayBackend.OriginalOutput.PhysicalFallback:
+                        return new OffOutputSample(OffOutputReading.PhysicalFallback, fallbackIdentity);
                     case DisplayBackend.OriginalOutput.ActiveWithDifferentLayout: return OffOutputReading.PhysicalActiveUntrusted;
                     default: return OffOutputReading.External;
                 }
-            });
+            };
         }
 
         internal void RequestEnd(bool exit)
@@ -533,14 +569,15 @@ namespace OledPrototype
             RetryDeferredOffProofOnUserAction();
             flow.RequestEnd(exit);
             if (preparation != null && CancelPreparation(preparation, null)) return;
-            if (!flow.Busy && HasHeldInput) flow.Complete(clock.ElapsedMilliseconds, true);
+            if (exit && !flow.Busy && HasHeldInput) flow.Complete(clock.ElapsedMilliseconds, true);
             if (proofAfterApplyUntil == 0) { endAttemptVersion = -1; endAttempts = 0; }
             Wake(exit ? "explicit_exit" : "explicit_pause", null, exit);
             if (recoveryUnavailable) Rescue("请求重试恢复 / Retry recovery requested", true);
             Notify();
         }
 
-        private void Wake(string reason, long? inputVersion = null, bool scheduledEnd = false)
+        private void Wake(string reason, long? inputVersion = null, bool scheduledEnd = false,
+            string inputSource = null)
         {
             long version = inputVersion ?? sceneVersion();
             if (version != sceneVersion()) { gate.DeferWake(); return; }
@@ -552,8 +589,15 @@ namespace OledPrototype
             }
             if (!flow.BeginRestore()) return;
             if (reason == "input") normalWakeRequested = true;
-            Program.Log("display_restore_requested; reason=" + reason + "; scene_version=" + version);
+            Program.Log(FormatWakeRequest(reason, inputSource, version));
             StartRestore(version, scheduledEnd);
+        }
+
+        internal static string FormatWakeRequest(string reason, string inputSource, long sceneVersion)
+        {
+            return "display_restore_requested; reason=" + reason +
+                (String.IsNullOrEmpty(inputSource) ? "" : "; input_source=" + inputSource) +
+                "; scene_version=" + sceneVersion;
         }
 
         internal static bool CanAttemptScheduledEnd(int attempts)
@@ -578,15 +622,15 @@ namespace OledPrototype
         private void StartRestore(long scene, bool scheduledEnd)
         {
             DisplayBackend restoringBackend = backend;
-            Func<bool> verifyScene = recoveryVerifyScene;
+            Func<DisplaySetupResult> verifyScene = recoveryVerifyScene;
             bool needObserver = !offOutput.Armed;
             long operation = ++displayVersion;
             deadline.Start(clock.ElapsedMilliseconds); Notify();
             displayWork.Enqueue(delegate {
                 bool applying = false;
-                Func<DisplayBackend.OriginalOutput> inspect = null;
+                Func<OffOutputSample> inspect = null;
                 try {
-                    if (needObserver) inspect = restoringBackend.CreateOffObservation(verifyScene, sceneVersion);
+                    if (needObserver) inspect = CreateOffObservation(restoringBackend, verifyScene);
                     bool applied = restoringBackend.TryRestoreManaged(apply => useScene(scene, apply),
                         () => scene == sceneVersion(), () => applying = true);
                     Post(delegate {
@@ -631,25 +675,37 @@ namespace OledPrototype
         {
             if (!VerifiedOff || rescue || !flow.BeginRestore()) return false;
             Program.Log(restoreSubmitted ? "original_layout_returned_after_apply" : "original_layout_returned_without_apply");
-            FinishVerifiedRestore();
+            FinishVerifiedRestore(true);
             return true;
         }
 
-        private void FinishVerifiedRestore()
+        internal bool CompleteObservedPhysicalFallback()
         {
+            if (!VerifiedOff || rescue || !flow.BeginRestore()) return false;
+            FinishVerifiedRestore(false);
+            Report("已恢复仍可用的原实体屏，完整显示配置的恢复记录已保留。 / The available original displays were restored. The full recovery snapshot was retained.");
+            return true;
+        }
+
+        private void FinishVerifiedRestore(bool fullLayout)
+        {
+            // Only a normal wake may reuse the observer's stable scene.
+            if (fullLayout && restoreSubmitted && normalWakeRequested && !flow.EndRequested &&
+                !localRecoveryTried && !pendingFaultRecovery && !recoveryUnavailable && !replenishingGuardian)
+                verifiedReturn = offOutput.VerifiedReturn;
             offOutput.Disarm();
             if (backend != null) backend.CompleteManagedRestoreEvidence();
             deadline.Complete();
             gate.MarkDisplayOn(clock.ElapsedMilliseconds);
             Native.SetThreadExecutionState(0x80000000);
-            StopAndArchive(guardian, ownedRecoverySnapshot, recoveryReaders, guardianReader, true);
+            StopAndArchive(guardian, ownedRecoverySnapshot, recoveryReaders, guardianReader, fullLayout);
             guardian = null; ownedRecoverySnapshot = null; recoverySnapshot = null; recoveryReaders = null; guardianReader = null;
             recoveryProfile = null; recoveryVerifyScene = null;
             normalWakeRequested = false;
             deferredProofPending = false;
             guardianArmed = false; handoff.Reset(); recoveryUnavailable = replenishingGuardian = false;
-            flow.Complete(clock.ElapsedMilliseconds, HasHeldInput);
-            Program.Log("original_configuration_restored_and_verified"); Notify();
+            flow.Complete(clock.ElapsedMilliseconds, HasInputToDrain, displayRestored: true);
+            Program.Log(fullLayout ? "original_configuration_restored_and_verified" : "physical_fallback_restored_and_verified"); Notify();
         }
 
         private void Tick()
@@ -677,14 +733,32 @@ namespace OledPrototype
             if (recoveryUnavailable && !handoff.Pending && !rescue)
                 Rescue("重试替代恢复进程 / Retrying recovery executor", false);
             gate.Tick(flow.Phase == SessionPhase.SwitchingOff ? transitionTime : clock.ElapsedMilliseconds);
-            if (flow.Drain(clock.ElapsedMilliseconds, HasHeldInput)) Notify();
-            else if (!disposed && flow.ReadyToExit && stopBarrier.Pending == 0 && exitNotifications.ShouldRetry(now)) Notify();
+            bool wakeInputsAppearUp = flow.CanRecheckWakeRelease && HasInputToDrain && WakeInputsAppearUp();
+            if (DrainHeldInput(now, wakeInputsAppearUp)) {
+                if (wakeInputsAppearUp) Program.Log("wake_input_wait_cleared; paired_input_filter_retained");
+                Notify();
+            }
+            else if (IsSafeToExit && exitNotifications.ShouldRetry(now)) Notify();
             if (!disposed && exitWaitNotice.Observe(flow.ExitRequested, flow.Phase == SessionPhase.Draining, HeldInputCount, now)) {
                 Program.Log("exit_waiting_for_physical_release; held_count=" + HeldInputCount);
                 int heldShortcut = hotkeyInput.HeldShortcutKey;
                 Report(ExitWaitNotice.Describe(swallowed, heldShortcut != 0, heldShortcut), false);
                 Notify();
             }
+        }
+
+        private bool DrainHeldInput(long now, bool wakeInputsAppearUp)
+        {
+            bool pending = HasInputToDrain;
+            if (!flow.Drain(now, pending, wakeInputsAppearUp)) return false;
+            if (pending) {
+                // Only the readiness wait is cleared. The hooks still own the
+                // pairs, and exit still needs their real physical releases.
+                wakePairsObservedUp.UnionWith(swallowed);
+                int shortcut = hotkeyInput.HeldShortcutKey;
+                if (shortcut != 0) wakePairsObservedUp.Add(shortcut);
+            }
+            return true;
         }
 
         private void Rescue(string message, bool explicitRetry)
@@ -820,7 +894,7 @@ namespace OledPrototype
                 if (state != lastExitState) { lastExitState = state; Program.Log("exit_state; phase=" + state); }
             }
             bool wasFailed = exitNotifications.Failed;
-            exitNotifications.Dispatch(Changed, delegate { return !disposed && flow.ReadyToExit && stopBarrier.Pending == 0; }, ExitReady, Program.Log, clock.ElapsedMilliseconds);
+            exitNotifications.Dispatch(Changed, delegate { return IsSafeToExit; }, ExitReady, Program.Log, clock.ElapsedMilliseconds);
             if (!disposed && !wasFailed && exitNotifications.Failed) {
                 Report("退出收尾未完成，请从托盘再次点击退出重试。 / Exit cleanup did not complete. Choose Exit from the tray to retry.");
                 ExitNotifications.InvokeAll(Changed, Program.Log, "exit_failure_status_failed");
@@ -828,7 +902,7 @@ namespace OledPrototype
         }
         internal void RetryExit()
         {
-            if (disposed || !flow.ReadyToExit || !exitNotifications.Failed) return;
+            if (!IsSafeToExit || !exitNotifications.Failed) return;
             Program.Log("exit_cleanup_retry_requested"); exitNotifications.Retry(); Notify();
         }
         internal void TrackRecoveryStop(Task<bool> confirmation)
@@ -907,6 +981,29 @@ namespace OledPrototype
             for (int k = 1; k <= 255; k++) if ((Native.GetAsyncKeyState(k) & 0x8000) != 0) return false;
             return true;
         }
+
+        private bool WakeInputsAppearUp()
+        {
+            int shortcutKey = hotkeyInput.HeldShortcutKey;
+            if (shortcutKey != 0 && !wakePairsObservedUp.Contains(shortcutKey) &&
+                (Native.GetAsyncKeyState(shortcutKey) & 0x8000) != 0) return false;
+            foreach (int id in swallowed)
+            {
+                if (wakePairsObservedUp.Contains(id)) continue;
+                int key;
+                switch (id)
+                {
+                    case 257: key = 1; break; // VK_LBUTTON
+                    case 258: key = 2; break; // VK_RBUTTON
+                    case 259: key = 4; break; // VK_MBUTTON
+                    case 260: key = 5; break; // VK_XBUTTON1
+                    case 261: key = 6; break; // VK_XBUTTON2
+                    default: key = id; break;
+                }
+                if ((Native.GetAsyncKeyState(key) & 0x8000) != 0) return false;
+            }
+            return true;
+        }
         internal static bool IsMttHardware(string[] ids)
         {
             if (ids == null) return false;
@@ -941,12 +1038,28 @@ namespace OledPrototype
             if (!injected) {
                 if (retryDeferredProof)
                     RetryDeferredOffProofOnUserAction();
-                if ((kind == InputKind.KeyDown || kind == InputKind.ButtonDown) && d.Block) swallowed.Add(id);
-                if (kind == InputKind.KeyUp || kind == InputKind.ButtonUp) swallowed.Remove(id);
+                if ((kind == InputKind.KeyDown || kind == InputKind.ButtonDown) && d.Block) {
+                    wakePairsObservedUp.Remove(id);
+                    swallowed.Add(id);
+                    if (flow.CanRecheckWakeRelease) flow.ObserveBlockedRepeat();
+                }
+                if (kind == InputKind.KeyUp || kind == InputKind.ButtonUp) {
+                    wakePairsObservedUp.Remove(id);
+                    swallowed.Remove(id);
+                }
             }
-            if (d.RequestWake) BeginInvoke(new Action(delegate { Wake("input", version); }));
+            if (d.RequestWake) {
+                string inputSource = WakeInputSource(kind);
+                BeginInvoke(new Action(delegate { Wake("input", version, false, inputSource); }));
+            }
             return d.Block ? new IntPtr(1) : Native.CallNextHookEx(hook, code, w, l);
         }
+
+        internal static string WakeInputSource(InputKind kind)
+        {
+            return kind == InputKind.KeyDown || kind == InputKind.KeyUp ? "keyboard" : "mouse";
+        }
+
         private IntPtr Keyboard(int code, IntPtr w, IntPtr l)
         {
             if (code < 0) return Native.CallNextHookEx(keyboardHook, code, w, l);
@@ -961,11 +1074,16 @@ namespace OledPrototype
                 }
                 hotkeyInput.Observe((int)e.vkCode, up, injected);
                 ObservePhysicalActivity(up ? InputKind.KeyUp : InputKind.KeyDown, injected, (int)e.vkCode);
-                if (hotkeyInput.ConsumePairedShortcut((int)e.vkCode, up, injected)) return new IntPtr(1);
+                if (hotkeyInput.ConsumePairedShortcut((int)e.vkCode, up, injected)) {
+                    wakePairsObservedUp.Remove((int)e.vkCode);
+                    if (!up && flow.CanRecheckWakeRelease) flow.ObserveBlockedRepeat();
+                    return new IntPtr(1);
+                }
                 if (!injected && e.vkCode == Hotkey.Key) {
                     if (Supported && inputReady && !hotkeys.Changing && gate.CanStartHotkey(Hotkey.Key) &&
                         hotkeyInput.Matches(Hotkey, (int)e.vkCode, up, injected, CurrentModifiers())) {
                         bool inSettings = ShortcutInSettings != null && ShortcutInSettings();
+                        wakePairsObservedUp.Remove((int)e.vkCode);
                         hotkeyInput.HoldShortcut((int)e.vkCode);
                         BeginInvoke(new Action(delegate { if(ManualRequested!=null) ManualRequested(inSettings); })); return new IntPtr(1);
                     }
@@ -1018,7 +1136,7 @@ namespace OledPrototype
         protected override void Dispose(bool disposing)
         {
             if (disposing && !disposed) {
-                if (flow.Busy) throw new InvalidOperationException("必须先完成显示恢复及输入配对释放再销毁会话。");
+                if (flow.Busy || HasHeldInput) throw new InvalidOperationException("必须先完成显示恢复及输入配对释放再销毁会话。");
                 disposed = true; offOutput.Disarm(); heartbeat.Stop(); heartbeat.Dispose(); ReleaseHooks();
                 Native.SetThreadExecutionState(0x80000000);
             }

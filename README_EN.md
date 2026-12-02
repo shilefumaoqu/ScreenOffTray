@@ -2,13 +2,13 @@
 
 # ScreenOffTray
 
-[简体中文](README.md) · [Download for Windows](https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.2.12) · [Report an issue](https://github.com/shilefumaoqu/ScreenOffTray/issues)
+[简体中文](README.md) · [Download 0.3.0](https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.0) · [Report an issue](https://github.com/shilefumaoqu/ScreenOffTray/issues)
 
 **Turn off the display while your applications keep running.**
 
 ScreenOffTray is a Windows tray utility. Turn the screen off with a shortcut or automatically after keyboard and mouse inactivity while downloads, computations and other work continue. It does not lock, sleep, hibernate or shut down Windows.
 
-Requires Windows 10 22H2 / Windows 11 x64, one physical display and .NET Framework 4.8.
+Requires Windows 10 22H2 / Windows 11 x64 and .NET Framework 4.8. Version 0.3.0 supports a single physical display and multiple independent extended physical displays when the layout passes read-only validation. The idle timer, shortcut or tray menu can turn them off together, and waking restores the original layout when available.
 
 ## What it does
 
@@ -54,12 +54,14 @@ The theme choices use Pane's System / Light / Dark naming. Reference-manual test
 
 ## Install and get started
 
-1. Download `ScreenOffTray-0.2.12-Setup-x64.exe` from [v0.2.12 Release](https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.2.12), run it and approve the Windows administrator prompt. Setup works offline and does not download the .NET runtime.
-2. During first-time setup, choose “Prepare and enable display off” in Settings. The display may flicker; avoid changing Windows display settings during preparation. If safe matching fails, display-off stays disabled and a reason is shown.
+1. Download `ScreenOffTray-0.3.0-Setup-x64.exe` from [v0.3.0 Release](https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.0), run it and approve the Windows administrator prompt. Setup works offline and does not download the .NET runtime.
+2. At the end of the first installation, choose “完成并配置” (Finish and configure). The app checks the displays and automatically prepares compatible single-display setups. Independent extended displays instead enter through read-only preflight. The screen may flicker briefly. If a display mode needs to be added, Settings will ask you to choose Prepare. If the layout cannot be verified, Settings explains why display off is paused.
 3. Open Settings from the tray menu to adjust the timeout, shortcut and language. Save applies ordinary drafts; Cancel or closing the window discards them. Display-off is deferred while Settings is open.
 4. Press `Ctrl+Alt+F10` or choose “Turn off now” in the tray menu. Closing Settings leaves the background app running; use “Exit” in the tray menu to quit it.
 
-Versions 0.2.6 through 0.2.11 can upgrade from About → Check for updates. On 0.2.5 or earlier, download the installer manually and exit the previous version from the tray before running Setup. Setup preserves settings and refuses to overwrite a running app. Everyday use requires no administrator rights. The application and installer are unsigned. The driver retains its upstream signature.
+After a display is plugged in or removed, or its resolution, orientation or scale changes, the app waits for Windows to settle and checks the setup. A matching prepared layout resumes immediately. A new compatible single-display layout gets one preparation attempt after a brief idle period. Independent extended displays use read-only preflight, not single-display automatic preparation. A manual pause takes priority.
+
+Versions 0.2.6 through 0.2.12 can upgrade from About → Check for updates. On 0.2.5 or earlier, download the installer manually and exit the previous version from the tray before running Setup. Setup preserves settings and refuses to overwrite a running app. Everyday use requires no administrator rights. The application and installer are unsigned. The driver retains its upstream signature.
 
 ## Playback protection and limits
 

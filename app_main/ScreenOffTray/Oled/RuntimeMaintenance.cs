@@ -119,8 +119,13 @@ namespace OledPrototype
                     RuntimePaths.EnsureDirectory(directory);
                     string path = Path.Combine(directory, "事件.log");
                     string first = path + ".1", second = path + ".2";
-                    RuntimePaths.CheckFile(path); RuntimePaths.CheckFile(first); RuntimePaths.CheckFile(second);
-                    TrimLegacy(path); TrimLegacy(first); TrimLegacy(second);
+                    // EnsureDirectory has just checked the shared parent and its ancestors.
+                    bool currentExists = RuntimePaths.CheckFileEntry(path);
+                    bool firstExists = RuntimePaths.CheckFileEntry(first);
+                    bool secondExists = RuntimePaths.CheckFileEntry(second);
+                    long length = currentExists ? TrimLegacy(path) : 0;
+                    if (firstExists) TrimLegacy(first);
+                    if (secondExists) TrimLegacy(second);
                     // Snapshot counters. Concurrent drops remain pending; only successful
                     // append acknowledges these values, so a failed append loses none.
                     long full = Interlocked.Read(ref droppedQueue), busy = Interlocked.Read(ref droppedMutex), failed = Interlocked.Read(ref droppedWrite);
@@ -129,7 +134,7 @@ namespace OledPrototype
                         " mutex=" + busy.ToString(CultureInfo.InvariantCulture) +
                         " write=" + failed.ToString(CultureInfo.InvariantCulture) + "] ";
                     byte[] bytes = Utf8.GetBytes(LimitUtf8(drops + record, MaximumRecordBytes - 2) + "\r\n");
-                    if (File.Exists(path) && new FileInfo(path).Length + bytes.Length > MaximumFileBytes)
+                    if (length + bytes.Length > MaximumFileBytes)
                     {
                         if (File.Exists(second)) File.Delete(second);
                         if (File.Exists(first)) File.Move(first, second);
@@ -143,9 +148,13 @@ namespace OledPrototype
             }
         }
 
-        private static void TrimLegacy(string path)
+        private static long TrimLegacy(string path)
         {
-            if (!File.Exists(path) || new FileInfo(path).Length <= MaximumFileBytes) return;
+            long length;
+            try { length = new FileInfo(path).Length; }
+            catch (FileNotFoundException) { return 0; }
+            catch (DirectoryNotFoundException) { return 0; }
+            if (length <= MaximumFileBytes) return length;
             // A previous version could have left an unbounded log. Keep only complete
             // tail lines, at most 1 MiB, before putting it into the bounded rotation.
             using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read))
@@ -157,6 +166,7 @@ namespace OledPrototype
                 int start = Array.IndexOf(tail, (byte)'\n', 0, count);
                 start = start < 0 ? count : start + 1;
                 stream.Position = 0; stream.Write(tail, start, count - start); stream.SetLength(count - start);
+                return count - start;
             }
         }
 
@@ -227,13 +237,20 @@ namespace OledPrototype
         internal static void CheckFile(string path)
         {
             CheckDirectory(Path.GetDirectoryName(path));
+            CheckFileEntry(path);
+        }
+
+        // For a batch of siblings, the caller must validate their shared parent first.
+        internal static bool CheckFileEntry(string path)
+        {
             try
             {
                 FileAttributes attributes = File.GetAttributes(path);
                 if ((attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0) throw new IOException("Unsafe runtime file: " + path);
+                return true;
             }
-            catch (FileNotFoundException) { }
-            catch (DirectoryNotFoundException) { }
+            catch (FileNotFoundException) { return false; }
+            catch (DirectoryNotFoundException) { return false; }
         }
     }
 
@@ -420,11 +437,11 @@ namespace OledPrototype
             bool changed = false;
             // Only committed catalog entries under completed are eligible. Never
             // scan runtime GUIDs or adopt unregistered files, even in completed.
+            RuntimePaths.CheckDirectory(completed);
             for (int i = 0; i < entries.Count; )
             {
                 string path = Path.Combine(completed, entries[i].Name);
-                RuntimePaths.CheckFile(path);
-                if (!File.Exists(path)) { entries.RemoveAt(i); changed = true; } else i++;
+                if (!RuntimePaths.CheckFileEntry(path)) { entries.RemoveAt(i); changed = true; } else i++;
             }
             while (entries.Count > 20)
             {

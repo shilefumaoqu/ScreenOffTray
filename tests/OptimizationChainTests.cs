@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using ScreenOffTray.Playback;
@@ -61,6 +62,132 @@ namespace ScreenOffTray.Tests
         }
 
 #if !BASELINE
+        private static void ReuseVerifiedDisplayReturn(bool multiScreen)
+        {
+            const int probeMs = 244;
+            var evidence = new Evidence();
+            var clock = new Clock();
+            var queue = new ConcurrentQueue<Action>();
+            var original = new DisplaySetupResult { Profile = evidence.Profile, PhysicalOnly = true, Compatible = true };
+            if (multiScreen) {
+                original.Profile = DisplayReadinessPolicy.MultiProfilePrefix + "two-extended-displays";
+                original.MultiScreenTrial = original.MultiScreenReady = original.SceneObserved = true;
+                original.PhysicalCount = 2;
+            }
+            var currentScene = original;
+            int probes = 0;
+            using (var state = new DisplaySetupState(a => queue.Enqueue(a), evidence,
+                () => { throw new Exception("Display changes forbidden"); }, () => { probes++; return currentScene; },
+                clock, new Scheduler())) {
+                Action finishProbe = delegate {
+                    clock.Now += probeMs;
+                    Action callback;
+                    if (!SpinWait.SpinUntil(() => !queue.IsEmpty, 3000) || !queue.TryDequeue(out callback))
+                        throw new Exception("Expected setup probe");
+                    callback();
+                };
+                // Model the ordinary post-session recheck as a control.
+                state.Invalidate();
+                clock.Now = 2000; state.CheckSettlingScene(); finishProbe();
+                Check(!state.IsReady, "ordinary idle recheck still needs a second matching sample");
+                clock.Now += 2000; state.CheckSettlingScene(); finishProbe();
+                Check(state.IsReady && clock.Now == 4488 && probes == 2,
+                    "ordinary post-session recheck takes 4488 ms and two probes in the model");
+
+                state.SignalTopologyChange();
+                state.Invalidate();
+                long version = state.TopologyVersion;
+                long start = clock.Now;
+                var observer = new OffOutputCheck(query => Task.FromResult(query()));
+                var verify = state.CaptureOffSceneCheck();
+                observer.Arm(start, () => new OffOutputSample(verify()));
+                observer.Poll(start, version);
+                Check(observer.Poll(start + probeMs, version) == null && !observer.VerifiedReturn.HasValue,
+                    "the first full-layout sample cannot certify recovery");
+                observer.Poll(start + probeMs + 1999, version);
+                Check(probes == 3 && !state.IsReady, "no confirmation read starts before two seconds");
+                long secondRead = start + probeMs + 2000;
+                observer.Poll(secondRead, version);
+                long verifiedAt = secondRead + probeMs;
+                Check(observer.Poll(verifiedAt, version) == OffOutputReading.PhysicalActive && observer.VerifiedReturn.HasValue,
+                    "the second full-layout sample publishes the stable scene");
+                VerifiedDisplayReturn proof = observer.VerifiedReturn.Value;
+
+                var session = (OledSession)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(OledSession));
+                try {
+                    var fields = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+                    var flow = new SessionFlow();
+                    var stopBarrier = new RecoveryStopBarrier();
+                    typeof(OledSession).GetField("flow", fields).SetValue(session, flow);
+                    typeof(OledSession).GetField("stopBarrier", fields).SetValue(session, stopBarrier);
+                    typeof(OledSession).GetField("verifiedReturn", fields).SetValue(session, (VerifiedDisplayReturn?)proof);
+                    var tray = (TrayApplicationContext)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(TrayApplicationContext));
+                    typeof(TrayApplicationContext).GetField("_session", fields).SetValue(tray, session);
+                    typeof(TrayApplicationContext).GetField("_setup", fields).SetValue(tray, state);
+                    typeof(TrayApplicationContext).GetField("_migrationDone", fields).SetValue(tray, true);
+                    var sessionChanged = typeof(TrayApplicationContext).GetMethod("SessionChanged", fields);
+                    clock.Now = verifiedAt;
+                    var input = new InputGate();
+                    input.StartOff(0, null);
+                    var wake = input.Handle(InputKind.KeyDown, 160, false, 3100);
+                    Check(wake.Block && wake.RequestWake, "the first physical Shift is consumed to request wake");
+                    input.MarkDisplayOn(verifiedAt);
+                    flow.Complete(verifiedAt, true, displayRestored: true);
+                    sessionChanged.Invoke(tray, null);
+                    Check(!session.TakeVerifiedReturn().HasValue, "held input prevents using the stable scene");
+                    if (multiScreen) {
+                        Check(!flow.Drain(verifiedAt, true, true) && flow.Drain(verifiedAt + 1000, true, true),
+                            "a verified two-display handback can finish the wait after a missed release");
+                        Check(flow.EffectiveIdle(60000, verifiedAt + 1000) == 0 &&
+                            input.Handle(InputKind.KeyUp, 160, false, verifiedAt + 1001).Block &&
+                            !input.Handle(InputKind.KeyDown, 160, false, verifiedAt + 1002).Block,
+                            "idle restarts while the late wake release is consumed and the next press passes");
+                    } else {
+                        flow.Drain(verifiedAt, false);
+                    }
+                    var stop = new TaskCompletionSource<bool>();
+                    var confirmed = stopBarrier.Observe(() => stop.Task, null, null);
+                    typeof(OledSession).GetField("outstandingRecoveryReaders", fields).SetValue(session, 1);
+                    sessionChanged.Invoke(tray, null);
+                    int generation = (int)typeof(DisplaySetupState).GetField("generation", fields).GetValue(state);
+                    sessionChanged.Invoke(tray, null);
+                    Check(!state.IsReady && !session.TakeVerifiedReturn().HasValue &&
+                        generation == (int)typeof(DisplaySetupState).GetField("generation", fields).GetValue(state),
+                        "repeated idle notifications neither bypass a pending recovery stop nor restart settling");
+                    stop.SetResult(true);
+                    Check(confirmed.Wait(3000) && !session.TakeVerifiedReturn().HasValue,
+                        "confirmed guardian exit still waits for recovery readers");
+                    typeof(OledSession).GetField("outstandingRecoveryReaders", fields).SetValue(session, 0);
+
+                    sessionChanged.Invoke(tray, null);
+                    Check(!session.TakeVerifiedReturn().HasValue && state.IsReady && state.SettledScene == original,
+                        "the tray publishes the stable scene once after input drains and recovery stops");
+                    if (multiScreen) Check(state.MultiScreenReady && state.TrustedOffProfile == original.Profile,
+                        "two verified original outputs retain their own trusted profile after the input wait");
+                    sessionChanged.Invoke(tray, null);
+                    Check(state.IsReady, "a later idle notification keeps published readiness");
+                    Check(probes == 4 && evidence.Writes == 0,
+                        "verified return adds no extra probe or settling delay before readiness");
+                    currentScene = new DisplaySetupResult { Profile = "unannounced-scale-change", PhysicalOnly = true, Compatible = true, SceneObserved = true };
+                    clock.Now += 2000; state.CheckSettlingScene(); finishProbe();
+                    Check(!state.IsReady && probes == 5, "one background audit revokes readiness for an unannounced display change");
+                    typeof(OledSession).GetField("verifiedReturn", fields).SetValue(session, (VerifiedDisplayReturn?)proof);
+                    stopBarrier.RetainUnconfirmed();
+                    Check(!session.TakeVerifiedReturn().HasValue, "unconfirmed recovery exit cannot enable the fast path");
+                } finally { GC.SuppressFinalize(session); }
+
+                state.SignalTopologyChange();
+                Check(!state.IsReady && !state.TryAcceptVerifiedReturn(proof),
+                    "a Windows notification immediately invalidates an already published or delayed return");
+                observer.Poll(verifiedAt + 1, version + 1);
+                Check(!observer.VerifiedReturn.HasValue, "a new topology discards the observer's stable proof");
+                state.Invalidate();
+                state.DisableSceneNotifications();
+                Check(!state.TryAcceptVerifiedReturn(new VerifiedDisplayReturn(original, state.TopologyVersion)),
+                    "a stable snapshot cannot bypass unavailable topology notifications");
+            }
+        }
+
         private static void TrustedDisplayScenes()
         {
             const string expected = "display|adapter|1920x1080|120|1|mtt|mtt-adapter|1";
@@ -142,7 +269,7 @@ namespace ScreenOffTray.Tests
 
                 var beforeOff = state.CaptureOffSceneCheck();
                 current = new DisplaySetupResult { Profile = expected.Replace("|120|", "|144|"), PhysicalOnly = true, Compatible = true, SceneObserved = true };
-                Check(!beforeOff(), "fresh check before native switch detects scaling changes even without a notification");
+                Check(beforeOff() == null, "fresh check before native switch detects scaling changes even without a notification");
                 signal(); clock.Now += 2000; state.CheckSettlingScene(); finishRead();
                 Check(state.SceneUntrusted && state.ScenePauseDetail(true).Contains("scaling"), "changed DPI stays paused with the scaling reason");
                 current.Profile = expected.Replace("display|", "other-display|");
@@ -176,9 +303,9 @@ namespace ScreenOffTray.Tests
 
         private static void UnexpectedOutput()
         {
-            TaskCompletionSource<OffOutputReading> current = null;
+            TaskCompletionSource<OffOutputSample> current = null;
             int reads = 0;
-            var check = new OffOutputCheck(query => { reads++; current = new TaskCompletionSource<OffOutputReading>(); return current.Task; });
+            var check = new OffOutputCheck(query => { reads++; current = new TaskCompletionSource<OffOutputSample>(); return current.Task; });
             check.Arm(0, () => OffOutputReading.ManagedOff);
             Check(!check.CanWake(0) && check.Poll(0) == null && reads == 1, "off session queries before arming input wake");
             current.SetResult(OffOutputReading.ManagedOff);
@@ -213,7 +340,7 @@ namespace ScreenOffTray.Tests
             current.SetResult(OffOutputReading.ManagedOff);
             Check(check.Poll(deadline + 5001, 4) == null && reads == 8, "expired proof is discarded before a fresh read starts");
 
-            var explicitCheck = new OffOutputCheck(query => { current = new TaskCompletionSource<OffOutputReading>(); return current.Task; });
+            var explicitCheck = new OffOutputCheck(query => { current = new TaskCompletionSource<OffOutputSample>(); return current.Task; });
             explicitCheck.Arm(0, () => OffOutputReading.ManagedOff);
             explicitCheck.Poll(0);
             var originalRead = current;
@@ -230,7 +357,7 @@ namespace ScreenOffTray.Tests
             Check(explicitCheck.Poll(31002, 1) == null && explicitCheck.CanWake(1),
                 "the timed-out read cannot replace the independent proof");
 
-            var timedOutBeforeChange=new OffOutputCheck(query=>{current=new TaskCompletionSource<OffOutputReading>();return current.Task;});
+            var timedOutBeforeChange=new OffOutputCheck(query=>{current=new TaskCompletionSource<OffOutputSample>();return current.Task;});
             timedOutBeforeChange.Arm(0,()=>OffOutputReading.ManagedOff);
             timedOutBeforeChange.Poll(0,1);
             var staleTask=current;
@@ -247,7 +374,7 @@ namespace ScreenOffTray.Tests
             staleTask.SetResult(OffOutputReading.External);
 
             int routineReads=0;
-            var routine=new OffOutputCheck(query=>{routineReads++;current=new TaskCompletionSource<OffOutputReading>();return current.Task;});
+            var routine=new OffOutputCheck(query=>{routineReads++;current=new TaskCompletionSource<OffOutputSample>();return current.Task;});
             routine.Arm(0,()=>OffOutputReading.ManagedOff);
             routine.Poll(0,1);
             current.SetResult(OffOutputReading.ManagedOff);
@@ -285,7 +412,7 @@ namespace ScreenOffTray.Tests
             int lateReads = 0;
             var justLate = new OffOutputCheck(query => {
                 lateReads++;
-                current = new TaskCompletionSource<OffOutputReading>();
+                current = new TaskCompletionSource<OffOutputSample>();
                 return current.Task;
             });
             justLate.Arm(0, () => OffOutputReading.ManagedOff);
@@ -296,13 +423,13 @@ namespace ScreenOffTray.Tests
                 "completion just after the deadline cannot certify ownership");
             Check(justLate.Poll(late + 5000) == null && lateReads == 2,
                 "a read that completes just after the deadline permits a fresh bounded check");
-            var unsealedProof=new OffOutputCheck(query=>{current=new TaskCompletionSource<OffOutputReading>();return current.Task;});
+            var unsealedProof=new OffOutputCheck(query=>{current=new TaskCompletionSource<OffOutputSample>();return current.Task;});
             unsealedProof.Arm(0,()=>OffOutputReading.ManagedOffUnsealed);
             unsealedProof.Poll(0);current.SetResult(OffOutputReading.ManagedOffUnsealed);
             Check(unsealedProof.Poll(1)==OffOutputReading.ManagedOffUnsealed && !unsealedProof.CanWake(0),
                 "a same-route off scene awaiting verified proof cannot authorize wake");
 
-            var settling = new OffOutputCheck(query => { current = new TaskCompletionSource<OffOutputReading>(); return current.Task; });
+            var settling = new OffOutputCheck(query => { current = new TaskCompletionSource<OffOutputSample>(); return current.Task; });
             settling.Arm(0, () => OffOutputReading.External);
             settling.Poll(0);
             current.SetResult(OffOutputReading.External);
@@ -351,11 +478,71 @@ namespace ScreenOffTray.Tests
                     gate.Handle(InputKind.KeyUp, 65, false, 3402).Block,
                 "a verified off scene can re-arm after guard failure without dropping existing release debt");
 
+            var keyboardWakeGate = new InputGate();
+            keyboardWakeGate.StartOff(0, null);
+            var keyboardWake = keyboardWakeGate.Handle(InputKind.KeyDown, 65, false, 3100);
+            Check(keyboardWake.Block && keyboardWake.RequestWake,
+                "an ordinary Windows keyboard press, built-in or external, uses the common guarded wake path");
+
+            var mouseWakeGate = new InputGate();
+            mouseWakeGate.StartOff(0, null);
+            var mouseWake = mouseWakeGate.Handle(InputKind.ButtonDown, 257, false, 3100);
+            Check(mouseWake.Block && mouseWake.RequestWake,
+                "a physical mouse button press uses the common guarded wake path");
+
+            var injectedWakeGate = new InputGate();
+            injectedWakeGate.StartOff(0, null);
+            var injectedKeyboard = injectedWakeGate.Handle(InputKind.KeyDown, 65, true, 3100);
+            var injectedMouse = injectedWakeGate.Handle(InputKind.ButtonDown, 257, true, 3101);
+            Check(!injectedKeyboard.Block && !injectedKeyboard.RequestWake &&
+                    !injectedMouse.Block && !injectedMouse.RequestWake,
+                "injected Windows keyboard and mouse input cannot wake or be swallowed");
+
+            Check(OledSession.WakeInputSource(InputKind.KeyDown) == "keyboard" &&
+                    OledSession.WakeInputSource(InputKind.ButtonDown) == "mouse",
+                "brand-independent wake diagnostics distinguish physical keyboard and mouse without an input id");
+            Check(OledSession.FormatWakeRequest("input", "keyboard", 42) ==
+                    "display_restore_requested; reason=input; input_source=keyboard; scene_version=42" &&
+                    OledSession.FormatWakeRequest("input", "mouse", 42) ==
+                    "display_restore_requested; reason=input; input_source=mouse; scene_version=42",
+                "the existing wake request log identifies its physical input source only");
+
             var flow = new SessionFlow();
             flow.TryBegin(true, false); flow.BeginSwitch(); flow.MarkOff();
             flow.RequestEnd(true); flow.BeginRestore(); flow.DeferRestore();
             Check(flow.Phase == SessionPhase.Off && flow.ExitRequested && !flow.ReadyToExit,
                 "deferred restore retains both guard responsibility and explicit exit intent");
+
+            var wakeClickGate = new InputGate();
+            var wakeDrain = new SessionFlow();
+            wakeClickGate.StartOff(0, null);
+            var wakeClick = wakeClickGate.Handle(InputKind.ButtonDown, 257, false, 3100);
+            Check(wakeClick.Block && wakeClick.RequestWake, "the original click is consumed to wake");
+            wakeClickGate.MarkDisplayOn(4000);
+            wakeDrain.Complete(4000, true, displayRestored: true);
+            Check(!wakeDrain.Drain(4100, true, true) && !wakeDrain.Drain(5200, true, false),
+                "a still-down sample interrupts release confirmation");
+            Check(!wakeDrain.Drain(5300, true, true), "one up sample cannot clear the wait");
+            wakeDrain.ObserveBlockedRepeat();
+            Check(!wakeDrain.Drain(6400, true, true) && wakeDrain.Drain(7400, true, true) &&
+                wakeDrain.TryBegin(true, false),
+                "after stable up samples the restored session no longer blocks a new request");
+            Check(wakeClickGate.Handle(InputKind.ButtonDown, 257, false, 7410).Block &&
+                !wakeClickGate.Handle(InputKind.ButtonUp, 257, true, 7420).Block &&
+                wakeClickGate.Handle(InputKind.ButtonUp, 257, false, 7430).Block &&
+                !wakeClickGate.Handle(InputKind.ButtonDown, 257, false, 7440).Block,
+                "leaving the wait never leaks the wake click, its repeats, or the paired release");
+            var guardedExit = new SessionFlow();
+            guardedExit.Complete(4000, true, displayRestored: true);
+            guardedExit.Drain(4100, true, true);
+            guardedExit.RequestEnd(true);
+            Check(!guardedExit.Drain(6100, true, true) && !guardedExit.ReadyToExit &&
+                guardedExit.Drain(6200, false) && guardedExit.ReadyToExit,
+                "an explicit exit still waits for the physical pairing to finish");
+            var cancelledOff = new SessionFlow();
+            cancelledOff.Complete(4000, true);
+            Check(!cancelledOff.CanRecheckWakeRelease && !cancelledOff.Drain(6000, true, true),
+                "the release fallback does not run for a cancelled switch");
 
             var retry = new UnexpectedDisplayRetry();
             Check(retry.Poll(90000, 1, true, true, false) == DisplayRetryAction.None, "ordinary wake never arms automatic retry");
@@ -399,16 +586,56 @@ namespace ScreenOffTray.Tests
 #if !BASELINE
         private static void ExitBarrier()
         {
-            var flow=new SessionFlow();flow.RequestEnd(true);var barrier=new RecoveryStopBarrier();
+            var flow=new SessionFlow();var barrier=new RecoveryStopBarrier();
             var session=(OledSession)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(OledSession));
+            GC.SuppressFinalize(session); // Unconstructed form has never owned an HWND or hook.
             var flags=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
             typeof(OledSession).GetField("flow",flags).SetValue(session,flow);typeof(OledSession).GetField("stopBarrier",flags).SetValue(session,barrier);
-            Check(session.IsSafeToExit,"idle session initially reports safe exit");
+            var paired=new HashSet<int>{257};
+            var gate=new InputGate();
+            gate.StartOff(0,null);
+            var wake=gate.Handle(InputKind.ButtonDown,257,false,3100);
+            Check(wake.Block && wake.RequestWake,"the first click only wakes the display");
+            gate.MarkDisplayOn(4000);
+            var shortcut=new HotkeyInputState();
+            typeof(OledSession).GetField("gate",flags).SetValue(session,gate);
+            typeof(OledSession).GetField("swallowed",flags).SetValue(session,paired);
+            typeof(OledSession).GetField("wakePairsObservedUp",flags).SetValue(session,new HashSet<int>());
+            typeof(OledSession).GetField("hotkeyInput",flags).SetValue(session,shortcut);
+            typeof(OledSession).GetField("sceneVersion",flags).SetValue(session,(Func<long>)(()=>0));
+            typeof(OledSession).GetField("clock",flags).SetValue(session,System.Diagnostics.Stopwatch.StartNew());
+            typeof(OledSession).GetField("exitNotifications",flags).SetValue(session,new ExitNotifications());
+            var preparation=typeof(OledSession).GetField("preparation",flags);
+            var drain=typeof(OledSession).GetMethod("DrainHeldInput",flags);
+            Func<long,bool,bool> drainInput=(now,up)=>(bool)drain.Invoke(session,new object[]{now,up});
+            flow.Complete(4000,true,displayRestored:true);
+            Check(!drainInput(4100,true) && drainInput(5100,true) && session.CanStartSession,
+                "the release fallback can clear the wait before the next off request");
+            Check(flow.TryBegin(true,false),"a later off request can begin with an old wake pair");
+            var attempt=new PreparationAttempt(1,5100,false);
+            preparation.SetValue(session,attempt);
+            Check(session.CancelUncommittedOff() && attempt.Cancelled && session.CanStartSession,
+                "cancelling before display commit returns to ready with only the old wake pair");
+            Check(paired.Contains(257),"cancellation leaves the old wake pair owned by the hooks");
+
+            shortcut.HoldShortcut('N');
+            Check(flow.TryBegin(true,false),"a fresh shortcut can start another request");
+            preparation.SetValue(session,new PreparationAttempt(2,5200,false));
+            Check(session.CancelUncommittedOff() && flow.Phase==SessionPhase.Draining && !drainInput(6400,true),
+                "a new shortcut remains protected after cancellation without a physical release");
+            Check(shortcut.ConsumePairedShortcut('N',true,false) && drainInput(6401,false) &&
+                session.CanStartSession && paired.Contains(257),
+                "the real shortcut release clears the new wait without retiring the old click pair");
+
+            var decide=typeof(OledSession).GetMethod("Decide",flags);
+            flow.RequestEnd(true);
+            Check(!session.IsSafeToExit,"a later exit still requires the wake input pair");
+            Check((IntPtr)decide.Invoke(session,new object[]{InputKind.ButtonUp,257,false,IntPtr.Zero,0,IntPtr.Zero,IntPtr.Zero})==new IntPtr(1) &&
+                session.IsSafeToExit,"the hook consumes the old physical release and permits exit");
             var pending=new TaskCompletionSource<bool>();var confirmation=barrier.Observe(()=>pending.Task,null,delegate{});
             Check(!session.IsSafeToExit,"late setup guardian invalidates a previously ready exit");
             pending.SetResult(true);confirmation.GetAwaiter().GetResult();
             Check(session.IsSafeToExit,"confirmed late guardian permits final exit");
-            GC.SuppressFinalize(session); // Unconstructed form has never owned an HWND or hook.
         }
         private static void MediaRetry()
         {
@@ -503,6 +730,7 @@ namespace ScreenOffTray.Tests
             try { Queries(); Requests();
 #if !BASELINE
                 MediaRetry();ExitBarrier(); Writer(); Hotkeys(); UnexpectedOutput(); TrustedDisplayScenes();
+                ReuseVerifiedDisplayReturn(false); ReuseVerifiedDisplayReturn(true);
                 var source=new AudioSnapshot{Known=true,Sources=new[]{new AudioSource{ExePath=@"C:\app.exe",DisplayName="App",ProcessIds=new[]{42}}}};
                 var options=new PlaybackOptions{WhitelistPaths=new[]{@"C:\app.exe"}};
                 var snapshot=new RuntimeSnapshot(7,"ready",true,false,false,source,options,new AutoOffTimingResult(0,AutoOffPauseReason.None),12,"");

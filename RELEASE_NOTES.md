@@ -1,3 +1,14 @@
+# ScreenOffTray 0.3.0
+
+- 通过核验的多块独立扩展屏可一起定时或手动关屏。唤醒后优先恢复原布局。拔掉部分原屏时，连续两次确认同一组剩余原屏稳定至少两秒后结束恢复，并保留完整布局记录。
+- 符合条件的新单屏配置可自动准备。需要补充虚拟模式时仍会请用户确认。独立扩展屏通过只读预检后即可使用。远程或未知输出出现时暂停，原屏稳定恢复后重新计时。
+- 原屏恢复后，即使漏收唤醒键的松开事件，设置也能解除等待。首次实体输入仍只亮屏。左下和右侧的显示检查入口同步启用。
+- 支持较大的 Windows 显示查询，减少重复查询和分配。可键入空闲分钟数，双击托盘图标打开设置。普通升级保留设置并复用已有驱动。
+
+Validated extended displays can turn off together and return to their original layout on wake. When a display is unplugged, the recovery guard confirms the same surviving original displays for at least two seconds and retains the full snapshot. Supported single-display setups can prepare automatically. The first input still wakes the display, and both Settings check buttons share the same availability. See the [validation notes](docs/版本验证.md) for the tested configurations.
+
+---
+
 # ScreenOffTray 0.2.12
 
 - 修复 0.2.11 在 Windows 补齐目标显示模式之前就取消关屏的问题。恢复守护仍优先使用切屏后核实的恢复凭据。

@@ -1,9 +1,40 @@
 using System;
 using System.Threading.Tasks;
+using ScreenOffTray;
 
 namespace OledPrototype
 {
-    internal enum OffOutputReading { ManagedOff, ManagedOffUnsealed, External, PhysicalActive, PhysicalActiveUntrusted, Unknown }
+    internal enum OffOutputReading
+    { ManagedOff, ManagedOffUnsealed, External, PhysicalActive, PhysicalActiveUntrusted, Unknown, PhysicalFallback }
+
+    internal struct OffOutputSample
+    {
+        internal readonly OffOutputReading Reading;
+        internal readonly string FallbackIdentity;
+        internal readonly DisplaySetupResult Scene;
+
+        internal OffOutputSample(DisplaySetupResult scene)
+        {
+            Reading = OffOutputReading.PhysicalActive;
+            FallbackIdentity = null;
+            Scene = scene;
+        }
+
+        internal OffOutputSample(OffOutputReading reading, string fallbackIdentity)
+        { Reading = reading; FallbackIdentity = fallbackIdentity; Scene = null; }
+
+        public static implicit operator OffOutputSample(OffOutputReading reading)
+        { return new OffOutputSample(reading, null); }
+    }
+
+    internal struct VerifiedDisplayReturn
+    {
+        internal readonly DisplaySetupResult Result;
+        internal readonly long TopologyVersion;
+
+        internal VerifiedDisplayReturn(DisplaySetupResult result, long topologyVersion)
+        { Result = result; TopologyVersion = topologyVersion; }
+    }
 
     // Owned by the session's UI thread. Observation never shares the queue
     // used to restore the display.
@@ -12,26 +43,29 @@ namespace OledPrototype
         internal const long Interval = 30 * 60 * 1000;
         internal const long QueryLimit = 30 * 1000;
         private const long ReturnStability = 2000;
-        private readonly Func<Func<OffOutputReading>, Task<OffOutputReading>> start;
-        private Func<OffOutputReading> read;
-        private Task<OffOutputReading> pending, stalled;
+        private readonly Func<Func<OffOutputSample>, Task<OffOutputSample>> start;
+        private Func<OffOutputSample> read;
+        private Task<OffOutputSample> pending, stalled;
         private long next, expires, settlingUntil;
         private long pendingTopology, observedVersion = -1, managedVersion = -1, managedSince = -1, originalSince = -1;
+        private OffOutputReading returning;
+        private string returningFallbackIdentity, returningProfile;
+        internal VerifiedDisplayReturn? VerifiedReturn { get; private set; }
         private bool acceptsPending, timedOut, inputRetryUsed, unconfirmed, unknownRetryUsed;
         internal bool WasExternal { get; private set; }
 
         internal OffOutputCheck() : this(query => Task.Run(query)) { }
-        internal OffOutputCheck(Func<Func<OffOutputReading>, Task<OffOutputReading>> start) { this.start = start; }
+        internal OffOutputCheck(Func<Func<OffOutputSample>, Task<OffOutputSample>> start) { this.start = start; }
         internal bool Armed { get { return read != null; } }
         internal bool CanWake(long version) { return Armed && managedVersion == version; }
         internal bool StableManaged(long version, long now)
         { return CanWake(version) && managedSince >= 0 && now - managedSince >= ReturnStability; }
-
         internal void RecheckAt(long when) { next = Math.Min(next, when); }
 
-        internal void Arm(long now, Func<OffOutputReading> query)
+        internal void Arm(long now, Func<OffOutputSample> query)
         {
             acceptsPending = false;
+            VerifiedReturn = null;
             read = query;
             next = now;
             settlingUntil = now + QueryLimit;
@@ -44,6 +78,7 @@ namespace OledPrototype
         internal void Disarm()
         {
             read = null;
+            VerifiedReturn = null;
             acceptsPending = false;
             managedVersion = managedSince = originalSince = -1;
             timedOut = false;
@@ -53,6 +88,7 @@ namespace OledPrototype
         {
             if (!Armed) return;
             // A display change supersedes any result that has not been consumed.
+            VerifiedReturn = null;
             acceptsPending = false;
             managedVersion = managedSince = originalSince = -1;
             next = Math.Min(next, now);
@@ -91,7 +127,7 @@ namespace OledPrototype
                 CheckSoon(now);
             }
             if (pending != null && pending.IsCompleted) {
-                Task<OffOutputReading> done = pending;
+                Task<OffOutputSample> done = pending;
                 pending = null;
                 if (Armed && (timedOut || (expires != 0 && now >= expires))) RecheckAt(now + 5000);
                 timedOut = false;
@@ -119,8 +155,12 @@ namespace OledPrototype
             return null;
         }
 
-        private OffOutputReading? Observe(OffOutputReading result, long now, long version)
+        private OffOutputReading? Observe(OffOutputSample sample, long now, long version)
         {
+            VerifiedReturn = null;
+            OffOutputReading result = sample.Reading;
+            if (result == OffOutputReading.PhysicalFallback && String.IsNullOrEmpty(sample.FallbackIdentity))
+                result = OffOutputReading.Unknown;
             unconfirmed = result == OffOutputReading.Unknown;
             if (result == OffOutputReading.ManagedOffUnsealed) {
                 managedVersion = managedSince = originalSince = -1;
@@ -131,7 +171,7 @@ namespace OledPrototype
                 managedVersion = version;
                 unknownRetryUsed = inputRetryUsed = false;
             } else managedVersion = managedSince = -1;
-            if (result != OffOutputReading.PhysicalActive) {
+            if (result != OffOutputReading.PhysicalActive && result != OffOutputReading.PhysicalFallback) {
                 originalSince = -1;
                 if (result != OffOutputReading.ManagedOff) WasExternal = true;
                 if (result != OffOutputReading.ManagedOff && now <= settlingUntil)
@@ -144,8 +184,19 @@ namespace OledPrototype
                 }
                 return result;
             }
-            if (originalSince < 0) originalSince = now;
-            if (now - originalSince >= ReturnStability) return result;
+            string profile = sample.Scene == null ? null : sample.Scene.Profile;
+            if (originalSince < 0 || returning != result || returningFallbackIdentity != sample.FallbackIdentity ||
+                returningProfile != profile) {
+                originalSince = now;
+                returning = result;
+                returningFallbackIdentity = sample.FallbackIdentity;
+                returningProfile = profile;
+            }
+            if (now - originalSince >= ReturnStability) {
+                if (result == OffOutputReading.PhysicalActive && sample.Scene != null)
+                    VerifiedReturn = new VerifiedDisplayReturn(sample.Scene, version);
+                return result;
+            }
             next = Math.Min(next, originalSince + ReturnStability);
             return null;
         }

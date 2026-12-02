@@ -136,7 +136,7 @@ namespace ScreenOffTray.SettingsUi
             {
                 string value;
                 if(StaticTranslations.TryGetValue(text.Text,out value))text.Text=value;
-                else if(text.Text=="版本 0.2.12 · Windows x64")text.Text="Version 0.2.12 · Windows x64";
+                else if(text.Text=="版本 0.3.0 · Windows x64")text.Text="Version 0.3.0 · Windows x64";
             }
             var control=root as ContentControl;
             if(control!=null && control.Content is string)
@@ -216,7 +216,7 @@ namespace ScreenOffTray.SettingsUi
             NoticeTitle.Text=T("显示准备","Display preparation");
             NoticeBody.Text=migrationNeeded?T("发现不同的旧关闭时间，请选择要保留的值。","Previous timeouts differ. Choose the value to keep."):(detail??"");
             DiagnosticText.Text=diagnostics??"";
-            RecheckButton.IsEnabled=(ready || canRecheck) && !working;
+            RecheckButton.IsEnabled=canRecheck && !working;
             NoticeAction.IsEnabled=canPrepare && !working;
             NoticeAction.Content=T("一键准备","Prepare");
             CancelPrepareButton.Visibility=preparing?Visibility.Visible:Visibility.Collapsed;
@@ -310,7 +310,7 @@ namespace ScreenOffTray.SettingsUi
             PlaybackNavText.Visibility=labels;
             AboutNavText.Visibility=labels;
             SidebarStatusText.Visibility=labels;
-            SidebarCheckText.Visibility=labels;
+            SidebarStatusButton.Visibility=labels;
         }
 
         public void SetStatus(string ready,string source,string caption,string protection)
@@ -443,7 +443,7 @@ namespace ScreenOffTray.SettingsUi
         {
             int value;if(MigrationChoices.SelectedItem is int && MigrationRequested!=null){value=(int)MigrationChoices.SelectedItem;MigrationRequested(value);}
         }
-        private void OnCheckClick(object sender,RoutedEventArgs e){if(RecheckRequested!=null)RecheckRequested();}
+        private void OnCheckClick(object sender,RoutedEventArgs e){if(((Button)sender).IsEnabled && RecheckRequested!=null)RecheckRequested();}
         private void OnRefreshPlayback(object sender,RoutedEventArgs e){if(RefreshRequested!=null)RefreshRequested();}
         private void OnRemoveWhitelist(object sender,RoutedEventArgs e){if(WhitelistRemoveRequested!=null)WhitelistRemoveRequested();}
         private void OnUpdateClick(object sender,RoutedEventArgs e){if(UpdateRequested!=null)UpdateRequested();}
@@ -463,6 +463,11 @@ namespace ScreenOffTray.SettingsUi
         private void OnProtectionMinutesDown(object sender,RoutedEventArgs e){ProtectionMinutesInput.Text=Math.Max(1,ProtectionMinutes-1).ToString();}
         private void OnProtectionMinutesUp(object sender,RoutedEventArgs e){ProtectionMinutesInput.Text=Math.Min(1440,ProtectionMinutes+1).ToString();}
         private void OnMinutesTextInput(object sender,TextCompositionEventArgs e){int ignored;e.Handled=!Int32.TryParse(e.Text,out ignored);}
+        private void OnMinutesGotFocus(object sender,KeyboardFocusChangedEventArgs e){MinutesInput.SelectAll();}
+        private void OnMinutesMouseDown(object sender, MouseButtonEventArgs e)
+        {
+            if (!MinutesInput.IsKeyboardFocusWithin && MinutesInput.Focus()) e.Handled = true;
+        }
         private void OnHotkeyGotFocus(object sender,KeyboardFocusChangedEventArgs e){HotkeyInput.SelectAll();}
         private void OnHotkeyPreviewKeyDown(object sender,KeyEventArgs e){e.Handled=true;}
         private void OnResetHotkey(object sender,RoutedEventArgs e){HotkeyInput.Text="Ctrl + Alt + F10";ShortcutEdited=true;}

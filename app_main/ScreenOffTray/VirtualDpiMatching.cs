@@ -40,7 +40,7 @@ namespace ScreenOffTray {
    });
   }
   public DisplaySetupResult Probe(){return inner.Probe();}
-  public string SaveRecovery(DisplayBackend.Snapshot snapshot){return inner.SaveRecovery(snapshot);}
+  public string SaveRecovery(AutoSetupPlan plan){return inner.SaveRecovery(plan);}
   public IAutoSetupGuardian StartGuardian(string path){return inner.StartGuardian(path);}
   public void Record(string path,string detail){inner.Record(path,detail+"\r\nvirtual_dpi_matching="+summary);}
   public Task<bool> CompleteRecoveryAsync(Task<bool> stopped,bool safe){var completion=inner as IAutoSetupRecoveryCompletion;return completion==null?Task.FromResult(false):completion.CompleteRecoveryAsync(stopped,safe);}
