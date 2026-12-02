@@ -1003,8 +1003,8 @@ namespace ScreenOffTray
             try {
                 attempt.StartDeadline();
                 attempt.Check(); plan = platform.PlanCheck(); attempt.Check();
-                if (automaticOriginal != null) DisplayBackend.VerifySnapshot(automaticOriginal, plan.Original);
-                DisplayBackend.VerifySnapshot(plan.Original, platform.Capture());
+                if (automaticOriginal != null) DisplayBackend.VerifySwitchSnapshot(automaticOriginal, plan.Original, true);
+                DisplayBackend.VerifySwitchSnapshot(plan.Original, platform.Capture(), true);
                 attempt.Check();
                 if (beforeFirstApply != null) beforeFirstApply();
                 recoveryPath = platform.SaveRecovery(plan);
@@ -1054,7 +1054,7 @@ namespace ScreenOffTray
                     guardian.MarkApply(true);
                     physicalApplyStarted = true;
                 });
-                DisplayBackend.VerifySnapshot(plan.PhysicalOnly, platform.Capture());
+                DisplayBackend.VerifySwitchSnapshot(plan.PhysicalOnly, platform.Capture(), true);
                 attempt.Check(); RequireGuardian(guardian);
                 outcome.Final = ReadSettledProof(delegate { return ReadProof(platform); },
                     delegate(DisplaySetupResult r) { return DisplayReadinessPolicy.CanComplete(r, outcome.Live.Profile, outcome.Live.CheckedUtc, DateTime.UtcNow); },
@@ -1062,14 +1062,14 @@ namespace ScreenOffTray
                     delegate(int delay) { Thread.Sleep(delay); }, delegate(DisplaySetupResult value) { outcome.Final = value; });
                 if (!DisplayReadinessPolicy.CanComplete(outcome.Final, outcome.Live.Profile, outcome.Live.CheckedUtc, DateTime.UtcNow))
                     throw new AutoSetupUnsupportedException("不支持此配置：仅实体屏下的严格兼容校验或配置身份不一致 / Unsupported: strict physical-only compatibility or profile identity did not match.");
-                DisplayBackend.VerifySnapshot(plan.PhysicalOnly, platform.Capture());
+                DisplayBackend.VerifySwitchSnapshot(plan.PhysicalOnly, platform.Capture(), true);
                 attempt.Check(); RequireGuardian(guardian);
                 // Save is on the UI thread while guardian is still armed.
                 // Failure restores the layout before waiting for UI rollback.
                 saved = true;
                 if (!save(outcome.Live, outcome.Final)) throw new OperationCanceledException("设置提交已取消 / Settings submission cancelled.");
                 attempt.Check(); RequireGuardian(guardian);
-                DisplayBackend.VerifySnapshot(plan.PhysicalOnly, platform.Capture());
+                DisplayBackend.VerifySwitchSnapshot(plan.PhysicalOnly, platform.Capture(), true);
                 if (!commit()) throw new OperationCanceledException("准备提交已取消 / Preparation commit cancelled.");
                 outcome.Success = true;
                 outcome.Diagnostics = "strict_extend_and_physical_only_verified; real_MatchingLive; UI_settings_committed; recovery=" + recoveryPath;
@@ -1080,14 +1080,14 @@ namespace ScreenOffTray
                 try {
                     if (applied && plan != null) {
                         var current = platform.Capture();
-                        try { DisplayBackend.VerifySnapshot(plan.Original, current); restored = true; }
+                        try { DisplayBackend.VerifySwitchSnapshot(plan.Original, current, true); restored = true; }
                         catch {
                             DisplayAutoCcd.CheckRecoveryScope(plan, current, physicalApplyStarted);
                             // Apply rechecks current twice, including after strict VALIDATE.
                             platform.Apply(current, plan.Original, delegate {
                                 if (attempt.ElapsedMilliseconds >= 42000) throw new TimeoutException("Local recovery deadline exceeded; guardian retains ownership.");
                             });
-                            DisplayBackend.VerifySnapshot(plan.Original, platform.Capture()); restored = true;
+                            DisplayBackend.VerifySwitchSnapshot(plan.Original, platform.Capture(), true); restored = true;
                         }
                     }
                 } catch (Exception recovery) { outcome.Diagnostics += "\r\noriginal_recovery_failed: " + recovery; }
@@ -1284,7 +1284,7 @@ namespace ScreenOffTray
                     SameText(actual.AdapterPaths[i], plan.VirtualOnly.AdapterPath)) virtualIndex = i;
             }
             if (real < 0 || virtualIndex < 0 || real == virtualIndex) throw new InvalidOperationException("扩展路径身份改变 / Extended path identity changed.");
-            DisplayBackend.VerifySnapshot(plan.PhysicalOnly, Single(actual, real));
+            DisplayBackend.VerifySwitchSnapshot(plan.PhysicalOnly, Single(actual, real), true);
             var wanted = Source(plan.Extended, plan.Extended.Paths[1]);
             var got = Source(actual, actual.Paths[virtualIndex]);
             if (wanted.Width != got.Width || wanted.Height != got.Height || wanted.X != got.X || wanted.Y != got.Y || wanted.PixelFormat != got.PixelFormat ||
@@ -1296,7 +1296,7 @@ namespace ScreenOffTray
         internal static void CheckRecoveryScope(AutoSetupPlan plan, DisplayBackend.Snapshot current, bool physicalApplyStarted)
         {
             if (physicalApplyStarted) {
-                try { DisplayBackend.VerifySnapshot(plan.PhysicalOnly, current); return; } catch (InvalidOperationException) { }
+                try { DisplayBackend.VerifySwitchSnapshot(plan.PhysicalOnly, current, true); return; } catch (InvalidOperationException) { }
             }
             // Refuse to overwrite third-party outputs, physical mode changes, or
             // a virtual layout that cannot be attributed to this transaction.
@@ -1358,7 +1358,7 @@ namespace ScreenOffTray
                 throw new AutoSetupUnsupportedException("Windows 未列出精确虚拟分辨率 / Windows does not list the exact virtual resolution.", modeMissing: true);
             Validate(plan.Original); Validate(plan.Extended); Validate(plan.PhysicalOnly);
             ValidateCompatibilityPlan(virtualOnly);
-            DisplayBackend.VerifySnapshot(original, Capture());
+            DisplayBackend.VerifySwitchSnapshot(original, Capture(), true);
             plan.Summary += "; listed_virtual_source=" + source + "; strict_original_extend_physical_virtual_validate=passed; APPLY_not_run_by_preflight";
             return plan;
         }
@@ -1377,11 +1377,11 @@ namespace ScreenOffTray
             // Verify before AND after VALIDATE to avoid overwriting an intervening
             // unrelated change. CCD has no compare-and-swap; this is the final
             // immediately-adjacent readback before each explicit APPLY.
-            DisplayBackend.VerifySnapshot(expected, Capture());
+            DisplayBackend.VerifySwitchSnapshot(expected, Capture(), true);
             RequirePhysical(desired);
-            DisplayBackend.VerifySnapshot(Physical(expected), Physical(desired));
+            DisplayBackend.VerifySwitchSnapshot(Physical(expected), Physical(desired), true);
             Validate(desired);
-            DisplayBackend.VerifySnapshot(expected, Capture());
+            DisplayBackend.VerifySwitchSnapshot(expected, Capture(), true);
             beforeApply();
             StrictSet(desired.Paths, desired.Modes, true);
         }

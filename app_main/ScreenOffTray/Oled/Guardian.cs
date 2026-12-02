@@ -197,7 +197,7 @@ namespace OledPrototype
                 if (stop.Requested) return 0;
                 DisplayBackend.ValidateSnapshot(current);
                 try {
-                    DisplayBackend.VerifySnapshot(plan.Original, current);
+                    DisplayBackend.VerifySwitchSnapshot(plan.Original, current, true);
                     log("preparation_watchdog_original_already_restored");
                     return 0;
                 } catch (InvalidOperationException) { }
@@ -208,7 +208,7 @@ namespace OledPrototype
                 platform.Apply(current, plan.Original, delegate {
                     if (stop.Requested) throw new OperationCanceledException();
                 });
-                DisplayBackend.VerifySnapshot(plan.Original, platform.Capture());
+                DisplayBackend.VerifySwitchSnapshot(plan.Original, platform.Capture(), true);
                 log("preparation_watchdog_recovery_verified");
                 return 0;
             } catch (Exception ex) {

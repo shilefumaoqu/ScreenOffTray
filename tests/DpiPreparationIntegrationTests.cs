@@ -149,9 +149,9 @@ namespace ScreenOffTray.Tests {
    public DisplayBackend.Snapshot Capture(){return Current;}
    public void Validate(DisplayBackend.Snapshot snapshot){}
    public void Apply(DisplayBackend.Snapshot expected,DisplayBackend.Snapshot desired,Action before){
-    DisplayBackend.VerifySnapshot(expected,Current);
+    DisplayBackend.VerifySwitchSnapshot(expected,Current,true);
     if(GuardianBeforeApply!=null)GuardianBeforeApply();
-    DisplayBackend.VerifySnapshot(expected,Current);before();Applies++;
+    DisplayBackend.VerifySwitchSnapshot(expected,Current,true);before();Applies++;
     if(Object.ReferenceEquals(desired,Plan.Extended)){
      Events.Add("extend");var paths=(DisplayBackend.PathInfo[])desired.Paths.Clone();var modes=new DisplayBackend.ModeInfo[desired.Modes.Length+1];Array.Copy(desired.Modes,modes,desired.Modes.Length);
      paths[1].Target.ModeIndex=(uint)desired.Modes.Length;
@@ -692,6 +692,13 @@ namespace ScreenOffTray.Tests {
    var scene = new Scene();
    scene.Apply(scene.Plan.Original, scene.Plan.Extended, () => {});
    var extended = scene.Current;
+   int desktopIndex = extended.Modes.Length;
+   Array.Resize(ref extended.Modes, desktopIndex + 1);
+   extended.Modes[desktopIndex] = new DisplayBackend.ModeInfo { InfoType = 3 };
+   extended.Modes[desktopIndex].Desktop.Clip.Right = 1920;
+   extended.Paths[0].Flags |= DisplayBackend.VirtualMode;
+   extended.Paths[0].Source.ModeIndex = 0x0000ffffU;
+   extended.Paths[0].Target.ModeIndex = (1U << 16) | (uint)desktopIndex;
    var mixed = Clone(extended);
    mixed.Modes[DisplayBackend.SourceIndex(mixed.Paths[1])].Source.X = -1920;
    var route = scene.VirtualOnly;
@@ -728,6 +735,7 @@ namespace ScreenOffTray.Tests {
     int sourceIndex = foreign.Modes.Length;
     Array.Resize(ref foreign.Modes, sourceIndex + 2);
     var extra = extended.Paths[0];
+    extra.Flags = DisplayBackend.Active;
     extra.Source.Id++;
     extra.Target.Id++;
     extra.Source.ModeIndex = (uint)sourceIndex;
@@ -753,6 +761,21 @@ namespace ScreenOffTray.Tests {
     scene.GuardianBeforeApply = () => scene.Current = foreign;
     Check(recover(true, false) == 1 && scene.Applies == 2 && Object.ReferenceEquals(foreign, scene.Current),
         "external change during validation prevents recovery APPLY");
+    scene.Current = extended;
+    var cropped = Clone(extended);
+    cropped.Modes[desktopIndex].Desktop.Clip.Right--;
+    scene.Current = cropped;
+    Check(recover(true, false) == 1 && scene.Applies == 2 && Object.ReferenceEquals(cropped, scene.Current),
+        "a changed physical clip disowns the temporary extension");
+    var changedRegion = Clone(plan.PhysicalOnly);
+    changedRegion.Modes[desktopIndex].Desktop.Region.Left++;
+    scene.Current = changedRegion;
+    Check(recover(true, true) == 1 && scene.Applies == 2 && Object.ReferenceEquals(changedRegion, scene.Current),
+        "a changed desktop region disowns the physical-only phase");
+    scene.Current = extended;
+    scene.GuardianBeforeApply = () => scene.Current = cropped;
+    Check(recover(true, false) == 1 && scene.Applies == 2 && Object.ReferenceEquals(cropped, scene.Current),
+        "a physical crop change during final validation prevents recovery APPLY");
     scene.Current = extended;
     scene.GuardianBeforeApply = () => stop.Requested = true;
     Check(recover(true, false) == 0 && scene.Applies == 2, "guardian stop at submission cancels recovery APPLY");
