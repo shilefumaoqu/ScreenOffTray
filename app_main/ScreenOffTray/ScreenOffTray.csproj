@@ -72,6 +72,7 @@
     <Compile Include="InstallationDiagnostics.cs" />
     <Compile Include="SettingsMigration.cs" />
     <Compile Include="DisplaySetup.cs" />
+    <Compile Include="AutomaticDisplayPreparation.cs" />
     <Compile Include="VirtualDpiMatching.cs" />
     <Compile Include="VirtualModeConfig.cs" />
     <Compile Include="VirtualModeAdaptation.cs" />

@@ -95,6 +95,9 @@ namespace OledPrototype
         }
 
         public void Prepare(string targetDevicePath)
+        { Prepare(targetDevicePath, false); }
+
+        internal void Prepare(string targetDevicePath, bool allowMultiScreen)
         {
             lock (sync)
             {
@@ -105,9 +108,11 @@ namespace OledPrototype
                     throw new ArgumentException("必须显式指定虚拟输出的完整DevicePath。", "targetDevicePath");
                 CheckLayout();
                 Snapshot baseline = CaptureActive();
-                Plan plan = BuildPlan(baseline, ReadRoutes(Query(QueryAll)), targetDevicePath);
-                ValidatePlan(plan);
-                VerifySnapshot(baseline, CaptureActive());
+                List<Route> routes = ReadRoutes(Query(QueryAll));
+                Plan plan = BuildPlan(baseline, routes, targetDevicePath, allowMultiScreen);
+                ValidatePlan(plan, !plan.MultiScreen);
+                if (plan.MultiScreen) ValidateRestore(baseline, routes);
+                VerifySwitchSnapshot(baseline, CaptureActive(), plan.MultiScreen);
                 // No snapshot replacement until the complete read-only preparation
                 // and final topology recheck have succeeded.
                 original = baseline;
@@ -131,6 +136,8 @@ namespace OledPrototype
                 using (MemoryStream memory = new MemoryStream())
                 {
                     WriteSnapshot(memory, original);
+                    if (memory.Length > MaxFileBytes)
+                        throw new InvalidDataException("恢复快照超过文件大小限制 / Recovery snapshot exceeds the file size limit.");
                     data = memory.ToArray();
                 }
                 string destination = Path.GetFullPath(path);
@@ -203,16 +210,19 @@ namespace OledPrototype
                 if (prepared == null || offAttempted)
                     throw new InvalidOperationException("本次准备已使用或不完整；先恢复并确认，不能重复切换。");
                 // Refresh availability and validation without replacing the original.
-                VerifySnapshot(original, CaptureActive());
-                Plan current = BuildPlan(original, ReadRoutes(Query(QueryAll)), prepared.DevicePath);
+                VerifySwitchSnapshot(original, CaptureActive(), prepared.MultiScreen);
+                List<Route> routes = ReadRoutes(Query(QueryAll));
+                Plan current = BuildPlan(original, routes, prepared.DevicePath, prepared.MultiScreen);
                 ValidatePlan(current, false);
-                VerifySnapshot(original, CaptureActive());
+                if (current.MultiScreen) ValidateRestore(original, routes);
+                if (!current.MultiScreen) VerifySnapshot(original, CaptureActive());
                 Snapshot expected = new Snapshot { Paths = current.Paths, Modes = current.Modes,
                     DevicePaths = new[] { current.DevicePath }, AdapterPaths = new[] { current.AdapterPath } };
                 if (proof == null)
                     ValidateOffPlan(expected);
                 else if (!SaveOffPlan(proof + ".plan", expected))
                     throw new IOException("无法写入关屏恢复计划，未执行关屏。");
+                if (current.MultiScreen) VerifySwitchSnapshot(original, CaptureActive(), true);
                 if (!submit(delegate {
                     offAttempted = true;
                     restoredVerified = false;
@@ -274,9 +284,12 @@ namespace OledPrototype
             }
         }
 
-        internal enum OriginalOutput { ManagedOff, ManagedOffUnsealed, External, ActiveWithDifferentLayout, Restored }
+        internal enum OriginalOutput
+        { ManagedOff, ManagedOffUnsealed, External, ActiveWithDifferentLayout, Restored, PhysicalFallback }
 
-        internal Func<OriginalOutput> CreateOffObservation(Func<bool> verifyScene, Func<long> topologyVersion)
+        internal delegate OriginalOutput ReadOffOutput(out string fallbackIdentity);
+
+        internal ReadOffOutput CreateOffObservation(Func<bool> verifyScene, Func<long> topologyVersion)
         {
             lock (sync)
             {
@@ -284,7 +297,8 @@ namespace OledPrototype
                 Plan expected = prepared;
                 // The query uses the captured plan with no instance lock. A
                 // slow display driver must not delay Restore or its watchdog.
-                return delegate {
+                return delegate(out string fallbackIdentity) {
+                    fallbackIdentity = null;
                     Snapshot off;
                     Snapshot pendingPlan;
                     bool deferred;
@@ -296,6 +310,10 @@ namespace OledPrototype
                         failover = deferredProofFailover;
                     }
                     Snapshot current = CaptureActive();
+                    if (expected.MultiScreen) {
+                        fallbackIdentity = PhysicalFallbackKey(baseline, current);
+                        if (fallbackIdentity != null) return OriginalOutput.PhysicalFallback;
+                    }
                     if (deferred && failover && MatchesDeferredManagedOff(pendingPlan, current))
                         return OriginalOutput.ManagedOff;
                     if (deferred && NeedsDeferredOffProofSeal(topologyVersion()) &&
@@ -392,8 +410,7 @@ namespace OledPrototype
                 Snapshot target = deferredProofFailover ? pendingOffPlan : managedOff;
                 Func<Snapshot,Snapshot,bool> matches = deferredProofFailover
                     ? (Func<Snapshot,Snapshot,bool>)MatchesDeferredManagedOff : MatchesManagedOff;
-                return TryApplyManagedRestore(target, matches, CaptureActive, () => ValidateRestore(original),
-                    delegate { applying(); SetOriginal(original); }, submit, current);
+                return TryRestoreOwned(original, target, matches, submit, current, applying);
             }
         }
 
@@ -458,14 +475,72 @@ namespace OledPrototype
 
         internal static bool TryRecoverManaged(Snapshot snapshot, Snapshot off, Func<bool> cancelled, Action applying)
         {
-            return TryApplyManagedRestore(off, CaptureActive, () => ValidateRestore(snapshot),
-                delegate { applying(); SetOriginal(snapshot); }, action => action(), () => !cancelled());
+            return TryRestoreOwned(snapshot, off, MatchesManagedOff, action => action(), () => !cancelled(),
+                applying);
         }
 
         internal static bool TryRecoverPlanned(Snapshot snapshot, Snapshot off, Func<bool> cancelled, Action applying)
         {
-            return TryApplyManagedRestore(off, MatchesDeferredManagedOff, CaptureActive, () => ValidateRestore(snapshot),
-                delegate { applying(); SetOriginal(snapshot); }, action => action(), () => !cancelled());
+            return TryRestoreOwned(snapshot, off, MatchesDeferredManagedOff, action => action(), () => !cancelled(),
+                applying);
+        }
+
+        private static bool TryRestoreOwned(Snapshot original, Snapshot off, Func<Snapshot, Snapshot, bool> matches,
+            Func<Func<bool>, bool> submit, Func<bool> current, Action applying)
+        {
+            Snapshot desired = null;
+            return TryApplyManagedRestore(off, matches, CaptureActive, () => desired = PlanOwnedRestore(original),
+                delegate { applying(); SetOriginal(desired); }, commit => submit(delegate {
+                    if (!current() || FindMissingRestoreRoute(desired, ReadRoutes(Query(QueryAll))) >= 0) return false;
+                    return commit();
+                }), current);
+        }
+
+        internal static bool IsPhysicalFallbackActive(Snapshot original)
+        { return original.Paths.Length > 1 && PhysicalFallbackKey(original, CaptureActive()) != null; }
+
+        internal static string PhysicalFallbackKey(Snapshot original, Snapshot actual)
+        {
+            if (original == null || actual == null) return null;
+            try {
+                ValidateSnapshot(original, true);
+                ValidateSnapshot(actual, true);
+                if (CountPhysical(original) < 2) return null;
+                if (actual.Paths.Length >= original.Paths.Length) return null;
+                int[] originalIndexes = new int[actual.Paths.Length];
+                HashSet<int> used = new HashSet<int>();
+                int anchor = -1;
+                for (int i = 0; i < actual.Paths.Length; i++) {
+                    if (!IsPhysical(actual.Paths[i].Target.Technology, actual.AdapterPaths[i])) return null;
+                    int index = FindOriginalPhysicalIndex(original, actual, i);
+                    if (index < 0 || !used.Add(index)) return null;
+                    originalIndexes[i] = index;
+                    SourceMode source = GetSource(actual, actual.Paths[i]);
+                    if (source.X == 0 && source.Y == 0) {
+                        if (anchor >= 0) return null;
+                        anchor = index;
+                    }
+                }
+                if (anchor < 0) return null;
+                List<int> ordered = PreferredPhysicalOrder(original, originalIndexes);
+                if (ordered[0] != anchor) return null;
+                Snapshot relative = BuildPhysicalSubset(original, ordered, anchor);
+                if (SourcesConnected(relative) && MatchesPhysicalSubset(relative, actual))
+                    return PhysicalSubsetKey(original, originalIndexes, anchor, false);
+                if (originalIndexes.Length < 2) return null;
+                Snapshot adjacent = BuildPhysicalSubset(original, ordered, anchor, true);
+                return MatchesPhysicalSubset(adjacent, actual)
+                    ? PhysicalSubsetKey(original, originalIndexes, anchor, true) : null;
+            } catch (InvalidOperationException) { return null; }
+            catch (InvalidDataException) { return null; }
+            catch (ArgumentException) { return null; }
+            catch (OverflowException) { return null; }
+        }
+
+        private static bool MatchesPhysicalSubset(Snapshot expected, Snapshot actual)
+        {
+            try { VerifySnapshot(expected, actual); return true; }
+            catch (InvalidOperationException) { return false; }
         }
 
         internal static bool IsOriginalActive(Snapshot snapshot, Func<bool> verifyScene)
@@ -657,7 +732,7 @@ namespace OledPrototype
             internal ModeInfo[] Modes;
             internal string DevicePath;
             internal string AdapterPath;
-            internal int OriginalPhysicalIndex;
+            internal bool MultiScreen;
             internal bool AllowModeChanges;
             internal string ValidationDescription;
         }
@@ -720,11 +795,26 @@ namespace OledPrototype
                 technology == 18 || technology == 0x80000000;
         }
 
-        internal static Plan BuildPlan(Snapshot baseline, List<Route> all, string devicePath)
+        internal static Plan BuildPlan(Snapshot baseline, List<Route> all, string devicePath, bool allowMultiScreen = false)
         {
-            ValidateSnapshot(baseline);
+            ValidateSnapshot(baseline, allowMultiScreen);
             if (String.IsNullOrWhiteSpace(devicePath))
                 throw new InvalidOperationException("未显式指定DevicePath，不自动选择输出。");
+            int primary = -1, firstPhysical = -1, physicalCount = 0;
+            for (int i = 0; i < baseline.Paths.Length; i++)
+            {
+                PathInfo path = baseline.Paths[i];
+                if (!IsPhysical(path.Target.Technology, baseline.AdapterPaths[i])) continue;
+                physicalCount++;
+                if (firstPhysical < 0) firstPhysical = i;
+                SourceMode originalSource = GetSource(baseline, path);
+                if (originalSource.X == 0 && originalSource.Y == 0) primary = i;
+            }
+            bool multiScreen = allowMultiScreen && physicalCount > 1;
+            if (multiScreen && primary < 0)
+                throw new InvalidOperationException("未能核实唯一的原点物理主屏，拒绝切换。");
+            if (primary < 0) primary = firstPhysical;
+            Route target = null;
             Route chosen = null;
             bool found = false;
             foreach (Route route in all)
@@ -739,27 +829,32 @@ namespace OledPrototype
                 if (route.Path.Target.Technology != route.Device.Technology ||
                     route.Path.Target.Available == 0)
                     throw new InvalidOperationException("输出路径和设备可用性/technology不一致，重新探测。");
-                if (chosen != null && !SameTarget(chosen.Path, route.Path))
+                if (target != null && !SameTarget(target.Path, route.Path))
                     throw new InvalidOperationException("DevicePath对应多个不同target，拒绝歧义选择。");
+                target = route;
+                if (multiScreen && !SameLuid(route.Path.Source.Adapter, route.Path.Target.Adapter)) continue;
                 // Prefer the already-active route; otherwise first OS-priority route.
                 if (chosen == null || (route.Path.Flags & Active) != 0) chosen = route;
             }
             if (chosen == null)
-                throw new InvalidOperationException(found ? "指定虚拟输出存在但目前不可用。" :
+                throw new InvalidOperationException(found ? "指定虚拟输出目前没有可用的显示路径。" :
                     "QDC_ALL_PATHS未找到指定DevicePath；没有自动选择其他显示器。");
 
-            int physical = -1;
             for (int i = 0; i < baseline.Paths.Length; i++)
             {
                 PathInfo path = baseline.Paths[i];
-                if (IsPhysical(path.Target.Technology, baseline.AdapterPaths[i])) physical = i;
-                else if (!SameTarget(path, chosen.Path) ||
-                    !SameText(baseline.DevicePaths[i], devicePath))
-                    throw new InvalidOperationException("原active含未选中的虚拟输出；第一版只支持一个物理屏及可选的指定虚拟屏。");
+                if (IsPhysical(path.Target.Technology, baseline.AdapterPaths[i]))
+                {
+                    if (SameTarget(path, chosen.Path))
+                        throw new InvalidOperationException("指定虚拟target与原物理target身份重合，环境探测不一致。");
+                    if (multiScreen && SameSourceRoute(path, chosen.Path))
+                        throw new InvalidOperationException("选定虚拟屏与实体屏共享显示源，拒绝切换。");
+                }
+                else if (!SameTarget(path, chosen.Path) || !SameText(baseline.DevicePaths[i], devicePath) ||
+                    !SameText(baseline.AdapterPaths[i], chosen.Device.AdapterPath))
+                    throw new InvalidOperationException("原active含未选中的虚拟输出 / An active virtual output is outside this screen-off session.");
             }
-            SourceMode source = GetSource(baseline, baseline.Paths[physical]);
-            if (SameTarget(baseline.Paths[physical], chosen.Path))
-                throw new InvalidOperationException("指定虚拟target与原物理target身份重合，环境探测不一致。");
+            SourceMode source = GetSource(baseline, baseline.Paths[primary]);
             PathInfo replacement = chosen.Path;
             replacement.Flags = (replacement.Flags & VirtualMode) | Active;
             replacement.Source.ModeIndex = (replacement.Flags & VirtualMode) != 0 ? 0x0000ffffU : 0U;
@@ -776,7 +871,7 @@ namespace OledPrototype
             mode.Adapter = replacement.Source.Adapter;
             mode.Source = source;
             return new Plan { Paths = new PathInfo[] { replacement }, Modes = new ModeInfo[] { mode },
-                DevicePath = chosen.Device.DevicePath, AdapterPath = chosen.Device.AdapterPath, OriginalPhysicalIndex = physical };
+                DevicePath = chosen.Device.DevicePath, AdapterPath = chosen.Device.AdapterPath, MultiScreen = multiScreen };
         }
 
         private static void ValidatePlan(Plan plan, bool allowFlexibleValidation = true)
@@ -803,17 +898,25 @@ namespace OledPrototype
         internal static bool HasOriginalPhysicalOutput(Snapshot baseline, Plan expected, Snapshot current)
         {
             ValidateArrayShapes(current);
-            if (current.Paths.Length > 2) return false;
-            int physical = expected.OriginalPhysicalIndex;
             bool matched = false;
             for (int i = 0; i < current.Paths.Length; i++)
             {
                 PathInfo path = current.Paths[i];
                 if (path.Target.Available == 0) return false;
-                if (SameTarget(path, baseline.Paths[physical]) &&
-                    path.Target.Technology == baseline.Paths[physical].Target.Technology &&
-                    SameText(current.DevicePaths[i], baseline.DevicePaths[physical]) &&
-                    SameText(current.AdapterPaths[i], baseline.AdapterPaths[physical]))
+                bool originalPhysical = false;
+                for (int j = 0; j < baseline.Paths.Length; j++)
+                {
+                    PathInfo originalPath = baseline.Paths[j];
+                    if (SameTarget(path, originalPath) && path.Target.Technology == originalPath.Target.Technology &&
+                        SameText(current.DevicePaths[i], baseline.DevicePaths[j]) &&
+                        SameText(current.AdapterPaths[i], baseline.AdapterPaths[j]) &&
+                        IsPhysical(originalPath.Target.Technology, baseline.AdapterPaths[j]))
+                    {
+                        originalPhysical = true;
+                        break;
+                    }
+                }
+                if (originalPhysical)
                     matched = true;
                 else if (!SameTarget(path, expected.Paths[0]) ||
                     path.Target.Technology != expected.Paths[0].Target.Technology ||
@@ -826,14 +929,7 @@ namespace OledPrototype
 
         internal static bool HasRestoredSnapshot(Snapshot baseline, Snapshot current)
         {
-            try {
-                VerifySnapshot(baseline, current);
-                foreach (PathInfo originalPath in baseline.Paths)
-                    foreach (PathInfo currentPath in current.Paths)
-                        if (SameRoute(originalPath, currentPath) && !SameDesktopImage(baseline, originalPath, current, currentPath))
-                            return false;
-                return true;
-            }
+            try { VerifySwitchSnapshot(baseline, current, true); return true; }
             catch (InvalidOperationException) { return false; }
         }
 
@@ -855,8 +951,11 @@ namespace OledPrototype
         }
 
         internal static void VerifySnapshot(Snapshot expected, Snapshot actual)
+        { VerifySwitchSnapshot(expected, actual, false); }
+
+        internal static void VerifySwitchSnapshot(Snapshot expected, Snapshot actual, bool verifyDesktopImage)
         {
-            ValidateSnapshot(expected);
+            ValidateSnapshot(expected, true);
             ValidateArrayShapes(actual);
             if (expected.Paths.Length != actual.Paths.Length)
                 throw new InvalidOperationException("active路径数量与原快照不一致。");
@@ -877,8 +976,9 @@ namespace OledPrototype
                     wanted.Target.Rotation != got.Target.Rotation || wanted.Target.Scaling != got.Target.Scaling ||
                     !SameRatio(wanted.Target.Refresh, got.Target.Refresh) ||
                     wanted.Target.ScanLine != got.Target.ScanLine ||
-                    !SameSignal(GetTarget(expected, wanted), GetTarget(actual, got)))
-                    throw new InvalidOperationException("原target虽active，但尺寸/位置/像素格式/旋转/时序未恢复：" +
+                    !SameSignal(GetTarget(expected, wanted), GetTarget(actual, got)) ||
+                    (verifyDesktopImage && !SameDesktopImage(expected, wanted, actual, got)))
+                    throw new InvalidOperationException("原target虽active，但尺寸/位置/像素格式/旋转/时序或桌面区域不匹配：" +
                         expected.DevicePaths[i]);
             }
         }
@@ -889,21 +989,213 @@ namespace OledPrototype
             ApplyRestore(snapshot);
         }
 
-        private static void ValidateRestore(Snapshot snapshot)
+        private static void ValidateRestore(Snapshot snapshot, List<Route> all = null)
         {
-            ValidateSnapshot(snapshot);
+            ValidateSnapshot(snapshot, true);
+            if (all == null) all = ReadRoutes(Query(QueryAll));
+            int missing = FindMissingRestoreRoute(snapshot, all);
+            if (missing >= 0) throw MissingRestoreRoute(snapshot.DevicePaths[missing]);
+            ValidateRestoreModes(snapshot);
+        }
+
+        private static Snapshot PlanOwnedRestore(Snapshot original)
+        {
+            ValidateSnapshot(original, true);
             List<Route> all = ReadRoutes(Query(QueryAll));
-            for (int i = 0; i < snapshot.Paths.Length; i++)
-            {
-                bool available = false;
-                foreach (Route route in all)
-                    if (SameRoute(snapshot.Paths[i], route.Path) && route.Device.Available &&
-                        SameText(snapshot.DevicePaths[i], route.Device.DevicePath) &&
-                        SameText(snapshot.AdapterPaths[i], route.Device.AdapterPath)) { available = true; break; }
-                if (!available) throw new InvalidOperationException("原快照路径当前不可用或身份已改变（例如重启后LUID变化）：" +
-                    snapshot.DevicePaths[i] + "；拒绝将旧快照应用到其他设备。");
+            if (CountPhysical(original) < 2) {
+                ValidateRestore(original, all);
+                return original;
             }
+            int missing = FindMissingRestoreRoute(original, all);
+            if (missing < 0 && TryValidateRestoreModes(original)) return original;
+            List<int> available = AvailablePhysicalIndexes(original, all);
+            if (available.Count == 0) {
+                if (missing >= 0) throw MissingRestoreRoute(original.DevicePaths[missing]);
+                throw new InvalidOperationException("完整原布局未通过严格VALIDATE，且没有仍可核实的原实体屏。");
+            }
+            List<int> ordered = PreferredPhysicalOrder(original, available);
+            if (ordered.Count > 1 && ordered.Count < original.Paths.Length) {
+                Snapshot relative = BuildPhysicalSubset(original, ordered, ordered[0]);
+                if (SourcesConnected(relative) && TryValidateRestoreModes(relative)) return relative;
+                // GDI can silently rearrange surfaces separated by a gap. Use
+                // an adjacent layout we can read back exactly after APPLY.
+                Snapshot adjacent = BuildPhysicalSubset(original, ordered, ordered[0], true);
+                if (TryValidateRestoreModes(adjacent)) return adjacent;
+            }
+            foreach (int index in ordered) {
+                Snapshot single = BuildPhysicalSubset(original, new int[] { index }, index);
+                if (TryValidateRestoreModes(single)) return single;
+            }
+            throw new InvalidOperationException("完整原布局和仍可用实体屏子集均未通过严格VALIDATE；完整快照继续保留。");
+        }
+
+        private static int FindMissingRestoreRoute(Snapshot snapshot, List<Route> all)
+        {
+            for (int i = 0; i < snapshot.Paths.Length; i++)
+                if (!RestoreRouteAvailable(snapshot, i, all)) return i;
+            return -1;
+        }
+
+        private static bool RestoreRouteAvailable(Snapshot snapshot, int index, List<Route> all)
+        {
+            PathInfo original = snapshot.Paths[index];
+            return all.Exists(route => route.Device.Available && route.Path.Target.Available != 0 &&
+                route.Path.Target.Technology == original.Target.Technology &&
+                SameRoute(original, route.Path) && SameText(snapshot.DevicePaths[index], route.Device.DevicePath) &&
+                SameText(snapshot.AdapterPaths[index], route.Device.AdapterPath));
+        }
+
+        private static InvalidOperationException MissingRestoreRoute(string devicePath)
+        {
+            return new InvalidOperationException("原快照路径当前不可用或身份已改变：" + devicePath +
+                "；拒绝将旧快照应用到其他设备。");
+        }
+
+        internal static Snapshot BuildAvailablePhysicalRestore(Snapshot original, List<Route> all)
+        {
+            ValidateSnapshot(original, true);
+            if (CountPhysical(original) < 2) return null;
+            if (FindMissingRestoreRoute(original, all) < 0) return null;
+            List<int> available = AvailablePhysicalIndexes(original, all);
+            if (available.Count == 0) return null;
+            List<int> ordered = PreferredPhysicalOrder(original, available);
+            Snapshot relative = BuildPhysicalSubset(original, ordered, ordered[0]);
+            return SourcesConnected(relative) ? relative : BuildPhysicalSubset(original, ordered, ordered[0], true);
+        }
+
+        private static List<int> AvailablePhysicalIndexes(Snapshot original, List<Route> all)
+        {
+            List<int> result = new List<int>();
+            for (int index = 0; index < original.Paths.Length; index++)
+                if (IsPhysical(original.Paths[index].Target.Technology, original.AdapterPaths[index]) &&
+                    RestoreRouteAvailable(original, index, all))
+                    result.Add(index);
+            return result;
+        }
+
+        private static int CountPhysical(Snapshot snapshot)
+        {
+            int count = 0;
+            for (int index = 0; index < snapshot.Paths.Length; index++)
+                if (IsPhysical(snapshot.Paths[index].Target.Technology, snapshot.AdapterPaths[index]))
+                    count++;
+            return count;
+        }
+
+        private static List<int> PreferredPhysicalOrder(Snapshot original, IEnumerable<int> indexes)
+        {
+            List<int> result = new List<int>(indexes);
+            result.Sort(delegate(int left, int right) {
+                SourceMode a = GetSource(original, original.Paths[left]);
+                SourceMode b = GetSource(original, original.Paths[right]);
+                bool aOrigin = a.X == 0 && a.Y == 0, bOrigin = b.X == 0 && b.Y == 0;
+                if (aOrigin != bOrigin) return aOrigin ? -1 : 1;
+                int compare = a.Y.CompareTo(b.Y);
+                if (compare != 0) return compare;
+                compare = a.X.CompareTo(b.X);
+                if (compare != 0) return compare;
+                return String.Compare(original.DevicePaths[left], original.DevicePaths[right],
+                    StringComparison.OrdinalIgnoreCase);
+            });
+            return result;
+        }
+
+        private static Snapshot BuildPhysicalSubset(Snapshot original, IList<int> indexes, int originIndex, bool adjacent = false)
+        {
+            if (indexes == null || indexes.Count == 0)
+                throw new ArgumentException("实体屏子集不能为空。", "indexes");
+            SourceMode origin = GetSource(original, original.Paths[originIndex]);
+            PathInfo[] paths = new PathInfo[indexes.Count];
+            ModeInfo[] modes = new ModeInfo[indexes.Count * 2];
+            string[] devices = new string[indexes.Count];
+            string[] adapters = new string[indexes.Count];
+            int nextX = 0;
+            for (int position = 0; position < indexes.Count; position++) {
+                int index = indexes[position];
+                if (!IsPhysical(original.Paths[index].Target.Technology, original.AdapterPaths[index]))
+                    throw new InvalidOperationException("恢复子集只能包含已核实原实体屏。");
+                PathInfo path = original.Paths[index];
+                SourceMode source = GetSource(original, path);
+                if (adjacent) {
+                    source.X = nextX;
+                    source.Y = 0;
+                    nextX = checked(nextX + (int)source.Width);
+                } else {
+                    source.X = checked(source.X - origin.X);
+                    source.Y = checked(source.Y - origin.Y);
+                }
+                bool virtualAware = (path.Flags & VirtualMode) != 0;
+                uint sourceIndex = (uint)(position * 2);
+                uint targetIndex = sourceIndex + 1;
+                path.Source.ModeIndex = virtualAware ? (sourceIndex << 16) | 0xffffU : sourceIndex;
+                path.Target.ModeIndex = virtualAware ? (targetIndex << 16) | 0xffffU : targetIndex;
+                path.Flags = (path.Flags & VirtualMode) | Active;
+                ModeInfo sourceMode = new ModeInfo {
+                    InfoType = 1, Id = path.Source.Id, Adapter = path.Source.Adapter, Source = source
+                };
+                ModeInfo targetMode = new ModeInfo {
+                    InfoType = 2, Id = path.Target.Id, Adapter = path.Target.Adapter,
+                    Target = GetTarget(original, original.Paths[index])
+                };
+                paths[position] = path;
+                modes[position * 2] = sourceMode;
+                modes[position * 2 + 1] = targetMode;
+                devices[position] = original.DevicePaths[index];
+                adapters[position] = original.AdapterPaths[index];
+            }
+            Snapshot subset = new Snapshot { Paths = paths, Modes = modes, DevicePaths = devices, AdapterPaths = adapters };
+            ValidateSnapshot(subset, true);
+            return subset;
+        }
+
+        private static int FindOriginalPhysicalIndex(Snapshot original, Snapshot actual, int actualIndex)
+        {
+            PathInfo path = actual.Paths[actualIndex];
+            for (int index = 0; index < original.Paths.Length; index++) {
+                PathInfo candidate = original.Paths[index];
+                if (IsPhysical(candidate.Target.Technology, original.AdapterPaths[index]) &&
+                    SameRoute(candidate, path) &&
+                    candidate.Target.Technology == path.Target.Technology &&
+                    SameText(original.DevicePaths[index], actual.DevicePaths[actualIndex]) &&
+                    SameText(original.AdapterPaths[index], actual.AdapterPaths[actualIndex]))
+                    return index;
+            }
+            return -1;
+        }
+
+        private static string PhysicalSubsetKey(Snapshot original, int[] indexes, int originIndex, bool adjacent)
+        {
+            List<string> identities = new List<string>();
+            foreach (int index in indexes)
+                identities.Add(original.DevicePaths[index] + "\n" + original.AdapterPaths[index]);
+            identities.Sort(StringComparer.OrdinalIgnoreCase);
+            StringBuilder key = new StringBuilder();
+            string originIdentity = original.DevicePaths[originIndex] + "\n" + original.AdapterPaths[originIndex];
+            AppendIdentity(key, "origin", originIdentity);
+            AppendIdentity(key, "members", String.Join("\n", identities.ToArray()));
+            AppendIdentity(key, "arrangement", adjacent ? "row" : "relative");
+            return key.ToString();
+        }
+
+        private static void AppendIdentity(StringBuilder key, string role, string identity)
+        {
+            key.Append(role);
+            key.Append('=');
+            key.Append(identity.Length.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            key.Append(':');
+            key.Append(identity);
+            key.Append('\n');
+        }
+
+        private static void ValidateRestoreModes(Snapshot snapshot)
+        {
             Set(snapshot.Paths, snapshot.Modes, BaseSetFlags | ValidateFlag, "校验原快照恢复");
+        }
+
+        private static bool TryValidateRestoreModes(Snapshot snapshot)
+        {
+            try { ValidateRestoreModes(snapshot); return true; }
+            catch (InvalidOperationException) { return false; }
         }
 
         private static void ApplyRestore(Snapshot snapshot)
@@ -1055,8 +1347,10 @@ namespace OledPrototype
         }
         private static bool SameRoute(PathInfo a, PathInfo b)
         {
-            return SameTarget(a, b) && SameLuid(a.Source.Adapter, b.Source.Adapter) && a.Source.Id == b.Source.Id;
+            return SameTarget(a, b) && SameSourceRoute(a, b);
         }
+        private static bool SameSourceRoute(PathInfo a, PathInfo b)
+        { return SameLuid(a.Source.Adapter, b.Source.Adapter) && a.Source.Id == b.Source.Id; }
         private static bool SameSource(SourceMode a, SourceMode b)
         {
             return a.Width == b.Width && a.Height == b.Height && a.X == b.X && a.Y == b.Y && a.PixelFormat == b.PixelFormat;
@@ -1142,18 +1436,24 @@ namespace OledPrototype
             }
         }
 
-        internal static void ValidateSnapshot(Snapshot snapshot)
+        internal static void ValidateSnapshot(Snapshot snapshot, bool allowMultiScreen = false)
         {
             ValidateArrayShapes(snapshot);
-            if (snapshot.Paths.Length > 2)
-                throw new InvalidOperationException("第一版拒绝多屏：原active最多一个物理target加一个指定虚拟target。");
-            int physical = 0, virtualCount = 0;
+            int physical = 0, physicalAtOrigin = 0, virtualCount = 0;
+            HashSet<string> devices = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < snapshot.Paths.Length; i++)
             {
                 PathInfo path = snapshot.Paths[i];
                 if (path.Target.Available == 0 || (path.Target.Status & 0x20) != 0)
                     throw new InvalidOperationException("原active target已不可用或为HMD，不能建立可靠恢复快照。");
-                if (IsPhysical(path.Target.Technology, snapshot.AdapterPaths[i])) physical++;
+                if (!devices.Add(snapshot.DevicePaths[i]))
+                    throw new InvalidOperationException("原active输出设备标识重复，拒绝歧义恢复。");
+                if (IsPhysical(path.Target.Technology, snapshot.AdapterPaths[i]))
+                {
+                    physical++;
+                    SourceMode source = GetSource(snapshot, path);
+                    if (source.X == 0 && source.Y == 0) physicalAtOrigin++;
+                }
                 else if (IsKnownVirtual(path.Target.Technology, snapshot.AdapterPaths[i])) virtualCount++;
                 else throw new InvalidOperationException("原active输出类型无法确认物理/虚拟身份：technology=" + path.Target.Technology);
                 GetTarget(snapshot, path);
@@ -1167,8 +1467,63 @@ namespace OledPrototype
                         throw new InvalidOperationException("desktop-image mode索引越界或类型错误。");
                 }
             }
-            if (physical != 1 || virtualCount > 1)
-                throw new InvalidOperationException("第一版要求恰好一个原active物理target，另可含一个指定虚拟target。");
+            if (virtualCount > 1)
+                throw new InvalidOperationException("原active含多块虚拟屏，拒绝复制/歧义来源。");
+            if (physical == 1) return;
+            if (physical > 1 && !allowMultiScreen)
+                throw new InvalidOperationException("此操作只允许一块实体屏；多屏切换未获授权。");
+            if (physical < 2 || physicalAtOrigin != 1)
+                throw new InvalidOperationException("多屏活动输出必须核实恰好一个位于原点的实体主屏。");
+            for (int i = 0; i < snapshot.Paths.Length; i++)
+            {
+                PathInfo path = snapshot.Paths[i];
+                SourceMode source = GetSource(snapshot, path);
+                for (int j = 0; j < i; j++)
+                {
+                    PathInfo other = snapshot.Paths[j];
+                    SourceMode otherSource = GetSource(snapshot, other);
+                    if (SameSourceRoute(path, other))
+                        throw new InvalidOperationException("活动输出共享/复制同一显示源，拒绝切换。");
+                    if (SourcesOverlap(source, otherSource))
+                        throw new InvalidOperationException("实体屏/虚拟屏桌面区域重叠，拒绝复制或非扩展布局。");
+                }
+            }
+        }
+
+        private static bool SourcesOverlap(SourceMode a, SourceMode b)
+        {
+            long left = a.X, top = a.Y, right = left + a.Width, bottom = top + a.Height;
+            long otherLeft = b.X, otherTop = b.Y, otherRight = otherLeft + b.Width, otherBottom = otherTop + b.Height;
+            return left < otherRight && otherLeft < right && top < otherBottom && otherTop < bottom;
+        }
+
+        private static bool SourcesConnected(Snapshot snapshot)
+        {
+            SourceMode[] sources = new SourceMode[snapshot.Paths.Length];
+            for (int i = 0; i < sources.Length; i++) sources[i] = GetSource(snapshot, snapshot.Paths[i]);
+            bool[] seen = new bool[sources.Length];
+            var pending = new Queue<int>();
+            seen[0] = true;
+            pending.Enqueue(0);
+            int connected = 1;
+            while (pending.Count != 0) {
+                SourceMode source = sources[pending.Dequeue()];
+                for (int i = 0; i < sources.Length; i++) {
+                    if (seen[i] || !ShareEdge(source, sources[i])) continue;
+                    seen[i] = true;
+                    connected++;
+                    pending.Enqueue(i);
+                }
+            }
+            return connected == sources.Length;
+        }
+
+        private static bool ShareEdge(SourceMode a, SourceMode b)
+        {
+            long ax = a.X, ay = a.Y, bx = b.X, by = b.Y;
+            long ar = ax + a.Width, ab = ay + a.Height, br = bx + b.Width, bb = by + b.Height;
+            return ((ar == bx || br == ax) && ay < bb && by < ab) ||
+                ((ab == by || bb == ay) && ax < br && bx < ar);
         }
 
         private static void ValidateOffProof(Snapshot snapshot)
@@ -1200,7 +1555,7 @@ namespace OledPrototype
         {
             switch (kind)
             {
-                case SnapshotKind.Original: ValidateSnapshot(snapshot); break;
+                case SnapshotKind.Original: ValidateSnapshot(snapshot, true); break;
                 case SnapshotKind.OffPlan: ValidateOffPlan(snapshot); break;
                 case SnapshotKind.OffProof: ValidateOffProof(snapshot); break;
                 default: throw new ArgumentOutOfRangeException("kind");
@@ -1237,7 +1592,8 @@ namespace OledPrototype
                     reader.ReadInt32() != 72 || reader.ReadInt32() != 64)
                     throw new InvalidDataException("恢复文件魔数、版本或结构尺寸不匹配。");
                 int paths = reader.ReadInt32(), modes = reader.ReadInt32();
-                if (paths < 1 || paths > 2 || modes < 1 || modes > MaxModes)
+                int maxPaths = kind == SnapshotKind.Original ? MaxPaths : 1;
+                if (paths < 1 || paths > maxPaths || modes < 1 || modes > MaxModes)
                     throw new InvalidDataException("恢复文件path/mode数量越界。");
                 long minimum = (long)paths * 72 + (long)modes * 64 + (long)paths * 8;
                 if (stream.Length - stream.Position < minimum) throw new InvalidDataException("恢复文件截断。");

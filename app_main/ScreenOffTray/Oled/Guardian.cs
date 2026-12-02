@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -168,12 +169,28 @@ namespace OledPrototype
             string chosen = exact ? proof : RuntimeMaintenance.OffProofPlanPath(path);
             if (!File.Exists(chosen)) return null;
             try {
-                if (exact && !String.Equals(File.ReadAllText(marker).Trim(), DisplayBackend.FileSha256(proof),
-                    StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException("off proof hash differs from ready marker");
+                if (!exact) {
+                    using (var plan = File.OpenRead(chosen))
+                        return DisplayBackend.ReadSnapshot(plan, DisplayBackend.SnapshotKind.OffPlan);
+                }
+
+                string expected = File.ReadAllText(marker).Trim();
                 using (var file = File.OpenRead(chosen))
-                    return DisplayBackend.ReadSnapshot(file, exact
-                        ? DisplayBackend.SnapshotKind.OffProof : DisplayBackend.SnapshotKind.OffPlan);
+                using (var reader = new BinaryReader(file)) {
+                    long length = file.Length;
+                    if (length > DisplayBackend.MaxFileBytes)
+                        throw new InvalidDataException("off proof exceeds the snapshot size limit");
+                    // Hash and parse the same bytes from a single read of the published proof.
+                    byte[] bytes = reader.ReadBytes((int)length);
+                    if (bytes.Length != length) throw new EndOfStreamException("off proof ended before the expected length");
+                    using (var sha = SHA256.Create()) {
+                        string actual = BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "");
+                        if (!String.Equals(expected, actual, StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidDataException("off proof hash differs from ready marker");
+                    }
+                    using (var content = new MemoryStream(bytes, false))
+                        return DisplayBackend.ReadSnapshot(content, DisplayBackend.SnapshotKind.OffProof);
+                }
             } catch (Exception ex) {
                 log("watchdog_off_evidence_unreadable: " + ex.Message);
                 return null;
@@ -207,6 +224,10 @@ namespace OledPrototype
                     if (stop.Requested) return 0;
                     int wait = 15000;
                     try {
+                        if (DisplayBackend.IsPhysicalFallbackActive(snapshot)) {
+                            Program.Log("watchdog_physical_fallback_verified; full_snapshot_retained");
+                            return 1;
+                        }
                         bool original = DisplayBackend.IsOriginalActive(snapshot, () =>
                             ScreenOffTray.DisplaySetupState.MatchesOffScene(trustedProfile, ScreenOffTray.DisplaySetupProbe.Probe()));
                         if (original) {

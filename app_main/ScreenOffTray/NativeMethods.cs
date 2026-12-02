@@ -69,6 +69,26 @@ namespace ScreenOffTray
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
 
+        [DllImport("kernel32.dll", ExactSpelling = true)]
+        private static extern uint GetCurrentThreadId();
+
+        [DllImport("user32.dll", ExactSpelling = true)]
+        private static extern IntPtr GetThreadDesktop(uint threadId);
+
+        [DllImport("user32.dll", EntryPoint = "GetUserObjectInformationW", ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetUserObjectInformation(IntPtr handle, int index, out int value, uint bytes, out uint bytesNeeded);
+
+        internal static bool IsOnInputDesktop()
+        {
+            const int UserObjectReceivesInput = 6; // UOI_IO
+            IntPtr desktop = GetThreadDesktop(GetCurrentThreadId());
+            int receivesInput;
+            uint bytesNeeded;
+            return desktop != IntPtr.Zero && GetUserObjectInformation(desktop, UserObjectReceivesInput,
+                out receivesInput, sizeof(int), out bytesNeeded) && receivesInput != 0;
+        }
+
         [DllImport("user32.dll", SetLastError = true)]
         private static extern IntPtr SendMessageTimeout(
             IntPtr hWnd,

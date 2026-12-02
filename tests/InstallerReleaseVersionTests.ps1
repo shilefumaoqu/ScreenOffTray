@@ -1,6 +1,6 @@
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
-$text=Get-Content -LiteralPath (Join-Path $root 'Installer/ScreenOffTray.iss') -Raw
+$text=Get-Content -LiteralPath (Join-Path $root 'Installer/ScreenOffTray.iss') -Raw -Encoding UTF8
 $version=[version]([regex]::Match($text,'#define ReleaseVersion "([\d.]+)"').Groups[1].Value)
 $upper=[uint32]([regex]::Match($text,'VersionLS > (\d+)').Groups[1].Value)
 $build=[Math]::Max(0,$version.Build);$revision=[Math]::Max(0,$version.Revision)
@@ -12,4 +12,15 @@ foreach($sample in @(@('0.2.0.0',$true),@('0.2.1.0',$true),@('0.2.2.0',$true),@(
  if($accepted -ne $sample[1]){throw ('Installer comparison mismatch '+$v)}
  'PASS numeric upgrade comparison: '+$v+' accepted='+$accepted
 }
-'22 numeric upgrade cases; reads actual Inno code/version; not an installation run.'
+$finishedPage=[regex]::Match($text,'(?s)if \(CurPageID = wpFinished\) and DriverReady and \(\(not IsUpgrade\) or ResumeFirstInstall\) then begin.*?end;').Value
+if(-not $finishedPage.Contains('WizardForm.FinishedLabel.Caption :=') -or
+  -not $finishedPage.Contains('WizardForm.NextButton.Caption :=')){
+  throw 'First-install/resume finish page does not describe automatic preparation'
+}
+$launchStart=$text.LastIndexOf('procedure FinishLaunch;')
+$launchEnd=$text.IndexOf('function GetCustomSetupExitCode',$launchStart)
+if($launchStart -lt 0 -or $launchEnd -lt 0){throw 'FinishLaunch procedure not found'}
+$code10Branch=[regex]::Match($text.Substring($launchStart,$launchEnd-$launchStart),'(?s)else if Code = 10 then begin.*?end\s*else if Code <> 0 then').Value
+if($code10Branch -notmatch '(?s)if IsUpgrade and \(not ResumeFirstInstall\) then\s+MsgBox\('){throw 'Code 10 modal is not limited to normal upgrades'}
+'PASS first-install/resume finish copy and Code 10 handoff'
+'22 numeric upgrade cases plus installer static branch assertions; reads actual Inno code/version; not an installation run.'

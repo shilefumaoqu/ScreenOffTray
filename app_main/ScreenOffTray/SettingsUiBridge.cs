@@ -64,6 +64,7 @@ namespace ScreenOffTray
         private void ShowSettings()
         {
             if(_exiting)return;
+            ReleaseIdlePowerRequest();
             CancelDisplayRetry("已打开设置，本次自动重关已取消。", "Settings was opened. Automatic screen-off for this incident was cancelled.");
             if(_settingsHost!=null){_settingsHost.Activate();return;}
             SettingsPipeHost host=null;
@@ -89,6 +90,7 @@ namespace ScreenOffTray
                     _setupPrompts.AcknowledgeVisibleState(_setup.IsReady,SetupPromptPolicy.AttentionKey(_setup.Result,_setup.LastPreparationError));
                 SavePromptHistory();
             }
+            PollAutomaticPreparation();
             UpdateMenuState();
         }
         private void UiExited(SettingsPipeHost host)
@@ -96,6 +98,7 @@ namespace ScreenOffTray
             if(!Object.ReferenceEquals(host,_settingsHost))return;
             _settingsHost=null;_uiShown=false;_session.SettingsKey-=ObserveSettingsKey;
             host.Dispose();
+            _automaticPreparation.CloseFirstInstallGuide();
             if(_setup.Preparing){_explicitPreparation=false;_setup.CancelPreparation();}
             if(_exiting){ContinueExit();return;}
             if (_migrationDone && !_session.IsBusy) {
@@ -199,7 +202,7 @@ namespace ScreenOffTray
                         _savingSettings=true;UpdateMenuState();
                         try{await Task.Run(delegate{SettingsMigration.Finish(request.Values.Minutes);});_migrationChoices=null;_timeoutMinutes=LoadTimeoutMinutes();_migrationDone=true;if(!_exiting)_setup.Recheck();}
                         finally{_savingSettings=false;if(_exiting)ContinueExit();}break;
-                    case "prepare":if(!StartAutomaticSetup())error="当前不能开始显示准备，请重新核对状态 / Display preparation could not start; check the current state";break;
+                    case "prepare":if(!StartManualPreparation())error="当前不能开始显示准备，请重新核对状态 / Display preparation could not start; check the current state";break;
                     case "cancelPrepare":_explicitPreparation=false;_setup.CancelPreparation();break;
                     case "recheck":if(_migrationDone && !_setup.Preparing && _session.CanStartSession)_setup.Recheck();else error="显示操作尚未完成，请稍后复检。 / Wait for display work to finish before checking again.";break;
                     case "refresh":_audioMonitor.RequestRefresh();break;

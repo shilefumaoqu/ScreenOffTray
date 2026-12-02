@@ -175,7 +175,9 @@
                           <Grid Width="102">
                             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
                             <Button Grid.Column="0" Style="{StaticResource IconButton}" Content="−" FontSize="16" Click="OnMinutesDown"/>
-                            <TextBox x:Name="MinutesInput" Grid.Column="1" Text="3" Style="{StaticResource InputBox}" BorderThickness="0" Background="Transparent" TextAlignment="Center" VerticalContentAlignment="Center" FontSize="12" Padding="0" PreviewTextInput="OnMinutesTextInput"/>
+                            <TextBox x:Name="MinutesInput" Grid.Column="1" Text="3" Style="{StaticResource InputBox}" BorderThickness="0" Background="Transparent" TextAlignment="Center" VerticalContentAlignment="Center" FontSize="12" Padding="0"
+                                     InputMethod.IsInputMethodEnabled="False" PreviewTextInput="OnMinutesTextInput"
+                                     PreviewMouseLeftButtonDown="OnMinutesMouseDown" GotKeyboardFocus="OnMinutesGotFocus"/>
                             <Button Grid.Column="2" Style="{StaticResource IconButton}" Content="+" FontSize="15" Click="OnMinutesUp"/>
                           </Grid>
                         </Border>

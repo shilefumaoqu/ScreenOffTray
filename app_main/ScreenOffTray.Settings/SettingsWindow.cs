@@ -463,6 +463,11 @@ namespace ScreenOffTray.SettingsUi
         private void OnProtectionMinutesDown(object sender,RoutedEventArgs e){ProtectionMinutesInput.Text=Math.Max(1,ProtectionMinutes-1).ToString();}
         private void OnProtectionMinutesUp(object sender,RoutedEventArgs e){ProtectionMinutesInput.Text=Math.Min(1440,ProtectionMinutes+1).ToString();}
         private void OnMinutesTextInput(object sender,TextCompositionEventArgs e){int ignored;e.Handled=!Int32.TryParse(e.Text,out ignored);}
+        private void OnMinutesGotFocus(object sender,KeyboardFocusChangedEventArgs e){MinutesInput.SelectAll();}
+        private void OnMinutesMouseDown(object sender, MouseButtonEventArgs e)
+        {
+            if (!MinutesInput.IsKeyboardFocusWithin && MinutesInput.Focus()) e.Handled = true;
+        }
         private void OnHotkeyGotFocus(object sender,KeyboardFocusChangedEventArgs e){HotkeyInput.SelectAll();}
         private void OnHotkeyPreviewKeyDown(object sender,KeyEventArgs e){e.Handled=true;}
         private void OnResetHotkey(object sender,RoutedEventArgs e){HotkeyInput.Text="Ctrl + Alt + F10";ShortcutEdited=true;}

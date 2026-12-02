@@ -335,12 +335,11 @@ procedure CurPageChanged(CurPageID: Integer);
 begin
   if (CurPageID = wpFinished) and (HelperCode = 3010) then
     WizardForm.FinishedLabel.Caption := '驱动需要您手动重启。安装程序不会自动重启。重启后重新运行安装程序完成可用性检查。';
-  if (CurPageID = wpFinished) and DriverReady and IsUpgrade then begin
+  if (CurPageID = wpFinished) and DriverReady and IsUpgrade and (not ResumeFirstInstall) then begin
     WizardForm.FinishedLabel.Caption := '程序已更新，现有驱动和设置已保留。点击完成启动程序。';
   end;
-  if (CurPageID = wpFinished) and DriverReady and (not IsUpgrade) then begin
-    WizardForm.FinishedLabel.Caption := '程序文件已安装。接下来将检查显示条件，并引导您一键完成关屏配置。' + #13#10 + #13#10 +
-      '点击“完成并配置”继续；关屏是否可用，以随后配置窗口的检查结果为准。';
+  if (CurPageID = wpFinished) and DriverReady and ((not IsUpgrade) or ResumeFirstInstall) then begin
+    WizardForm.FinishedLabel.Caption := '程序文件已安装。点击“完成并配置”启动后会先检查显示条件；满足条件时将自动准备关屏，期间可能短暂闪屏。需要确认时，将在设置窗口中提示。';
     WizardForm.NextButton.Caption := '完成并配置';
   end;
 end;
@@ -365,8 +364,10 @@ begin
       Code) then
       MsgBox('文件已安装，但无法启动 ScreenOffTray。请从开始菜单打开程序，不要重复安装显示驱动。', mbError, MB_OK)
 #if HasSettingsUi == "1"
-    else if Code = 10 then
-      MsgBox('程序已启动，关屏暂不可用。请在已打开的设置窗口中查看原因。', mbInformation, MB_OK)
+    else if Code = 10 then begin
+      if IsUpgrade and (not ResumeFirstInstall) then
+        MsgBox('程序已启动，关屏暂不可用。请在已打开的设置窗口中查看原因。', mbInformation, MB_OK)
+    end
     else if Code <> 0 then
       MsgBox('文件已安装，但15秒内未收到完整启动确认。程序可能仍在初始化，请先核对托盘；若未启动，可从开始菜单重试。请保留安装日志，不要重复安装显示驱动。', mbError, MB_OK)
 #endif
