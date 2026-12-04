@@ -120,4 +120,39 @@ namespace OledPrototype
             }
         }
     }
+
+    internal sealed class WindowRestoreQueue
+    {
+        private readonly object sync = new object();
+        private Action pending;
+        private bool running;
+
+        internal void Enqueue(Action restore)
+        {
+            lock (sync) {
+                // Only the most recent verified wake can still own the layout.
+                pending = restore;
+                if (running) return;
+                running = true;
+                Task.Run((Action)Run);
+            }
+        }
+
+        private void Run()
+        {
+            while (true) {
+                Action restore;
+                lock (sync) {
+                    restore = pending;
+                    pending = null;
+                    if (restore == null) {
+                        running = false;
+                        return;
+                    }
+                }
+                try { restore(); }
+                catch (Exception ex) { Program.Log("window_layout_restore_failed: " + ex.GetType().Name); }
+            }
+        }
+    }
 }

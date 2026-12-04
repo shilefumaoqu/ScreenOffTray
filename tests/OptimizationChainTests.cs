@@ -724,12 +724,31 @@ namespace ScreenOffTray.Tests
             try{restoreFailure.UpdateAsync(()=>values["form"]=99).GetAwaiter().GetResult();throw new Exception("restore failure not observed");}catch(AggregateException error){Check(error.InnerExceptions.Count==2,"memory-restore failure remains an explicit unsafe rollback result");}
         }
 
+        private static void LatestWindowRestoreIsKept()
+        {
+            var queue = new WindowRestoreQueue();
+            var started = new TaskCompletionSource<bool>();
+            var released = new TaskCompletionSource<bool>();
+            var latest = new TaskCompletionSource<bool>();
+            int stale = 0;
+            queue.Enqueue(delegate { started.SetResult(true); released.Task.Wait(3000); });
+            try {
+                Check(started.Task.Wait(3000), "the first window restoration runs off the display coordinator");
+                queue.Enqueue(delegate { Interlocked.Increment(ref stale); });
+                queue.Enqueue(delegate { latest.SetResult(true); });
+                Check(!latest.Task.IsCompleted, "a new window restoration waits without overtaking an active restore");
+            } finally { released.TrySetResult(true); }
+            Check(latest.Task.Wait(3000) && Volatile.Read(ref stale) == 0,
+                "when two more wakes occur, the latest verified window layout is restored after the active worker");
+        }
+
 #endif
         private static int Main()
         {
             try { Queries(); Requests();
 #if !BASELINE
                 MediaRetry();ExitBarrier(); Writer(); Hotkeys(); UnexpectedOutput(); TrustedDisplayScenes();
+                LatestWindowRestoreIsKept();
                 ReuseVerifiedDisplayReturn(false); ReuseVerifiedDisplayReturn(true);
                 var source=new AudioSnapshot{Known=true,Sources=new[]{new AudioSource{ExePath=@"C:\app.exe",DisplayName="App",ProcessIds=new[]{42}}}};
                 var options=new PlaybackOptions{WhitelistPaths=new[]{@"C:\app.exe"}};

@@ -68,7 +68,7 @@ namespace OledPrototype
         }
         private PreparationAttempt preparation;
         private WindowLayoutSnapshot windowLayout;
-        private int windowRestorePending;
+        private readonly WindowRestoreQueue windowRestore = new WindowRestoreQueue();
         private long preparationId, displayVersion;
         private long endAttemptVersion = -1;
         private int endAttempts;
@@ -709,18 +709,13 @@ namespace OledPrototype
                 !localRecoveryTried && !pendingFaultRecovery && !recoveryUnavailable && !replenishingGuardian)
                 verifiedReturn = restoredScene;
             var layout = System.Threading.Interlocked.Exchange(ref windowLayout, null);
-            if (restoredScene.HasValue && layout != null &&
-                System.Threading.Interlocked.CompareExchange(ref windowRestorePending, 1, 0) == 0) {
+            if (restoredScene.HasValue && layout != null) {
                 long topology = restoredScene.Value.TopologyVersion, operation = displayVersion;
-                Task.Run(delegate {
-                    try {
-                        Func<bool> current = () => topology == sceneVersion() && operation == System.Threading.Volatile.Read(ref displayVersion);
-                        if (!current()) return;
-                        int submitted = layout.Restore(current);
-                        Program.Log("window_layout_restore; captured=" + layout.Count + "; submitted=" + submitted);
-                    }
-                    catch (Exception ex) { Program.Log("window_layout_restore_failed: " + ex.GetType().Name); }
-                    finally { System.Threading.Interlocked.Exchange(ref windowRestorePending, 0); }
+                windowRestore.Enqueue(delegate {
+                    Func<bool> current = () => topology == sceneVersion() && operation == System.Threading.Volatile.Read(ref displayVersion);
+                    if (!current()) return;
+                    int submitted = layout.Restore(current);
+                    Program.Log("window_layout_restore; captured=" + layout.Count + "; submitted=" + submitted);
                 });
             }
             offOutput.Disarm();
