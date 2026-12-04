@@ -1,3 +1,25 @@
+# ScreenOffTray 0.3.1
+
+## 简体中文
+
+- **唤醒后窗口回位。** 原实体屏布局核验通过后，程序把仍在运行的窗口放回原屏幕、位置和大小，并尽量恢复最大化状态。用户唤醒后开始操作时，尚未执行的回位会取消，已经移动的窗口位置会保留。
+- **显示切换后能继续。** 远程或其他虚拟屏接管期间暂停关屏。实体屏重新出现后，程序只读复检当前布局。核验通过后重新开始空闲计时，手动暂停继续生效。Windows 暂时查不到显示状态时会在限定时间内重试。
+- **需要时才补分辨率。** 正常显示检查自动进行。单屏确实缺少所需虚拟分辨率时才显示「一键准备」。对可写配置补齐模式后，程序会自动复检。受保护的配置由配置所有者处理。
+- **可从 0.3.0 软件内升级。** 在「关于 → 检查更新」下载并校验安装包，再点击「保存并重启更新」。普通升级保留设置并复用现有可用驱动。
+
+实机验证覆盖单屏只读预检和虚拟模式读取。缺模式写入、驱动重载和新增的双屏回位场景通过隔离测试验证。详见 [PR #26](https://github.com/shilefumaoqu/ScreenOffTray/pull/26) 和 [验证记录](docs/版本验证.md)。
+
+## English
+
+- **Restore windows after wake.** After the original physical layout is verified, ScreenOffTray returns existing windows to their original displays, positions and sizes, including supported maximized windows. New user input cancels moves that have not started, and manually moved windows stay where the user left them.
+- **Resume after display changes.** Screen-off pauses while a remote or virtual output owns the desktop. The app verifies the returning physical layout read-only before restarting the idle timer. A manual pause remains in effect. Transient Windows display query failures receive bounded retries.
+- **Add missing resolutions on demand.** Routine checks run automatically. A verified single-display setup shows Prepare only when the required virtual resolution is missing. The app rechecks after the resolution is added to a writable configuration. Protected configurations remain under their owner’s control.
+- **Update from 0.3.0 in the app.** Open About → Check for updates. Download and verify the installer, then choose Save and restart to update. Routine upgrades retain settings and reuse a working driver.
+
+Live checks covered single-display preflight and read-only virtual mode enumeration. Isolated fixtures covered missing-mode writes, device reload and the new dual-display return scenarios. See [PR #26](https://github.com/shilefumaoqu/ScreenOffTray/pull/26) and the [validation notes](docs/版本验证.md).
+
+---
+
 # ScreenOffTray 0.3.0
 
 - 通过核验的多块独立扩展屏可一起定时或手动关屏。唤醒后优先恢复原布局。拔掉部分原屏时，连续两次确认同一组剩余原屏稳定至少两秒后结束恢复，并保留完整布局记录。
