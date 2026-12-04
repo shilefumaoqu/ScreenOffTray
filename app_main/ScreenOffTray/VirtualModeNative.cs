@@ -200,6 +200,7 @@ namespace ScreenOffTray
                             "已尝试原子替换，XML 提交状态未确认 / Atomic replacement was attempted; XML commit status is unconfirmed.";
                         throw new IOException(status + " 不重载、不自动回滚 / No reload or automatic rollback. Record: " + record + "; actual replaced backup: " + replaced + "; " + ex.Message, ex);
                     }
+                    if (ex is VirtualModeAlreadyListedException) throw;
                     if (ex is UnauthorizedAccessException) throw new UnauthorizedAccessException("配置目录受到保护，未完成原子替换；记录 / Configuration directory is protected; atomic replacement incomplete. Record: " + record, ex);
                     throw new IOException("模式配置提交未完成；保留原件与实际替换备份，不重载 / Mode configuration commit incomplete; original and actual replacement backup retained, no reload. Record: " + record + "; " + ex.Message, ex);
                 } finally {
@@ -215,7 +216,10 @@ namespace ScreenOffTray
                 string file = CurrentPath();
                 return WriteConfig(file, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ScreenOffTray", "模式适配记录"),
                     original, desired, requirement, delegate {
-                        VirtualModeAdaptation.Check(requirement, Read()); CurrentPath();
+                        var current = Read();
+                        VirtualModeAdaptation.Check(requirement, current);
+                        if (current.Listed) throw new VirtualModeAlreadyListedException();
+                        CurrentPath();
                         if (verifyDesktopMutation != null) verifyDesktopMutation();
                     });
             } catch (UnauthorizedAccessException ex) {

@@ -22,6 +22,8 @@ namespace ScreenOffTray
             return temporary ? (Exception)new VirtualModeNotReadyException(operation + ": display enumeration is not ready.") : new InvalidOperationException(operation);
         }
     }
+    internal sealed class VirtualModeAlreadyListedException : Exception { }
+
     internal sealed class VirtualModeRequirement
     {
         internal uint Width, Height, Rotation;
@@ -88,8 +90,15 @@ namespace ScreenOffTray
                 }
                 byte[] desired = VirtualModeConfig.Add(original, initial.Width, initial.Height);
                 if (!VirtualModeConfig.Same(original, desired)) {
-                    result.Diagnostics = platform.Commit(original, desired, initial);
-                    result.Changed = true;
+                    try {
+                        result.Diagnostics = platform.Commit(original, desired, initial);
+                        result.Changed = true;
+                    } catch (VirtualModeAlreadyListedException) {
+                        result.Verify();
+                        result.Success = true;
+                        result.Diagnostics = "Exact live virtual mode became available during final validation; no configuration change or device reload.";
+                        return result;
+                    }
                 } else {
                     result.Diagnostics = "XML already contains the exact mode; no commit or write-permission check. A single explicit reload is required because Windows has not listed it.";
                 }

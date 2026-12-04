@@ -446,14 +446,7 @@ namespace ScreenOffTray
                     settledGeneration = token;
                     settledTopologyVersion = version;
                     Diagnostics = String.IsNullOrEmpty(result.Diagnostics) ? result.Zh + "\r\n" + result.En : result.Diagnostics;
-                    if (failedDesktopMode != null && !result.SceneReadIncomplete) {
-                        if (VirtualModeAdaptation.SameRequirement(failedDesktopMode.Requirement, result.MissingDesktopMode))
-                            Diagnostics += "\r\n" + failedDesktopMode.Diagnostics + "\r\n" + modeFailure;
-                        else {
-                            failedDesktopMode = null;
-                            modeFailure = LastPreparationError = "";
-                        }
-                    }
+                    RetainModeFailureDetails(result);
                     // Only the explicit preparation transaction replaces a
                     // completed profile. Observing another layout is read-only.
                     if (String.IsNullOrEmpty(completedProfile) && result.MatchingLive && observedProfile != result.Profile) {
@@ -543,6 +536,17 @@ namespace ScreenOffTray
             Volatile.Write(ref verifiedTopologyVersion, version);
             ready = true;
         }
+        private void RetainModeFailureDetails(DisplaySetupResult result)
+        {
+            if (failedDesktopMode == null) return;
+            if (result.SceneReadIncomplete || VirtualModeAdaptation.SameRequirement(failedDesktopMode.Requirement, result.MissingDesktopMode))
+                Diagnostics += "\r\n" + failedDesktopMode.Diagnostics + "\r\n" + modeFailure;
+            else {
+                failedDesktopMode = null;
+                modeFailure = LastPreparationError = "";
+            }
+        }
+
         private void ExpireQuery(long id, int token, long version)
         {
             if (disposed || id != queryId || queryTimedOut || (!queryAwaiting && autoClock.Milliseconds-queryStarted<30000)) return;
@@ -555,6 +559,7 @@ namespace ScreenOffTray
             }
             Result = new DisplaySetupResult { Zh = "显示检查超过30秒，关屏保持暂停。原查询结束前不会重复启动。", En = "Display check timed out after 30 seconds; display off remains paused. Waiting for the original query.", Diagnostics = "read_only_query_timeout" };
             Diagnostics = Result.Diagnostics; settledGeneration = generation;
+            RetainModeFailureDetails(Result);
             if (Changed != null) Changed();
         }
         internal bool Complete()

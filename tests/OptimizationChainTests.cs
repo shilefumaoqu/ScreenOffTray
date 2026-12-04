@@ -439,6 +439,30 @@ namespace ScreenOffTray.Tests
             current.SetResult(OffOutputReading.Unknown);
             Check(check.Poll(30002 + OffOutputCheck.ExternalRecheckInterval, 4) == OffOutputReading.Unknown && check.WasExternal && check.ExternalOutputActive,
                 "an unknown probe preserves the external-output session marker");
+
+            long physicalAt = 30002 + 2 * OffOutputCheck.ExternalRecheckInterval;
+            check.Poll(physicalAt, 4);
+            current.SetResult(new OffOutputSample(new DisplaySetupResult { Profile = "returning desktop" }));
+            Check(check.Poll(physicalAt + 1, 4) == null && check.ExternalOutputActive,
+                "a tentative physical sample keeps external ownership until handback");
+            check.Poll(physicalAt + 2001, 4);
+            current.SetResult(OffOutputReading.Unknown);
+            Check(check.Poll(physicalAt + 2002, 4) == OffOutputReading.Unknown && check.ExternalOutputActive,
+                "a query gap during physical return does not abandon external observation");
+
+            long nextExternalRead = physicalAt + 2002 + OffOutputCheck.ExternalRecheckInterval;
+            int beforeRetry = reads;
+            check.Poll(nextExternalRead - 1, 4);
+            check.Poll(nextExternalRead, 4);
+            Check(reads == beforeRetry + 1, "an unverified return retains the bounded read-only interval");
+            current.SetResult(OffOutputReading.ManagedOffUnsealed);
+            Check(check.Poll(nextExternalRead + 1, 4) == OffOutputReading.ManagedOffUnsealed && check.ExternalOutputActive,
+                "a managed output without sealed proof keeps the observer active");
+            nextExternalRead += 1 + OffOutputCheck.ExternalRecheckInterval;
+            check.Poll(nextExternalRead, 4);
+            current.SetResult(OffOutputReading.ManagedOff);
+            Check(check.Poll(nextExternalRead + 1, 4) == OffOutputReading.ManagedOff && !check.ExternalOutputActive,
+                "verified managed output ends the external observation interval");
         }
         private static void UnexpectedOutput()
         {

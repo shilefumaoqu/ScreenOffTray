@@ -133,6 +133,17 @@ namespace ScreenOffTray.Tests
             int verify = 0;
             Reject(() => VirtualModeNative.WriteConfig(file, records, desired, VirtualModeConfig.Add(desired, 1080, 1920), Requirement(false), () => { if (++verify == 2) throw new Exception("physical changed before write"); }), "physical change at final commit boundary refuses mutation");
             Check(VirtualModeConfig.Same(desired, File.ReadAllBytes(file)), "last boundary refusal preserves configuration");
+            int checksBeforeReplace = 0, replacedAfterModeAppeared = 0;
+            try {
+                VirtualModeNative.WriteConfig(file, records, desired, VirtualModeConfig.Add(desired, 1080, 1920),
+                    Requirement(false), () => { if (++checksBeforeReplace == 2) throw new VirtualModeAlreadyListedException(); },
+                    (s, t, b) => replacedAfterModeAppeared++);
+                throw new Exception("Final mode validation did not stop replacement");
+            } catch (VirtualModeAlreadyListedException) {
+                Check(replacedAfterModeAppeared == 0 && VirtualModeConfig.Same(desired, File.ReadAllBytes(file)) &&
+                    Directory.GetFiles(temporary, "*.tmp").Length == 0,
+                    "the final native guard can abandon the staged write without replacing the original");
+            }
             using (var guard = new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
                 Reject(() => VirtualModeNative.WriteConfig(file, records, desired, desired, Requirement(false), () => {}), "concurrent exclusive writer refused");
             Check(Directory.GetFiles(temporary, "*.tmp").Length == 0, "uncommitted staging cleaned after final verification failure");
@@ -169,6 +180,11 @@ namespace ScreenOffTray.Tests
             result = VirtualModeAdaptation.Run(listedBeforeWrite, () => false, Requirement(false));
             Check(result.Success && !result.Changed && listedBeforeWrite.Commits == 0 && listedBeforeWrite.Restarts == 0,
                 "the exact mode appearing before commit prevents an unnecessary XML write and restart");
+            var listedAtCommit = new Fake();
+            listedAtCommit.OnCommit = () => { listedAtCommit.Listed = true; throw new VirtualModeAlreadyListedException(); };
+            result = VirtualModeAdaptation.Run(listedAtCommit, () => false, Requirement(false));
+            Check(result.Success && !result.Changed && !result.Reloaded && listedAtCommit.Writes == 0 && listedAtCommit.Restarts == 0,
+                "the final native listed-mode result verifies success without writing or reloading");
             var never = new Fake { NeverList = true }; result = VirtualModeAdaptation.Run(never, () => false);
             Check(!result.Success && never.Restarts == 1 && never.Delays == 39, "mode not applied fails after bounded virtual-time polling without restarting again");
             var uac = new Fake { OnRestart = () => { throw new OperationCanceledException("UAC cancelled"); } }; result = VirtualModeAdaptation.Run(uac, () => false);
@@ -259,7 +275,14 @@ namespace ScreenOffTray.Tests
                 var notReloaded = new Fake { OnRestart = () => { throw new OperationCanceledException("UAC cancelled"); } };
                 Check(state.PrepareDesktopMode(() => true, a => notReloaded), "an acknowledged append can encounter cancelled elevation");
                 Pump(callbacks, () => !state.Preparing);
+                observed = DisplaySetupResult.ForDesktopProbeFailure(new DisplayConfigNotReadyException("temporary probe gap"), 1);
                 clock.Value += 2000; state.CheckSettlingScene();
+                Pump(callbacks, () => state.HasSettledResult);
+                Check(state.ModePreparationId == 0 && state.Diagnostics.Contains("temporary probe gap") &&
+                    state.Diagnostics.Contains("fake commit") && state.Diagnostics.Contains("UAC cancelled"),
+                    "an incomplete probe keeps the prior write receipt without offering an unknown mode");
+                observed = missing;
+                clock.Value += 5000; state.CheckSettlingScene();
                 Pump(callbacks, () => state.HasSettledResult);
                 Check(notReloaded.Writes == 1 && !state.IsReady && state.Detail(true).Contains("resolution was saved") &&
                     state.Diagnostics.Contains("fake commit") && state.Diagnostics.Contains("UAC cancelled"),

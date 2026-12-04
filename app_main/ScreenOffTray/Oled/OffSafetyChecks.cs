@@ -170,10 +170,12 @@ namespace OledPrototype
                 String.IsNullOrEmpty(sample.LayoutIdentity))
                 result = OffOutputReading.Unknown;
             unconfirmed = result == OffOutputReading.Unknown;
-            if (!unconfirmed) ExternalOutputActive = result == OffOutputReading.External;
+            if (result == OffOutputReading.External) ExternalOutputActive = true;
+            else if (result == OffOutputReading.ManagedOff) ExternalOutputActive = false;
             if (result != OffOutputReading.PhysicalActiveUntrusted) confirmingChangedPhysical = false;
             if (result == OffOutputReading.ManagedOffUnsealed) {
                 managedVersion = managedSince = originalSince = -1;
+                if (ExternalOutputActive) RecheckAt(now + ExternalRecheckInterval);
                 return result;
             }
             if (result == OffOutputReading.ManagedOff) {
@@ -225,6 +227,9 @@ namespace OledPrototype
                 }
                 if (result == OffOutputReading.PhysicalActive && sample.Scene != null)
                     VerifiedReturn = new VerifiedDisplayReturn(sample.Scene, version);
+                // An external takeover stays latched until the session releases
+                // the old guard or again sees a verified managed off output.
+                if (ExternalOutputActive) RecheckAt(now + ExternalRecheckInterval);
                 return result;
             }
             next = Math.Min(next, originalSince + ReturnStability);
