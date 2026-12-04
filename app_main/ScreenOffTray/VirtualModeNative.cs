@@ -222,9 +222,12 @@ namespace ScreenOffTray
                 throw new InvalidOperationException("配置受到保护，未写入也未重载。请由配置所有者补充精确模式，再重新检查；本工具不会提权写入共享配置 / Configuration is protected; no write or reload. Ask its owner to add the exact mode and check again. No elevated shared-file writer is provided.", ex);
             }
         }
-        public void Restart(VirtualModeRequirement requirement)
+        public bool RestartIfMissing(VirtualModeRequirement requirement)
         {
-            VirtualModeAdaptation.Check(requirement, Read()); CurrentPath();
+            var current = Read();
+            VirtualModeAdaptation.Check(requirement, current);
+            if (current.Listed) return false;
+            CurrentPath();
             string executable = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), Environment.Is64BitProcess ? @"System32\pnputil.exe" : @"Sysnative\pnputil.exe");
             try {
                 if (verifyDesktopMutation != null) verifyDesktopMutation();
@@ -240,6 +243,7 @@ namespace ScreenOffTray
                 if (ex.NativeErrorCode == 1223) throw new OperationCanceledException("管理员确认已取消，未完成设备重载 / Administrator confirmation cancelled; device restart did not complete.", ex);
                 throw;
             }
+            return true;
         }
         public void Delay() { Thread.Sleep(250); }
         [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode, EntryPoint = "CM_Locate_DevNodeW")] private static extern uint CM_Locate_DevNode(out uint dev, string id, uint flags);

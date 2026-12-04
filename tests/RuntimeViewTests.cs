@@ -456,6 +456,18 @@ namespace ScreenOffTray.Tests
                     Set(root,"_lastDetachVersion",setup.TopologyVersion);
                     Check((bool)detachSuppressed.Invoke(root,new object[]{"same desktop"}),
                         "an attempted desktop detach is suppressed within the same topology event");
+                    Set(session,"flow",new SessionFlow());
+                    Set(session,"preparation",null);
+                    physicalScene=new DisplaySetupResult { Profile="same desktop", DesktopReadOnly=true, ManagedDisplayActive=true, SceneObserved=true };
+                    Packet manualProbeReply=null;
+                    displayCommand.Invoke(root,new object[]{new Packet{Kind="recheck"},new Action<Packet>(p=>manualProbeReply=p)});
+                    Action probeDone;
+                    if(!System.Threading.SpinWait.SpinUntil(()=>!sceneCallbacks.IsEmpty,3000) || !sceneCallbacks.TryDequeue(out probeDone))
+                        throw new Exception("Expected the explicit isolated display check");
+                    probeDone();
+                    Check(manualProbeReply!=null && manualProbeReply.Error==null && setup.Result==physicalScene &&
+                        (bool)detachSuppressed.Invoke(root,new object[]{"same desktop"}),
+                        "an explicit read-only recheck cannot reset the detach suppression for the same topology");
                     setup.SignalTopologyChange();
                     Check(!(bool)detachSuppressed.Invoke(root,new object[]{"same desktop"}),
                         "a subsequent topology event permits the same profile to be tried again");

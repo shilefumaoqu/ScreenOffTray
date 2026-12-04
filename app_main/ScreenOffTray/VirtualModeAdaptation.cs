@@ -34,7 +34,7 @@ namespace ScreenOffTray
         VirtualModeRequirement Read();
         byte[] ReadConfig();
         string Commit(byte[] original, byte[] desired, VirtualModeRequirement requirement);
-        void Restart(VirtualModeRequirement requirement);
+        bool RestartIfMissing(VirtualModeRequirement requirement);
         void Delay();
     }
     internal sealed class VirtualModeAdaptationResult
@@ -77,8 +77,16 @@ namespace ScreenOffTray
                     result.Diagnostics = "Exact live virtual mode already listed; no configuration access or device reload."; return result;
                 }
                 byte[] original = platform.ReadConfig();
+                Cancel(cancelled);
+                var beforeWrite = platform.Read();
+                Check(initial, beforeWrite);
+                if (beforeWrite.Listed) {
+                    result.Verify();
+                    result.Success = true;
+                    result.Diagnostics = "Exact live virtual mode became available before writing; no configuration change or device reload.";
+                    return result;
+                }
                 byte[] desired = VirtualModeConfig.Add(original, initial.Width, initial.Height);
-                Cancel(cancelled); Check(initial, platform.Read());
                 if (!VirtualModeConfig.Same(original, desired)) {
                     result.Diagnostics = platform.Commit(original, desired, initial);
                     result.Changed = true;
@@ -90,7 +98,13 @@ namespace ScreenOffTray
                 Cancel(cancelled);
                 // No old CCD snapshot or setup guardian exists across this call.
                 // The caller keeps its gate until even a cancelled restart returns.
-                platform.Restart(initial); result.Reloaded = true;
+                result.Reloaded = platform.RestartIfMissing(initial);
+                if (!result.Reloaded) {
+                    result.Verify();
+                    result.Success = true;
+                    result.Diagnostics += "\r\nExact live virtual mode became available before reload; no restart or elevation.";
+                    return result;
+                }
                 string lastNotReady = "";
                 for (int n = 0; n < 40; n++) {
                     Cancel(cancelled);

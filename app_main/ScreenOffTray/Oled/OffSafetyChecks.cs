@@ -208,12 +208,12 @@ namespace OledPrototype
                 confirmingChangedPhysical = false;
             }
             if (now - originalSince >= ReturnStability) {
+                if (result != OffOutputReading.PhysicalActive && now < physicalHandbackNotBefore) {
+                    confirmingChangedPhysical = false;
+                    RecheckAt(Math.Min(now + ReturnStability, physicalHandbackNotBefore));
+                    return null;
+                }
                 if (result == OffOutputReading.PhysicalActiveUntrusted) {
-                    if (now < physicalHandbackNotBefore) {
-                        confirmingChangedPhysical = false;
-                        RecheckAt(Math.Min(now + ReturnStability, physicalHandbackNotBefore));
-                        return null;
-                    }
                     if (!confirmingChangedPhysical) {
                         // A settled candidate needs one fresh read before the
                         // old guard can release ownership. Use the same timed worker.

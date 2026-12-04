@@ -379,22 +379,34 @@ namespace ScreenOffTray.Tests
         private static void PhysicalHandbackPreservesTheLocalWakeWindow()
         {
             var original = new DisplaySetupResult { Profile = "local-layout" };
-            OffOutputSample current = new OffOutputSample(OffOutputReading.PhysicalActiveUntrusted, "alternate");
-            var check = new OffOutputCheck(query => Task.FromResult(query()));
             const long localWakeUntil = 8000;
-            check.Arm(0, () => current);
-            check.Poll(0, 1, localWakeUntil);
-            check.Poll(1, 1, localWakeUntil);
-            check.Poll(2001, 1, localWakeUntil);
-            Check(check.Poll(2002, 1, localWakeUntil) == null,
-                "an unsubmitted local wake defers the partial return while the original layout settles");
-            current = new OffOutputSample(original);
-            check.Poll(4002, 1, localWakeUntil);
-            check.Poll(4003, 1, localWakeUntil);
-            check.Poll(6003, 1, localWakeUntil);
-            Check(check.Poll(6004, 1, localWakeUntil) == OffOutputReading.PhysicalActive &&
-                check.VerifiedReturn.HasValue && check.VerifiedReturn.Value.Result == original,
-                "a driver-led local wake can still yield exact proof for window restoration");
+            foreach (var partial in new[] { OffOutputReading.PhysicalActiveUntrusted, OffOutputReading.PhysicalFallback }) {
+                OffOutputSample current = new OffOutputSample(partial, "alternate");
+                var check = new OffOutputCheck(query => Task.FromResult(query()));
+                check.Arm(0, () => current);
+                check.Poll(0, 1, localWakeUntil);
+                check.Poll(1, 1, localWakeUntil);
+                check.Poll(2001, 1, localWakeUntil);
+                Check(check.Poll(2002, 1, localWakeUntil) == null,
+                    "an unsubmitted local wake defers " + partial + " while the original layout settles");
+                current = new OffOutputSample(original);
+                check.Poll(4002, 1, localWakeUntil);
+                check.Poll(4003, 1, localWakeUntil);
+                check.Poll(6003, 1, localWakeUntil);
+                Check(check.Poll(6004, 1, localWakeUntil) == OffOutputReading.PhysicalActive &&
+                    check.VerifiedReturn.HasValue && check.VerifiedReturn.Value.Result == original,
+                    "an exact local wake return can supersede " + partial + " before the deadline");
+            }
+
+            var fallback = new OffOutputCheck(query => Task.FromResult(query()));
+            fallback.Arm(0, () => new OffOutputSample(OffOutputReading.PhysicalFallback, "one original monitor"));
+            fallback.Poll(0, 1, localWakeUntil);
+            fallback.Poll(1, 1, localWakeUntil);
+            fallback.Poll(2001, 1, localWakeUntil);
+            fallback.Poll(2002, 1, localWakeUntil);
+            fallback.Poll(7999, 1, localWakeUntil);
+            Check(fallback.Poll(8000, 1, localWakeUntil) == OffOutputReading.PhysicalFallback && !fallback.VerifiedReturn.HasValue,
+                "a stable partial layout can still finish handback when the local wake window ends");
         }
 
         private static void ExternalOutputIsRecheckedReadOnly()

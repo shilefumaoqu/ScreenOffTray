@@ -18,7 +18,7 @@ namespace ScreenOffTray.Tests {
    public VirtualModeRequirement Read(){Reads++;if(Reads%2==0)throw new InvalidOperationException("fixture stops before any protected/native operation");Seen.Add(Current);return new VirtualModeRequirement{PhysicalKey=Current,Width=Width,Height=Height,Rotation=Rotation,VirtualDevice="vdd",Instance="fixture",DriverKey="fixture",Listed=true};}
    public byte[] ReadConfig(){throw new Exception("No config read for listed modes");}
    public string Commit(byte[] a,byte[] b,VirtualModeRequirement r){Writes++;throw new Exception("Write forbidden");}
-   public void Restart(VirtualModeRequirement r){Restarts++;throw new Exception("Restart forbidden");}
+   public bool RestartIfMissing(VirtualModeRequirement r){Restarts++;throw new Exception("Restart forbidden");}
    public void Delay(){throw new Exception("Delay not expected");}
   }
   static void Pump(ConcurrentQueue<Action> q,Func<bool> done){var limit=DateTime.UtcNow.AddSeconds(4);while(!done()){Action a;while(q.TryDequeue(out a))a();if(DateTime.UtcNow>limit)throw new Exception("Fixture did not settle");Thread.Sleep(1);}Action last;while(q.TryDequeue(out last))last();}

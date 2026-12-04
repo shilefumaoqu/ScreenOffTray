@@ -81,7 +81,7 @@ namespace ScreenOffTray
         private volatile bool modeAdapting;
         private int modeCancelled;
         private string modeFailure = "";
-        private VirtualModeRequirement failedDesktopMode;
+        private VirtualModeAdaptationResult failedDesktopMode;
         internal bool Preparing { get { return preparing || modeAdapting; } }
         internal bool CanPrepare { get { lock (autoSync) return !MultiScreenTrialScene && !disposed && !checking && !Preparing && !workerOccupied && !queryWorker.Occupied && !recoveryUnresolved && (Result == null || !Result.PreparationBlocked); } }
         // An old failed read must not veto a new explicit attempt. Each attempt
@@ -134,8 +134,14 @@ namespace ScreenOffTray
         {
             if (modeAdapting) return english ? "Adapting the virtual display. Administrator confirmation may be needed and the screen may flicker. Cancellation or exit waits for the device operation to finish." : "正在适配虚拟屏，可能需要管理员确认、画面可能闪动。取消或退出会等待设备操作完成。";
             if (preparing) return english ? "Preparing safely. Please wait; cancellation also waits for recovery." : "正在安全准备，请稍候；取消后也会等待恢复完成。";
-            if (Result != null && VirtualModeAdaptation.SameRequirement(failedDesktopMode, Result.MissingDesktopMode))
-                return (english ? "Could not add the virtual display mode. Screen-off is paused.\r\n" : "未能补齐虚拟分辨率，关屏保持暂停。\r\n") + modeFailure;
+            if (Result != null && failedDesktopMode != null &&
+                VirtualModeAdaptation.SameRequirement(failedDesktopMode.Requirement, Result.MissingDesktopMode)) {
+                string reason = failedDesktopMode.Changed
+                    ? (english ? "The resolution was saved to the configuration. Windows has not verified it yet. Screen-off is paused." :
+                        "分辨率已写入配置，Windows 尚未核验通过，关屏保持暂停。")
+                    : (english ? "Could not add the virtual display mode. Screen-off is paused." : "未能补齐虚拟分辨率，关屏保持暂停。");
+                return reason + "\r\n" + modeFailure;
+            }
             if(queryTimedOut && Result!=null)return Result.Detail(english);
             if (WaitingForPreviousQuery) return english ? "Preparation cancelled. Waiting for the previous query to return before retrying. You may exit normally." : "准备已取消，等待上一次查询返回后才能重试；现在可以正常退出。";
             if (recoveryUnresolved) return english ? "Display recovery is unverified. Display off stays disabled; retain the details." : "显示恢复尚未确认，关屏保持停用。请展开并保留详情。";
@@ -441,8 +447,8 @@ namespace ScreenOffTray
                     settledTopologyVersion = version;
                     Diagnostics = String.IsNullOrEmpty(result.Diagnostics) ? result.Zh + "\r\n" + result.En : result.Diagnostics;
                     if (failedDesktopMode != null && !result.SceneReadIncomplete) {
-                        if (VirtualModeAdaptation.SameRequirement(failedDesktopMode, result.MissingDesktopMode))
-                            Diagnostics += "\r\n" + modeFailure;
+                        if (VirtualModeAdaptation.SameRequirement(failedDesktopMode.Requirement, result.MissingDesktopMode))
+                            Diagnostics += "\r\n" + failedDesktopMode.Diagnostics + "\r\n" + modeFailure;
                         else {
                             failedDesktopMode = null;
                             modeFailure = LastPreparationError = "";
@@ -472,12 +478,7 @@ namespace ScreenOffTray
         {
             // A click is a fresh probe. It need not wait for the next scheduled
             // retry when Windows could not report a complete display scene.
-            if (!CanRecheck) return;
-            if (DesktopSceneReadIncomplete) nextSceneCheck = -1;
-            if (failedDesktopMode != null) {
-                failedDesktopMode = null;
-                modeFailure = LastPreparationError = "";
-            }
+            if (DesktopSceneReadIncomplete && CanRecheck) nextSceneCheck = -1;
             Recheck();
         }
 
@@ -656,7 +657,8 @@ namespace ScreenOffTray
                             bool completed = result.Success && Volatile.Read(ref modeCancelled) == 0 && generation == token;
                             if (desktopRepair) {
                                 if (!completed) {
-                                    failedDesktopMode = desktopRequirement;
+                                    result.Requirement = desktopRequirement;
+                                    failedDesktopMode = result;
                                     modeFailure = LastPreparationError = String.IsNullOrEmpty(result.Error) ? "准备已取消。 / Preparation cancelled." : result.Error;
                                 }
                                 // The restart may emit its own topology notifications. Whatever

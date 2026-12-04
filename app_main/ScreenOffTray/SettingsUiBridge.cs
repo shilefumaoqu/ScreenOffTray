@@ -146,7 +146,6 @@ namespace ScreenOffTray
         {
             if (!CanRecheckDisplay()) return false;
             if (_session.CanRecheckOffOutput) return _session.TryRecheckOffOutput();
-            _lastDetachProfile = null;
             _setup.RecheckRequested();
             return true;
         }

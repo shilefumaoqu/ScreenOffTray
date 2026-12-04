@@ -25,7 +25,7 @@ namespace ScreenOffTray.Tests
         {
             internal byte[] Config = Sample();
             internal int Reads, ConfigReads, Commits, Writes, Restarts, Delays;
-            internal bool Listed, NeverList;
+            internal bool Listed, NeverList, ListedBeforeRestart;
             internal Func<int, VirtualModeRequirement> OnRead;
             internal Action OnRestart, OnCommit, OnDelay;
             internal Func<byte[]> OnConfigRead;
@@ -39,7 +39,15 @@ namespace ScreenOffTray.Tests
                 if (!VirtualModeConfig.Same(original, desired)) { Config = desired; Writes++; }
                 return "fake commit";
             }
-            public void Restart(VirtualModeRequirement requirement) { Restarts++; if (OnRestart != null) OnRestart(); Listed = !NeverList; }
+            public bool RestartIfMissing(VirtualModeRequirement requirement)
+            {
+                if (ListedBeforeRestart) Listed = true;
+                if (Listed) return false;
+                Restarts++;
+                if (OnRestart != null) OnRestart();
+                Listed = !NeverList;
+                return true;
+            }
             public void Delay() { Delays++; if (OnDelay != null) OnDelay(); }
         }
         sealed class Evidence : IDisplayEvidenceStore
@@ -152,6 +160,15 @@ namespace ScreenOffTray.Tests
             Check(result.Success && result.Changed && result.Reloaded && add.Writes == 1 && add.Restarts == 1, "missing live mode appends and reloads exactly once then verifies new modes");
             var presentXml = new Fake { Config = VirtualModeConfig.Add(Sample(), 2880, 1800) }; result = VirtualModeAdaptation.Run(presentXml, () => false);
             Check(result.Success && !result.Changed && presentXml.Writes == 0 && presentXml.Restarts == 1, "XML-present but live-absent mode requires one explicit reload without duplicate write");
+            var listedLate = new Fake { Config = presentXml.Config, ListedBeforeRestart = true };
+            result = VirtualModeAdaptation.Run(listedLate, () => false, Requirement(false));
+            Check(result.Success && !result.Reloaded && listedLate.Writes == 0 && listedLate.Restarts == 0 && listedLate.Delays == 0,
+                "the exact mode appearing before elevation skips an unnecessary reload");
+            var listedBeforeWrite = new Fake();
+            listedBeforeWrite.OnConfigRead = () => { listedBeforeWrite.Listed = true; return listedBeforeWrite.Config; };
+            result = VirtualModeAdaptation.Run(listedBeforeWrite, () => false, Requirement(false));
+            Check(result.Success && !result.Changed && listedBeforeWrite.Commits == 0 && listedBeforeWrite.Restarts == 0,
+                "the exact mode appearing before commit prevents an unnecessary XML write and restart");
             var never = new Fake { NeverList = true }; result = VirtualModeAdaptation.Run(never, () => false);
             Check(!result.Success && never.Restarts == 1 && never.Delays == 39, "mode not applied fails after bounded virtual-time polling without restarting again");
             var uac = new Fake { OnRestart = () => { throw new OperationCanceledException("UAC cancelled"); } }; result = VirtualModeAdaptation.Run(uac, () => false);
@@ -238,6 +255,15 @@ namespace ScreenOffTray.Tests
                 Pump(callbacks, () => state.HasSettledResult);
                 Check(state.ModePreparationId != 0 && !state.IsReady && protectedFile.Restarts == 0 && state.Detail(true).Contains("Configuration is protected"),
                     "failed mutation remains visible after automatic recheck without reloading the device");
+
+                var notReloaded = new Fake { OnRestart = () => { throw new OperationCanceledException("UAC cancelled"); } };
+                Check(state.PrepareDesktopMode(() => true, a => notReloaded), "an acknowledged append can encounter cancelled elevation");
+                Pump(callbacks, () => !state.Preparing);
+                clock.Value += 2000; state.CheckSettlingScene();
+                Pump(callbacks, () => state.HasSettledResult);
+                Check(notReloaded.Writes == 1 && !state.IsReady && state.Detail(true).Contains("resolution was saved") &&
+                    state.Diagnostics.Contains("fake commit") && state.Diagnostics.Contains("UAC cancelled"),
+                    "a fresh missing-mode read preserves confirmed write and cancelled reload details");
 
                 using (var entered = new ManualResetEvent(false))
                 using (var released = new ManualResetEvent(false)) {

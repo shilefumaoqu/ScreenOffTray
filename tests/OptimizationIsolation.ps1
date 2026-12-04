@@ -84,7 +84,7 @@ $sources=foreach($node in $project.SelectNodes("//*[local-name()='Compile']")){
  }
  if($relative -eq 'app_main\ScreenOffTray\VirtualModeNative.cs'){
   $text=Deny-Body $text 'public string Commit(byte[] original, byte[] desired, VirtualModeRequirement requirement)'
-  $text=Deny-Body $text 'public void Restart(VirtualModeRequirement requirement)'
+  $text=Deny-Body $text 'public bool RestartIfMissing(VirtualModeRequirement requirement)'
  }
  $destination=Join-Path $copies $relative;[void][IO.Directory]::CreateDirectory((Split-Path -Parent $destination))
  [IO.File]::WriteAllText($destination,$text,$utf8)
