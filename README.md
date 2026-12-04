@@ -2,13 +2,13 @@
 
 # ScreenOffTray
 
-[English](README_EN.md) · [下载 0.3.0](https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.0) · [反馈问题](https://github.com/shilefumaoqu/ScreenOffTray/issues)
+[English](README_EN.md) · [下载 0.3.1](https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.1) · [反馈问题](https://github.com/shilefumaoqu/ScreenOffTray/issues)
 
 **关掉显示器，让程序继续运行。**
 
 ScreenOffTray 是一款 Windows 托盘工具：离开时按快捷键关屏，或让它在键鼠空闲后自动关屏；下载、计算和其他后台任务继续运行。它不会锁屏、睡眠、休眠或关闭电脑。
 
-适用于 Windows 10 22H2 / Windows 11 x64，需要 .NET Framework 4.8。0.3.0 支持单块实体屏，以及通过只读显示检查的多块独立扩展屏。可以通过空闲计时、快捷键或托盘菜单一起关屏，唤醒时优先恢复原布局。
+适用于 Windows 10 22H2 / Windows 11 x64，需要 .NET Framework 4.8。支持单块实体屏，以及通过只读显示检查的多块独立扩展屏。可以通过空闲计时、快捷键或托盘菜单一起关屏，唤醒时优先恢复原布局。
 
 ## 它能帮你做什么
 
@@ -54,14 +54,14 @@ ScreenOffTray 是一款 Windows 托盘工具：离开时按快捷键关屏，或
 
 ## 安装与开始使用
 
-1. 从 [v0.3.0 Release](https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.0) 下载 `ScreenOffTray-0.3.0-Setup-x64.exe`，运行安装程序并完成 Windows 管理员确认。安装包可离线使用，不下载 .NET 运行时。
+1. 从 [v0.3.1 Release](https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.1) 下载 `ScreenOffTray-0.3.1-Setup-x64.exe`，运行安装程序并完成 Windows 管理员确认。安装包可离线使用，不下载 .NET 运行时。
 2. 首次安装点「完成并配置」，程序自动核验关屏和恢复布局。单屏确实缺少所需虚拟分辨率时，设置才会提示「一键准备」。补齐后程序自动复检。无法核验时会说明原因，关屏保持暂停。
 3. 从托盘右键打开设置，调整时间、快捷键和语言。普通设置点击「保存」才生效；关闭窗口或「取消」放弃普通草稿。设置窗口打开期间暂缓关屏。
 4. 需要立即关屏时，使用 `Ctrl+Alt+F10` 或托盘菜单中的「立即关屏」。关闭设置窗口后，后台继续运行；要退出程序，请使用托盘菜单的「退出」。
 
-插拔显示器或改变分辨率、方向、缩放后，程序等显示稳定再检查。当前源码对单屏和独立扩展屏都先做只读预检，通过后自动重新计时。手动暂停继续生效。
+插拔显示器或改变分辨率、方向、缩放后，程序等显示稳定再检查。单屏和独立扩展屏都先做只读预检，通过后自动重新计时。手动暂停继续生效。
 
-0.2.6 至 0.2.12 可从“关于 → 检查更新”升级到本版。0.2.5 及更早版本需要手动下载安装包，从托盘正常退出旧版后安装。升级保留已有设置，安装器拒绝覆盖运行中的程序。日常使用无需管理员权限。安装器和主程序目前没有应用代码签名，驱动保留上游签名。
+0.2.6 至 0.3.0 可从“关于 → 检查更新”升级到本版。0.2.5 及更早版本需要手动下载安装包，从托盘正常退出旧版后安装。升级保留已有设置，安装器拒绝覆盖运行中的程序。日常使用无需管理员权限。安装器和主程序目前没有应用代码签名，驱动保留上游签名。
 
 ## 播放保护与边界
 
