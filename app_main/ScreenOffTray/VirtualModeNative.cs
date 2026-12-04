@@ -16,12 +16,16 @@ namespace ScreenOffTray
     // with an actionable error. Elevation is only Windows' exact restart command.
     internal sealed class VirtualModeNative : IVirtualModePlatform
     {
+        private readonly Action verifyDesktopMutation;
         private string configPath;
         private VirtualModeRequirement verified;
+
+        internal VirtualModeNative(Action verifyDesktopMutation = null)
+        { this.verifyDesktopMutation = verifyDesktopMutation; }
         public VirtualModeRequirement Read()
         {
             VirtualModeRequirement requirement;
-            try { requirement = DisplaySetupProbe.ReadModeRequirement(verified); }
+            try { requirement = DisplaySetupProbe.ReadModeRequirement(verified, verifyDesktopMutation != null); }
             catch (VirtualModeNotReadyException) {
                 // Missing CCD data must not hide a confirmed PnP replacement or
                 // driver identity change while waiting for enumeration.
@@ -196,6 +200,7 @@ namespace ScreenOffTray
                             "已尝试原子替换，XML 提交状态未确认 / Atomic replacement was attempted; XML commit status is unconfirmed.";
                         throw new IOException(status + " 不重载、不自动回滚 / No reload or automatic rollback. Record: " + record + "; actual replaced backup: " + replaced + "; " + ex.Message, ex);
                     }
+                    if (ex is VirtualModeAlreadyListedException) throw;
                     if (ex is UnauthorizedAccessException) throw new UnauthorizedAccessException("配置目录受到保护，未完成原子替换；记录 / Configuration directory is protected; atomic replacement incomplete. Record: " + record, ex);
                     throw new IOException("模式配置提交未完成；保留原件与实际替换备份，不重载 / Mode configuration commit incomplete; original and actual replacement backup retained, no reload. Record: " + record + "; " + ex.Message, ex);
                 } finally {
@@ -210,16 +215,26 @@ namespace ScreenOffTray
             try {
                 string file = CurrentPath();
                 return WriteConfig(file, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ScreenOffTray", "模式适配记录"),
-                    original, desired, requirement, delegate { VirtualModeAdaptation.Check(requirement, Read()); CurrentPath(); });
+                    original, desired, requirement, delegate {
+                        var current = Read();
+                        VirtualModeAdaptation.Check(requirement, current);
+                        if (current.Listed) throw new VirtualModeAlreadyListedException();
+                        CurrentPath();
+                        if (verifyDesktopMutation != null) verifyDesktopMutation();
+                    });
             } catch (UnauthorizedAccessException ex) {
                 throw new InvalidOperationException("配置受到保护，未写入也未重载。请由配置所有者补充精确模式，再重新检查；本工具不会提权写入共享配置 / Configuration is protected; no write or reload. Ask its owner to add the exact mode and check again. No elevated shared-file writer is provided.", ex);
             }
         }
-        public void Restart(VirtualModeRequirement requirement)
+        public bool RestartIfMissing(VirtualModeRequirement requirement)
         {
-            VirtualModeAdaptation.Check(requirement, Read()); CurrentPath();
+            var current = Read();
+            VirtualModeAdaptation.Check(requirement, current);
+            if (current.Listed) return false;
+            CurrentPath();
             string executable = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), Environment.Is64BitProcess ? @"System32\pnputil.exe" : @"Sysnative\pnputil.exe");
             try {
+                if (verifyDesktopMutation != null) verifyDesktopMutation();
                 using (var process = Process.Start(new ProcessStartInfo(executable, "/restart-device \"" + requirement.Instance + "\"") { UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden })) {
                     if (process == null) throw new InvalidOperationException("Cannot observe device restart process.");
                     // Worker only; never terminate a pending UAC/device operation.
@@ -232,6 +247,7 @@ namespace ScreenOffTray
                 if (ex.NativeErrorCode == 1223) throw new OperationCanceledException("管理员确认已取消，未完成设备重载 / Administrator confirmation cancelled; device restart did not complete.", ex);
                 throw;
             }
+            return true;
         }
         public void Delay() { Thread.Sleep(250); }
         [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode, EntryPoint = "CM_Locate_DevNodeW")] private static extern uint CM_Locate_DevNode(out uint dev, string id, uint flags);

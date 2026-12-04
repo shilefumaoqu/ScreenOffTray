@@ -5,7 +5,6 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-using Microsoft.Win32;
 using ScreenOffTray;
 using ScreenOffTray.Playback;
 
@@ -17,6 +16,7 @@ namespace OledPrototype
     {
         private const int WhKeyboardLl = 13;
         private const int WhMouseLl = 14;
+        private const long RestoreProofMilliseconds = 8000;
         private readonly SessionFlow flow = new SessionFlow();
         private readonly InputGate gate = new InputGate();
         private readonly TransitionDeadline deadline = new TransitionDeadline();
@@ -68,11 +68,13 @@ namespace OledPrototype
             return proof;
         }
         private PreparationAttempt preparation;
+        private WindowLayoutSnapshot windowLayout;
+        private readonly WindowRestoreQueue windowRestore = new WindowRestoreQueue();
         private long preparationId, displayVersion;
         private long endAttemptVersion = -1;
         private int endAttempts;
-        private bool restoreSubmitted, pendingFaultRecovery, normalWakeRequested;
-        private long proofAfterApplyUntil;
+        private bool restoreSubmitted, pendingFaultRecovery;
+        private long proofAfterApplyUntil, normalWakeProofUntil;
         private long transitionTime;
         private bool automaticRequest;
         private readonly Func<bool> displayReady;
@@ -106,10 +108,12 @@ namespace OledPrototype
             switch (flow.Phase) {
                 case SessionPhase.Preparing: return "准备关屏 / Preparing";
                 case SessionPhase.SwitchingOff: return "正在关屏 / Switching off";
-                case SessionPhase.Off: if (proofAfterApplyUntil != 0) return "正在确认原显示 / Verifying original display";
-                    return offOutput.WasExternal && !offOutput.CanWake(sceneVersion())
-                    ? "显示场景已变化 · 等待原屏 / Waiting for the original display scene"
-                    : "屏幕已关闭 / Display off";
+                case SessionPhase.Off:
+                    if (offOutput.ExternalOutputActive) return "其他显示已接管 · 关屏暂停 / Another display has taken over · screen-off paused";
+                    if (proofAfterApplyUntil != 0) return "正在确认原显示 / Verifying original display";
+                    return CanRecheckOffOutput
+                        ? "显示布局已变化 · 正在核验 / Display layout changed · checking"
+                        : "屏幕已关闭 / Display off";
                 case SessionPhase.Restoring: return "正在恢复显示 / Restoring";
                 case SessionPhase.Draining: return flow.ExitRequested ? "退出中 · 等待松开键鼠 / Exiting · release wake input" : "等待键鼠松开 / Release wake input";
                 default:
@@ -207,14 +211,23 @@ namespace OledPrototype
         internal uint PhysicalIdleMilliseconds { get { return physicalActivity.IdleMilliseconds; } }
         internal uint PhysicalInputVersion { get { return physicalInputVersion; } }
         internal bool VerifiedOff { get { return flow.Phase == SessionPhase.Off && offOutput.Armed; } }
-        internal bool NormalWakeRequested { get { return normalWakeRequested; } }
+        internal bool CanRecheckOffOutput { get { return VerifiedOff && !rescue && offOutput.WasExternal && !offOutput.CanWake(sceneVersion()); } }
         internal bool MultiScreenRecovery { get { return DisplayReadinessPolicy.IsMultiProfile(recoveryProfile); } }
         internal bool ShouldRetryUnexpectedOff { get { return !offOutput.WasExternal && !flow.EndRequested &&
-            !restoreSubmitted && !normalWakeRequested && !pendingFaultRecovery; } }
+            !restoreSubmitted && normalWakeProofUntil == 0 && !pendingFaultRecovery; } }
 
         internal void RequestOffOutputCheck()
         {
             if (flow.Phase == SessionPhase.SwitchingOff || VerifiedOff) offOutput.CheckSoon(clock.ElapsedMilliseconds);
+        }
+
+        internal bool TryRecheckOffOutput()
+        {
+            if (!CanRecheckOffOutput) return false;
+            long now = clock.ElapsedMilliseconds;
+            offOutput.CheckSoon(now);
+            offOutput.RetryUnconfirmedReadOnInput(now);
+            return true;
         }
 
         internal OffOutputReading? PollOffOutput(long topologyVersion)
@@ -222,8 +235,9 @@ namespace OledPrototype
             if (flow.Phase == SessionPhase.SwitchingOff && !rescue && !recoveryUnavailable) return null;
             if (!VerifiedOff || rescue) return null;
             bool external = offOutput.WasExternal;
+            bool externalOutput = offOutput.ExternalOutputActive;
             long now = clock.ElapsedMilliseconds;
-            OffOutputReading? reading = offOutput.Poll(now, topologyVersion);
+            OffOutputReading? reading = offOutput.Poll(now, topologyVersion, Math.Max(proofAfterApplyUntil, normalWakeProofUntil));
             if (reading == OffOutputReading.ManagedOffUnsealed) deferredProofPending = true;
             else if (reading == OffOutputReading.ManagedOff) deferredProofPending = false;
             if ((reading == OffOutputReading.ManagedOff || reading == OffOutputReading.ManagedOffUnsealed) &&
@@ -247,7 +261,8 @@ namespace OledPrototype
                 if (!restoreSubmitted && (flow.EndRequested || pendingFaultRecovery))
                     Wake(pendingFaultRecovery ? "off_failure" : "pending_end", topologyVersion, true);
             }
-            if (external != offOutput.WasExternal || (external && reading == OffOutputReading.ManagedOff)) Notify();
+            if (external != offOutput.WasExternal || externalOutput != offOutput.ExternalOutputActive ||
+                (external && reading == OffOutputReading.ManagedOff)) Notify();
             return reading;
         }
 
@@ -328,9 +343,13 @@ namespace OledPrototype
             }
             if (!flow.TryBegin(Supported && inputReady && !rescue, displayRequired, automatic)) return false;
             verifiedReturn = null;
+            System.Threading.Interlocked.Exchange(ref windowLayout, null);
+            // A window restore belongs to the preceding session even while this
+            // session is still preparing and has not submitted a display switch.
+            ++displayVersion;
             automaticRequest = automatic;
-            endAttemptVersion = -1; endAttempts = 0; proofAfterApplyUntil = 0;
-            restoreSubmitted = pendingFaultRecovery = normalWakeRequested = false;
+            endAttemptVersion = -1; endAttempts = 0; proofAfterApplyUntil = normalWakeProofUntil = 0;
+            restoreSubmitted = pendingFaultRecovery = false;
             deferredProofSealing = false; deferredProofSealAttempts = 0;
             deferredProofRetryVersion = long.MinValue;
             deferredProofPending = false;
@@ -349,12 +368,7 @@ namespace OledPrototype
                 bool executorAttempted = false;
                 try {
                     if (!attempt.Pending) return;
-                    List<DisplayTarget> targets = DisplayBackend.ListTargets();
-                    List<DisplayTarget> accepted = targets.FindAll(delegate(DisplayTarget t) {
-                        return t.Available && DisplayBackend.IsKnownVirtual(t.Technology, t.AdapterPath) && IsMttTarget(t.AdapterPath);
-                    });
-                    if (accepted.Count != 1) throw new InvalidOperationException("需要唯一可用的独立 MttVDD 虚拟屏幕。不会改用其他驱动或系统关屏命令。");
-                    DisplayTarget target = accepted[0];
+                    DisplayTarget target = DisplaySetupProbe.SelectScreenOffTarget(DisplayBackend.ListTargets(), DisplaySetupProbe.IsExactMtt);
                     DisplayBackend prepared = new DisplayBackend();
                     prepared.Prepare(target.DevicePath, multiScreen);
                     if (!attempt.Pending) return;
@@ -449,12 +463,19 @@ namespace OledPrototype
                     try {
                         // Keep cancellation open through native validation. Only the
                         // final APPLY gate transfers ownership to normal recovery.
-                        if (!prepared.TurnOff(apply => commitOff(delegate {
-                            if (!displayReady() || !attempt.Commit()) return false;
-                            committed = true;
-                            apply();
-                            return true;
-                        }), RuntimeMaintenance.OffProofPath(snapshot), sceneVersion)) {
+                        if (!prepared.TurnOff(apply => {
+                            if (!attempt.Pending) return false;
+                            WindowLayoutSnapshot layout = null;
+                            try { layout = WindowLayoutSnapshot.Capture(windowRestore.InteractionVersion); }
+                            catch (Exception ex) { Program.Log("window_layout_capture_failed: " + ex.GetType().Name); }
+                            return commitOff(delegate {
+                                if (!displayReady() || !attempt.Commit()) return false;
+                                System.Threading.Interlocked.Exchange(ref windowLayout, layout);
+                                committed = true;
+                                apply();
+                                return true;
+                            });
+                        }, RuntimeMaintenance.OffProofPath(snapshot), sceneVersion)) {
                             Post(delegate { CancelPreparation(attempt, null); });
                             return;
                         }
@@ -550,14 +571,15 @@ namespace OledPrototype
                 DisplaySetupResult verifiedScene = null;
                 var inspect = observedBackend.CreateOffObservation(verifyScene == null ? (Func<bool>)null :
                     delegate { return (verifiedScene = verifyScene()) != null; }, sceneVersion);
-                string fallbackIdentity;
-                switch (inspect(out fallbackIdentity)) {
+                string physicalIdentity;
+                switch (inspect(out physicalIdentity)) {
                     case DisplayBackend.OriginalOutput.ManagedOff: return OffOutputReading.ManagedOff;
                     case DisplayBackend.OriginalOutput.ManagedOffUnsealed: return OffOutputReading.ManagedOffUnsealed;
                     case DisplayBackend.OriginalOutput.Restored: return new OffOutputSample(verifiedScene);
                     case DisplayBackend.OriginalOutput.PhysicalFallback:
-                        return new OffOutputSample(OffOutputReading.PhysicalFallback, fallbackIdentity);
-                    case DisplayBackend.OriginalOutput.ActiveWithDifferentLayout: return OffOutputReading.PhysicalActiveUntrusted;
+                        return new OffOutputSample(OffOutputReading.PhysicalFallback, physicalIdentity);
+                    case DisplayBackend.OriginalOutput.ActiveWithDifferentLayout:
+                        return new OffOutputSample(OffOutputReading.PhysicalActiveUntrusted, physicalIdentity);
                     default: return OffOutputReading.External;
                 }
             };
@@ -588,7 +610,9 @@ namespace OledPrototype
                 gate.DeferWake(); return;
             }
             if (!flow.BeginRestore()) return;
-            if (reason == "input") normalWakeRequested = true;
+            // The driver may already be restoring the physical output before
+            // our own APPLY. Leave time for that exact layout to return too.
+            if (reason == "input") normalWakeProofUntil = clock.ElapsedMilliseconds + RestoreProofMilliseconds;
             Program.Log(FormatWakeRequest(reason, inputSource, version));
             StartRestore(version, scheduledEnd);
         }
@@ -640,7 +664,7 @@ namespace OledPrototype
                             if (ShouldCountRestoreApply(scheduledEnd, flow.EndRequested))
                                 RecordScheduledEndApply(ref endAttemptVersion, ref endAttempts, scene);
                             restoreSubmitted = true;
-                            proofAfterApplyUntil = clock.ElapsedMilliseconds + 8000;
+                            proofAfterApplyUntil = clock.ElapsedMilliseconds + RestoreProofMilliseconds;
                             ReturnToObservation(0);
                         } else DeferRestore("display_scene_not_owned_or_changed");
                     });
@@ -675,24 +699,44 @@ namespace OledPrototype
         {
             if (!VerifiedOff || rescue || !flow.BeginRestore()) return false;
             Program.Log(restoreSubmitted ? "original_layout_returned_after_apply" : "original_layout_returned_without_apply");
-            FinishVerifiedRestore(true);
+            FinishObservedReturn(true, "original_configuration_restored_and_verified");
             return true;
         }
 
         internal bool CompleteObservedPhysicalFallback()
         {
             if (!VerifiedOff || rescue || !flow.BeginRestore()) return false;
-            FinishVerifiedRestore(false);
+            FinishObservedReturn(false, "physical_fallback_restored_and_verified");
             Report("已恢复仍可用的原实体屏，完整显示配置的恢复记录已保留。 / The available original displays were restored. The full recovery snapshot was retained.");
             return true;
         }
 
-        private void FinishVerifiedRestore(bool fullLayout)
+        internal bool CompleteObservedChangedPhysicalLayout()
         {
+            if (!VerifiedOff || rescue || !flow.BeginRestore()) return false;
+            FinishObservedReturn(false, "physical_layout_changed_handoff; original_snapshot_retained");
+            return true;
+        }
+
+        private void FinishObservedReturn(bool fullLayout, string confirmation)
+        {
+            VerifiedDisplayReturn? restoredScene = fullLayout ? offOutput.VerifiedReturn : null;
             // Only a normal wake may reuse the observer's stable scene.
-            if (fullLayout && restoreSubmitted && normalWakeRequested && !flow.EndRequested &&
+            if (fullLayout && restoreSubmitted && normalWakeProofUntil != 0 && !flow.EndRequested &&
                 !localRecoveryTried && !pendingFaultRecovery && !recoveryUnavailable && !replenishingGuardian)
-                verifiedReturn = offOutput.VerifiedReturn;
+                verifiedReturn = restoredScene;
+            var layout = System.Threading.Interlocked.Exchange(ref windowLayout, null);
+            if (restoredScene.HasValue && layout != null) {
+                long topology = restoredScene.Value.TopologyVersion, operation = displayVersion;
+                windowRestore.Enqueue(delegate {
+                    Func<bool> currentLayout = () => topology == sceneVersion() &&
+                        operation == System.Threading.Volatile.Read(ref displayVersion);
+                    Func<bool> currentInteraction = () => layout.InteractionVersion == windowRestore.InteractionVersion;
+                    if (!currentLayout() || !currentInteraction()) return;
+                    int submitted = layout.Restore(currentLayout, currentInteraction);
+                    Program.Log("window_layout_restore; captured=" + layout.Count + "; submitted=" + submitted);
+                });
+            }
             offOutput.Disarm();
             if (backend != null) backend.CompleteManagedRestoreEvidence();
             deadline.Complete();
@@ -701,11 +745,12 @@ namespace OledPrototype
             StopAndArchive(guardian, ownedRecoverySnapshot, recoveryReaders, guardianReader, fullLayout);
             guardian = null; ownedRecoverySnapshot = null; recoverySnapshot = null; recoveryReaders = null; guardianReader = null;
             recoveryProfile = null; recoveryVerifyScene = null;
-            normalWakeRequested = false;
+            proofAfterApplyUntil = normalWakeProofUntil = 0;
             deferredProofPending = false;
             guardianArmed = false; handoff.Reset(); recoveryUnavailable = replenishingGuardian = false;
             flow.Complete(clock.ElapsedMilliseconds, HasInputToDrain, displayRestored: true);
-            Program.Log(fullLayout ? "original_configuration_restored_and_verified" : "physical_fallback_restored_and_verified"); Notify();
+            Program.Log(confirmation);
+            Notify();
         }
 
         private void Tick()
@@ -981,7 +1026,6 @@ namespace OledPrototype
             for (int k = 1; k <= 255; k++) if ((Native.GetAsyncKeyState(k) & 0x8000) != 0) return false;
             return true;
         }
-
         private bool WakeInputsAppearUp()
         {
             int shortcutKey = hotkeyInput.HeldShortcutKey;
@@ -1003,23 +1047,6 @@ namespace OledPrototype
                 if ((Native.GetAsyncKeyState(key) & 0x8000) != 0) return false;
             }
             return true;
-        }
-        internal static bool IsMttHardware(string[] ids)
-        {
-            if (ids == null) return false;
-            foreach (string id in ids)
-                if (String.Equals(id, @"Root\MttVDD", StringComparison.OrdinalIgnoreCase) ||
-                    String.Equals(id, "MttVDD", StringComparison.OrdinalIgnoreCase)) return true;
-            return false;
-        }
-        private static bool IsMttTarget(string adapterPath)
-        {
-            string instance = DisplayBackend.RootInstancePath(adapterPath);
-            if (instance == null) return false;
-            try {
-                using (RegistryKey key = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\" + instance))
-                    return key != null && IsMttHardware(key.GetValue("HardwareID") as string[]);
-            } catch { return false; }
         }
         private IntPtr Decide(InputKind kind, int id, bool injected, IntPtr hook, int code, IntPtr w, IntPtr l)
         {
@@ -1048,6 +1075,7 @@ namespace OledPrototype
                     swallowed.Remove(id);
                 }
             }
+            windowRestore.ObserveInput(kind, d.Block);
             if (d.RequestWake) {
                 string inputSource = WakeInputSource(kind);
                 BeginInvoke(new Action(delegate { Wake("input", version, false, inputSource); }));

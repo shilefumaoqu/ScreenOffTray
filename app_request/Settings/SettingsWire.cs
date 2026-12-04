@@ -35,6 +35,7 @@ namespace ScreenOffTray.SettingsTransport
         public long SceneWarningId {get;set;}
         public bool Preparing {get;set;}
         public bool CanPrepare {get;set;}
+        public long ModePreparationId {get;set;}
         public bool CanRecheck {get;set;}
         public bool CanClose {get;set;}
         public bool Saving {get;set;}

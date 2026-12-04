@@ -90,7 +90,7 @@ namespace ScreenOffTray
                     _setupPrompts.AcknowledgeVisibleState(_setup.IsReady,SetupPromptPolicy.AttentionKey(_setup.Result,_setup.LastPreparationError));
                 SavePromptHistory();
             }
-            PollAutomaticPreparation();
+            PollDesktopDetach();
             UpdateMenuState();
         }
         private void UiExited(SettingsPipeHost host)
@@ -98,8 +98,6 @@ namespace ScreenOffTray
             if(!Object.ReferenceEquals(host,_settingsHost))return;
             _settingsHost=null;_uiShown=false;_session.SettingsKey-=ObserveSettingsKey;
             host.Dispose();
-            _automaticPreparation.CloseFirstInstallGuide();
-            if(_setup.Preparing){_explicitPreparation=false;_setup.CancelPreparation();}
             if(_exiting){ContinueExit();return;}
             if (_migrationDone && !_session.IsBusy) {
                 if(_setup.HasTrustedPreparation) {
@@ -126,15 +124,38 @@ namespace ScreenOffTray
 
         private bool CanRecheckDisplay()
         {
-            return _migrationDone && _session.CanStartSession && !_exiting && !_savingSettings &&
-                !_savingWhitelist && !_updateApplying && _settingsFailure==null && !_setup.SceneSettling && _setup.CanRecheck;
+            return _migrationDone && !_exiting && !_savingSettings && !_savingWhitelist && !_updateApplying &&
+                _settingsFailure==null && (_session.CanRecheckOffOutput ||
+                    (_session.CanStartSession && !_setup.SceneSettling && _setup.CanRecheck));
+        }
+
+        private long DisplayModePreparationId()
+        {
+            return _displayOffSupported && _session.CanStartSession && CanRecheckDisplay() ? _setup.ModePreparationId : 0;
+        }
+
+        private bool TryPrepareMissingDisplayMode(ViewState request)
+        {
+            if (request == null || request.ModePreparationId == 0 ||
+                request.ModePreparationId != DisplayModePreparationId()) return false;
+            ReleaseIdlePowerRequest();
+            return _setup.PrepareDesktopMode(() => ReadDesktopDetachAdmission() == AutomaticPreparationAdmission.Allowed);
+        }
+
+        private bool TryRecheckDisplay()
+        {
+            if (!CanRecheckDisplay()) return false;
+            if (_session.CanRecheckOffOutput) return _session.TryRecheckOffOutput();
+            _setup.RecheckRequested();
+            return true;
         }
 
         private ViewState CreateUiState()
         {
             var panel=ReadPlaybackPanel();
             bool ready=_setup.HasVerifiedProfile && _displayOffSupported && _settingsFailure==null && _migrationDone && _session.CanStartSession;
-            bool settling=_setup.SceneSettling;
+            bool canRecheckRecovery=_session.CanRecheckOffOutput;
+            bool settling=_setup.SceneSettling && !canRecheckRecovery;
             bool loading=!_migrationDone && _migrationChoices==null && _settingsFailure==null;
             string[] whitelist=panel.AppliedOptions==null || panel.AppliedOptions.WhitelistPaths==null?new string[0]:(string[])panel.AppliedOptions.WhitelistPaths.Clone();
             bool playbackBlocks=panel.Timing.PauseReason==AutoOffPauseReason.Playback;
@@ -153,10 +174,11 @@ namespace ScreenOffTray
                 _setup.Checking?(en?"Checking displays…":"正在核验显示…"):(en?"Display off is not enabled":"关屏未启用");
             Func<bool,string> detail=en=>_settingsFailure!=null?_settingsFailure:!_displayOffSupported?LocalizeSession(_displayOffUnavailableReason,en):
                 !_session.CanStartSession || loading?heading(en):SetupDetail(en);
+            long modePreparationId=DisplayModePreparationId();
             return new ViewState{
-                Version=_snapshotVersion,StatusZh=heading(false),StatusEn=heading(true),Ready=ready,Checking=_setup.Checking,Settling=settling,Preparing=_setup.Preparing,
+                Version=_snapshotVersion,StatusZh=heading(false),StatusEn=heading(true),Ready=ready,Checking=_setup.Checking && !canRecheckRecovery,Settling=settling,Preparing=_setup.Preparing,
                 SceneWarningId=SceneWarningForSettings(),
-                CanPrepare=_migrationDone && _session.CanStartSession && !_exiting && !_savingSettings && !_savingWhitelist && !_updateApplying && _settingsFailure==null && !_setup.HasVerifiedProfile && _setup.CanPrepareDisplay,
+                CanPrepare=modePreparationId!=0,ModePreparationId=modePreparationId,
                 CanRecheck=CanRecheckDisplay(),
                 CanClose=!_savingSettings && !_setup.Preparing && !_updateApplying,Saving=_savingSettings || _updateApplying,SavingWhitelist=_savingWhitelist,
                 DetailZh=detail(false),DetailEn=detail(true),Diagnostics=String.Join("\r\n",new[]{_setup.Diagnostics,panel.SettingsWarning,panel.Audio!=null && !panel.Audio.Known?panel.Audio.Error:null,_uiFailure}).Trim(),
@@ -208,9 +230,11 @@ namespace ScreenOffTray
                         _savingSettings=true;UpdateMenuState();
                         try{await Task.Run(delegate{SettingsMigration.Finish(request.Values.Minutes);});_migrationChoices=null;_timeoutMinutes=LoadTimeoutMinutes();_migrationDone=true;if(!_exiting)_setup.Recheck();}
                         finally{_savingSettings=false;if(_exiting)ContinueExit();}break;
-                    case "prepare":if(!StartManualPreparation())error="当前不能开始显示准备，请重新核对状态 / Display preparation could not start; check the current state";break;
-                    case "cancelPrepare":_explicitPreparation=false;_setup.CancelPreparation();break;
-                    case "recheck":if(CanRecheckDisplay())_setup.Recheck();else error="显示操作尚未完成，请稍后复检。 / Wait for display work to finish before checking again.";break;
+                    case "prepare":
+                        if(!TryPrepareMissingDisplayMode(request.State))error="当前无法补齐虚拟分辨率，请在本机桌面重新检查。 / The virtual mode cannot be added now. Recheck from the local desktop.";
+                        break;
+                    case "recheck":if(!TryRecheckDisplay())error="当前无法重新检查显示，请稍后再试。 / Displays cannot be checked right now. Try again shortly.";break;
+                    case "cancelPrepare":_setup.CancelPreparation();break;
                     case "refresh":_audioMonitor.RequestRefresh();break;
                     case "checkUpdate":if(_updateResult!=null && _updateResult.Status==UpdateCheckStatus.Available)DownloadUpdate();else CheckForUpdates(false);break;
                     case "cancelUpdate":CancelDownload();break;

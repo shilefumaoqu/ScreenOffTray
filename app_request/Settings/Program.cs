@@ -70,7 +70,10 @@ namespace ScreenOffTray.SettingsUi
             next.RefreshRequested+=delegate {Send("refresh");};
             next.MigrationRequested+=ChooseMigration;
             next.DisplaySettingsRequested+=delegate {Send("displaySettings");};
-            next.PrepareRequested+=delegate {Send("prepare");};
+            next.PrepareRequested+=delegate {
+                if(state!=null && state.ModePreparationId!=0)
+                    Send("prepare",new ViewState{ModePreparationId=state.ModePreparationId});
+            };
             next.CancelPrepareRequested+=delegate {Send("cancelPrepare");};
             next.UpdateRequested+=UpdateAction;
             next.CancelUpdateRequested+=delegate {Send("cancelUpdate");};
@@ -158,8 +161,8 @@ namespace ScreenOffTray.SettingsUi
             catch(Exception ex){if(window!=null)window.SetError(ex.Message);}
             finally{listChanging=false;if(window!=null)window.SetListBusy(false);}
         }
-        private static async void Send(string kind)
-        {try{var result=await client.Command(new Packet{Kind=kind});if(window!=null && !String.IsNullOrEmpty(result.Error))window.SetError(result.Error);}catch(Exception ex){if(window!=null)window.SetError(ex.Message);}}
+        private static async void Send(string kind,ViewState context=null)
+        {try{var result=await client.Command(new Packet{Kind=kind,State=context});if(window!=null && !String.IsNullOrEmpty(result.Error))window.SetError(result.Error);}catch(Exception ex){if(window!=null)window.SetError(ex.Message);}}
         private static void Closing(object sender,CancelEventArgs args)
         {
             if(sender!=window || changingLanguage || closingFromBackend || disconnected)return;

@@ -127,7 +127,7 @@ namespace ScreenOffTray.Tests {
    internal readonly AutoSetupPlan Plan;internal readonly DisplayBackend.Plan VirtualOnly;internal DisplayBackend.Snapshot Current;
    internal readonly List<string> Events=new List<string>();
    internal int Applies,Probes,Archives,Rollbacks,Saves;internal string Recorded;
-   internal bool SaveOk=true,CommitOk=true;internal Action<int> ProbeReturned;
+   internal bool SaveOk=true,CommitOk=true;internal Action<int> ProbeReturned,ApplyReturned;
    internal Exception PlanFailure;
    internal Func<AutoSetupPlan> CurrentPlan;
    internal Action GuardianBeforeApply;
@@ -149,15 +149,18 @@ namespace ScreenOffTray.Tests {
    public DisplayBackend.Snapshot Capture(){return Current;}
    public void Validate(DisplayBackend.Snapshot snapshot){}
    public void Apply(DisplayBackend.Snapshot expected,DisplayBackend.Snapshot desired,Action before){
-    DisplayBackend.VerifySwitchSnapshot(expected,Current,true);
+    var activePlan = CurrentPlan == null ? Plan : CurrentPlan();
+    bool recoveringDetach = activePlan.Extended == null && Object.ReferenceEquals(desired,activePlan.Original);
+    DisplayBackend.VerifySwitchSnapshot(expected,Current,true,recoveringDetach);
     if(GuardianBeforeApply!=null)GuardianBeforeApply();
-    DisplayBackend.VerifySwitchSnapshot(expected,Current,true);before();Applies++;
+    DisplayBackend.VerifySwitchSnapshot(expected,Current,true,recoveringDetach);before();Applies++;
     if(Object.ReferenceEquals(desired,Plan.Extended)){
      Events.Add("extend");var paths=(DisplayBackend.PathInfo[])desired.Paths.Clone();var modes=new DisplayBackend.ModeInfo[desired.Modes.Length+1];Array.Copy(desired.Modes,modes,desired.Modes.Length);
      paths[1].Target.ModeIndex=(uint)desired.Modes.Length;
      modes[modes.Length-1]=new DisplayBackend.ModeInfo{InfoType=2,Id=paths[1].Target.Id,Adapter=paths[1].Target.Adapter};
      Current=new DisplayBackend.Snapshot{Paths=paths,Modes=modes,DevicePaths=desired.DevicePaths,AdapterPaths=desired.AdapterPaths};
     }else{Events.Add(Object.ReferenceEquals(desired,Plan.Original)?"original":"physical");Current=desired;}
+    if(ApplyReturned!=null)ApplyReturned(Applies);
    }
    public DisplaySetupResult Probe(){
     Probes++;Clock.Now+=20;bool physical=Current.Paths.Length==1;Events.Add(physical?"proof-physical":"proof-extended");
@@ -264,30 +267,37 @@ namespace ScreenOffTray.Tests {
    closed.DisplayChanged();
    Check(closed.IsPendingFor(changed,false),"an actual later layout change may start a fresh idle-gated attempt");
   }
-  static void AutomaticPreparationObservesMultiScreenBaseline(){
-   var single=PreparationScene("single",true,false,false);
-   var multi=PreparationScene("multi",true,false,false);
-   multi.MultiScreenTrial=true;
-   var requests=new AutomaticDisplayPreparation(false);
-   Check(!requests.IsPendingFor(single,false),"ordinary single-screen startup records its scene");
-   requests.DisplayChanged();
-   var callbacks=new ConcurrentQueue<Action>();var evidence=new Evidence();
-   using(var state=new DisplaySetupState(a=>callbacks.Enqueue(a),evidence,
-    ()=>{throw new Exception("Multi-screen observation must be read-only");},()=>multi,new Clock(),new Scheduler())){
-    Check(SettleAutomaticScene(state,callbacks,"the multi-screen scene settles for the real tray poll")==multi,
-     "the tray sees the settled multi-screen result");
-    var tray=(TrayApplicationContext)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(TrayApplicationContext));
-    GC.SuppressFinalize(tray);
-    var fields=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
-    typeof(TrayApplicationContext).GetField("_setup",fields).SetValue(tray,state);
-    typeof(TrayApplicationContext).GetField("_migrationDone",fields).SetValue(tray,true);
-    typeof(TrayApplicationContext).GetField("_automaticPreparation",fields).SetValue(tray,requests);
-    typeof(TrayApplicationContext).GetMethod("PollAutomaticPreparation",fields).Invoke(tray,null);
-    Check(!state.Preparing && evidence.Saves==0,"the tray observes the multi-screen baseline without preparing it");
+  static void DesktopReadinessDoesNotStartPreparationAfterMonitorChange(){
+   var multi = new DisplaySetupResult { Profile = DisplayReadinessPolicy.MultiProfilePrefix + "physical-2",
+    DesktopReadOnly = true, PhysicalOnly = true, SceneObserved = true, Compatible = true,
+    PhysicalCount = 2, MultiScreenTrial = true, MultiScreenReady = true };
+   var single = new DisplaySetupResult { Profile = "desktop-v1|physical-1",
+    DesktopReadOnly = true, PhysicalOnly = true, SceneObserved = true, Compatible = true, PhysicalCount = 1 };
+   var current = multi;
+   var callbacks = new ConcurrentQueue<Action>();
+   var evidence = new Evidence();
+   var clock = new Clock();
+   using (var state = new DisplaySetupState(a => callbacks.Enqueue(a), evidence,
+    () => { throw new Exception("Physical-only desktop changes must be read-only"); }, () => current, clock, new Scheduler())) {
+    foreach (var layout in new[] { multi, single }) {
+     current = layout;
+     state.SignalTopologyChange();
+     state.Invalidate();
+     clock.Now += 2000;
+     state.CheckSettlingScene();
+     Pump(callbacks, () => state.HasSettledResult);
+     Check(!state.IsReady, layout.PhysicalCount + " physical displays wait for a current stable result");
+     clock.Now += 2000;
+     state.CheckSettlingScene();
+     Pump(callbacks, () => state.IsReady);
+     var scene = state.SettledScene;
+     Check(scene == layout && state.MultiScreenReady == layout.MultiScreenTrial &&
+      !state.TryDetachManagedDisplay(scene, () => AutomaticPreparationAdmission.Allowed) &&
+      !state.TryPrepareAutomatically(scene, () => AutomaticPreparationAdmission.Allowed) &&
+      !state.Preparing && evidence.Saves == 0,
+      layout.PhysicalCount + " physical-only displays use readiness without starting a display transition");
+    }
    }
-   requests.DisplayChanged();
-   Check(requests.IsPendingFor(single,false) && !requests.StartsWithoutIdle,
-    "returning to the earlier single-screen scene is a real change from the multi-screen baseline");
   }
   static void AutomaticPreparationPreservesActiveVirtualDisplay(){
    foreach(bool activeAtStart in new[]{true,false}){
@@ -538,6 +548,34 @@ namespace ScreenOffTray.Tests {
     "a missing primary, changed primary size or changed primary device cannot be claimed as restored");
    Check(!DisplayBackend.HasRestoredSnapshot(baseline,auxiliaryChanged),
     "a changed auxiliary display keeps the original recovery snapshot unresolved");
+  }
+  static void ChangedPhysicalLayoutCanBeObservedWithoutReplayingOriginal(){
+   var original=ManyPhysical(2);
+   var active=AddVirtual(original,"virtual");
+   var plan=DisplayBackend.BuildPlan(original.Snapshot,active.Routes,"virtual",true);
+   var changed=active.Snapshot;
+   changed.Modes[0].Source.X=2560;
+   changed.Modes[2].Source.X=0;
+   int probes=0;
+   string firstIdentity, resizedIdentity;
+   Check(DisplayBackend.ObserveOffOutput(original.Snapshot,plan,null,changed,()=>changed,()=>{probes++;return true;},out firstIdentity)
+    ==DisplayBackend.OriginalOutput.ActiveWithDifferentLayout && probes==0 && !String.IsNullOrEmpty(firstIdentity),
+    "two original physical displays with a changed primary and the managed output are a physical handback, not exact recovery");
+   var resized=Clone(changed);
+   resized.Modes[0].Source.Width--;
+   Check(DisplayBackend.ObserveOffOutput(original.Snapshot,plan,null,resized,()=>resized,null,out resizedIdentity)
+    ==DisplayBackend.OriginalOutput.ActiveWithDifferentLayout && !String.IsNullOrEmpty(resizedIdentity) && firstIdentity!=resizedIdentity,
+    "an unannounced change in the active geometry changes the physical handback identity");
+   var foreign=Clone(changed);
+   foreign.DevicePaths[2]="remote";
+   foreign.AdapterPaths[2]=ForeignVirtualAdapter;
+   Check(DisplayBackend.ObserveOffOutput(original.Snapshot,plan,null,()=>foreign,()=>{probes++;return true;})
+    ==DisplayBackend.OriginalOutput.External && probes==0,
+    "two original physical displays with a foreign output remain an external scene");
+   int reads=0;
+   Check(DisplayBackend.ObserveOffOutput(original.Snapshot,plan,null,()=>reads++==0?original.Snapshot:foreign,()=>false)
+    ==DisplayBackend.OriginalOutput.External && reads==2,
+    "the final read sees a remote takeover even when the earlier scene check failed");
   }
   static void MultiScreenRejectsUnsupportedTopologies(){
    var copied=ManyPhysical(2);copied.Snapshot.Paths[1]=copied.Snapshot.Paths[0];
@@ -876,7 +914,7 @@ namespace ScreenOffTray.Tests {
     var clock = new Clock();
     var multi = new DisplaySetupResult {
      Profile = DisplayReadinessPolicy.MultiProfilePrefix + "physical-"+count, Compatible = true, SceneObserved = true,
-     MultiScreenTrial = true, MultiScreenReady = true, PhysicalCount = count
+     MultiScreenTrial = true, MultiScreenReady = true, PhysicalOnly = true, PhysicalCount = count
     };
     var current = multi;
     using (var state = new DisplaySetupState(a => callbacks.Enqueue(a), evidence,
@@ -922,7 +960,365 @@ namespace ScreenOffTray.Tests {
     }
    }
   }
-  static int Main(){try{
+
+  static DisplayBackend.Snapshot ActiveOwnedDesktop(int count) {
+   var original = AddVirtual(ManyPhysical(count), "vdd").Snapshot;
+   for (int i = 0; i < count; i++) original.AdapterPaths[i] = @"\\?\PCI#physical" + i;
+   return original;
+  }
+
+  static void ReusedVirtualOutputIsOnlyEligibleWhileInactive()
+  {
+   const string reused = "reused-mtt";
+   const string owned = "owned-mtt";
+   Func<string,bool> owns = adapter => adapter == owned;
+   Func<string,bool> exact = adapter => adapter == reused || adapter == owned;
+   var physical = new DisplaySetupProbe.Output { Physical = true, Active = true };
+   var external = new DisplaySetupProbe.Output { Active = true };
+   var virtualOutput = new DisplaySetupProbe.Output { Mtt = true, Adapter = reused };
+   var outputs = new List<DisplaySetupProbe.Output> { physical, virtualOutput };
+   var target = new DisplayTarget { Available = true, AdapterPath = reused };
+   var targets = new List<DisplayTarget> { target, new DisplayTarget { Available = true, AdapterPath = "other-virtual" } };
+
+   Check(DisplaySetupProbe.SelectDesktopVirtualOutput(outputs, owns) == virtualOutput &&
+       DisplaySetupProbe.SelectScreenOffTarget(targets, exact) == target,
+       "an inactive exact MttVDD reused by the old installer is eligible for preflight and screen-off");
+
+   outputs.Add(external);
+   Check(Throws(() => DisplaySetupProbe.SelectDesktopVirtualOutput(outputs, owns)),
+       "an unrelated active virtual output still pauses the desktop");
+   outputs.Remove(external);
+   virtualOutput.Active = target.Active = true;
+   Check(Throws(() => DisplaySetupProbe.SelectDesktopVirtualOutput(outputs, owns)) &&
+       Throws(() => DisplaySetupProbe.SelectScreenOffTarget(targets, exact)),
+       "an active reused output is never eligible for desktop detachment or a new off session");
+
+   virtualOutput.Adapter = owned;
+   Check(DisplaySetupProbe.SelectDesktopVirtualOutput(outputs, owns) == virtualOutput && virtualOutput.Active,
+       "an active product-owned MttVDD still enters guarded desktop detachment");
+   outputs.Add(new DisplaySetupProbe.Output { Mtt = true, Adapter = reused });
+   targets.Add(new DisplayTarget { Available = true, AdapterPath = owned });
+   target.Active = false;
+   Check(Throws(() => DisplaySetupProbe.SelectDesktopVirtualOutput(outputs, owns)) &&
+       Throws(() => DisplaySetupProbe.SelectScreenOffTarget(targets, exact)),
+       "multiple eligible MttVDD outputs remain ambiguous");
+  }
+
+  static void DesktopDetachPreservesPhysicalOutputs() {
+   foreach (int count in new[] { 1, 2, 3, 6, DisplayBackend.MaxPaths-1 }) {
+    var original = ActiveOwnedDesktop(count);
+    int desktop = original.Modes.Length;
+    Array.Resize(ref original.Modes, desktop + 1);
+    original.Modes[desktop] = new DisplayBackend.ModeInfo { InfoType = 3 };
+    original.Modes[desktop].Desktop.Clip.Right = 1920;
+    original.Paths[0].Flags |= DisplayBackend.VirtualMode;
+    original.Paths[0].Source.ModeIndex = 0x0000ffffU;
+    original.Paths[0].Target.ModeIndex = 0x00010000U | (uint)desktop;
+    Func<string,bool> owns = adapter => adapter == ManagedVirtualAdapter;
+    var physical = AutoSetupNative.BuildPhysicalDesktop(original, owns);
+    var expected = Clone(original);
+    Array.Resize(ref expected.Paths, count);
+    Array.Resize(ref expected.DevicePaths, count);
+    Array.Resize(ref expected.AdapterPaths, count);
+    Check(physical.Paths.Length == count && physical.Modes.Length == count * 2 + 1 &&
+     !Throws(() => DisplayBackend.VerifySwitchSnapshot(expected, physical, true)),
+     count + " physical outputs keep their exact routes, positions, timings and desktop image");
+    Check(Throws(() => AutoSetupNative.BuildPhysicalDesktop(original, adapter => false)),
+     count + " physical outputs refuse an unowned virtual adapter");
+    var scene = new Scene { Current = original };
+    scene.CurrentPlan = () => new AutoSetupPlan { Original = original, PhysicalOnly = physical };
+    Dpi dpi;
+    var result = Run(scene, null, out dpi);
+    Check(result.Success && result.Detached && scene.Applies == 1 && scene.Saves == 0 && dpi == null &&
+     scene.Probes == 0 && String.Join(",", scene.Guard.ApplyStages) == "True" &&
+     result.GuardianStopConfirmation.Result && result.SafeToArchive,
+     count + " physical outputs detach in one guarded transition without activation, DPI or evidence writes");
+    scene = new Scene { Current = original, CommitOk = false };
+    scene.CurrentPlan = () => new AutoSetupPlan { Original = original, PhysicalOnly = physical };
+    result = Run(scene, null, out dpi);
+    Check(!result.Success && result.OriginalVerified && scene.Applies == 2 && scene.Current == original,
+     count + " physical outputs restore the exact original layout if commit fails");
+    var foreign = Clone(physical);
+    foreign.DevicePaths[0] = "foreign output";
+    Check(Throws(() => DisplayAutoCcd.CheckRecoveryScope(scene.CurrentPlan(), foreign, true)),
+     count + " physical outputs refuse rollback over a changed display");
+   }
+   var gap = ActiveOwnedDesktop(2);
+   gap.Modes[2].Source.X += 1920;
+   gap.Modes[4].Source.X = 1920;
+   Check(Throws(() => AutoSetupNative.BuildPhysicalDesktop(gap, adapter => adapter == ManagedVirtualAdapter)),
+    "a virtual display bridging the physical screens is refused when removing it leaves a gap");
+  }
+
+  static void DetachRecoversOnlyItsOwnIntermediateOutput() {
+   foreach (string variant in new[] { "owned mode changed", "physical position changed", "foreign target" }) {
+    var original = ActiveOwnedDesktop(2);
+    var physical = AutoSetupNative.BuildPhysicalDesktop(original, adapter => adapter == ManagedVirtualAdapter);
+    var intermediate = Clone(original);
+    intermediate.Modes[4].Source.Width /= 2;
+    intermediate.Modes[4].Source.X = 0;
+    if (variant == "physical position changed") intermediate.Modes[2].Source.X++;
+    if (variant == "foreign target") intermediate.DevicePaths[2] = "another virtual monitor";
+    var scene = new Scene { Current = original };
+    scene.CurrentPlan = () => new AutoSetupPlan { Original = original, PhysicalOnly = physical };
+    scene.ApplyReturned = applied => { if (applied == 1) scene.Current = intermediate; };
+    Dpi dpi;
+    var outcome = Run(scene, null, out dpi);
+    if (variant == "owned mode changed") {
+     Check(!outcome.Success && outcome.OriginalVerified && !outcome.RecoveryUnresolved &&
+      scene.Applies == 2 && scene.Current == original && scene.Guard.Stops == 1,
+      "a changed virtual mode can be rolled back when only the original managed route and exact physical outputs remain");
+    } else {
+     Check(!outcome.Success && outcome.RecoveryUnresolved && !outcome.OriginalVerified &&
+      !outcome.SafeToArchive && scene.Applies == 1 && scene.Guard.Relinquished == 1,
+      "desktop detach refuses to overwrite an intermediate scene with " + variant);
+    }
+
+    scene.Current = intermediate;
+    scene.Applies = 0;
+    scene.ApplyReturned = null;
+    var plan = scene.CurrentPlan();
+    var stop = new GuardianStop();
+    var log = new List<string>();
+    Check(Guardian.RecoverPreparation(plan, false, false, stop, scene, log.Add) == 1 && scene.Applies == 0,
+     "detach watchdog has no recovery ownership before submission: " + variant);
+    int recovered = Guardian.RecoverPreparation(plan, false, true, stop, scene, log.Add);
+    bool owned = variant == "owned mode changed";
+    Check(recovered == (owned ? 0 : 1) && scene.Applies == (owned ? 1 : 0) &&
+     scene.Current == (owned ? original : intermediate), "detach watchdog respects recovery scope: " + variant);
+   }
+  }
+
+  static void SingleDesktopReadinessNeedsNoSavedDpi() {
+   foreach (bool existing in new[] { false, true }) {
+    var evidence = new Evidence();
+    if (existing) evidence.Value = new DisplayEvidence { Observed = "old", Completed = "old", Checked = DateTime.UtcNow.ToString("o") };
+    var actions = new ConcurrentQueue<Action>();
+    var clock = new Clock();
+    var current = new DisplaySetupResult { Profile = "desktop-v1|fixture", PhysicalOnly = true, Compatible = true,
+     DesktopReadOnly = true, SceneObserved = true, PhysicalCount = 1 };
+    using (var state = new DisplaySetupState(a => actions.Enqueue(a), evidence,
+     () => { throw new Exception("Read-only readiness must never call automatic preparation"); }, () => current, clock, new Scheduler())) {
+     state.Recheck();
+     Pump(actions, () => state.HasSettledResult);
+     Check(state.SceneSettling && !state.IsReady && !state.AutoPrepare(),
+      "single physical display waits for stability with existing DPI proof=" + existing);
+     clock.Now += 2000;
+     state.CheckSettlingScene();
+     Pump(actions, () => state.IsReady);
+     var verify = state.CaptureOffSceneCheck();
+     Check(state.HasTrustedPreparation && state.TrustedOffProfile == current.Profile && verify() != null &&
+      !state.MultiScreenReady && evidence.Saves == 0, "single-display readiness uses only the current read-only check");
+     var version = state.TopologyVersion;
+     Check(state.TryAcceptVerifiedReturn(new VerifiedDisplayReturn(current, version)), "matching physical-only return restores readiness");
+     current = new DisplaySetupResult { Profile = current.Profile, DesktopReadOnly = true, SceneObserved = true,
+      Compatible = true, PhysicalCount = 1, ManagedDisplayActive = true };
+     Check(verify() == null && !state.TryAcceptVerifiedReturn(new VerifiedDisplayReturn(current, version)),
+      "an active virtual display cannot satisfy the original return profile");
+     clock.Now += 2000;
+     state.CheckSettlingScene();
+     Pump(actions, () => state.HasSettledResult);
+     Check(!state.IsReady && !state.AutoPrepare(), "the same profile cannot keep readiness while its virtual output is active");
+    }
+   }
+  }
+
+  static void DisplaySessionAccessRecovers()
+  {
+   var clock = new Clock();
+   var callbacks = new ConcurrentQueue<Action>();
+   var evidence = new Evidence { Value = new DisplayEvidence() };
+   var normal = new DisplaySetupResult {
+    Profile = DisplayReadinessPolicy.MultiProfilePrefix + "access-fixture", DesktopReadOnly = true,
+    MultiScreenTrial = true, MultiScreenReady = true, Compatible = true, SceneObserved = true,
+    PhysicalOnly = true, PhysicalCount = 2
+   };
+   var denied = DisplaySetupResult.ForAccessDenied(new DisplayConfigAccessDeniedException("SetDisplayConfig(SDC_VALIDATE)"), 2);
+   DisplaySetupResult current = normal;
+   int probes = 0;
+   using (var state = new DisplaySetupState(a => callbacks.Enqueue(a), evidence,
+    () => { throw new Exception("No display writes"); }, () => { Interlocked.Increment(ref probes); return current; },
+    clock, new Scheduler())) {
+    state.Recheck();
+    Pump(callbacks, () => state.HasSettledResult);
+    clock.Now = 2000;
+    state.CheckSettlingScene();
+    Pump(callbacks, () => state.IsReady);
+    Check(state.TryAcceptVerifiedReturn(new VerifiedDisplayReturn(normal, state.TopologyVersion)),
+     "a verified wake schedules an audit of the restored layout");
+    current = denied;
+    clock.Now = 4000;
+    state.CheckSettlingScene();
+    Pump(callbacks, () => state.DesktopAccessDenied);
+    Check(!state.IsReady && state.CanRecheck && !state.SceneSettling &&
+     denied.Zh.Contains("错误 5") && !denied.Zh.Contains("分辨率"),
+     "the wake audit revokes readiness and reports temporary desktop access separately from modes");
+
+    clock.Now = 8999;
+    state.CheckSettlingScene();
+    Check(!state.Checking && probes == 3, "desktop access retry waits for the normal retry interval");
+    current = normal;
+    clock.Now = 9000;
+    state.CheckSettlingScene();
+    Pump(callbacks, () => state.HasSettledResult);
+    Check(!state.IsReady && !state.DesktopAccessDenied && probes == 4,
+     "a retry without a Windows notification starts fresh stability verification");
+    clock.Now = 11000;
+    state.CheckSettlingScene();
+    Pump(callbacks, () => state.IsReady);
+    Check(probes == 5 && evidence.Saves == 0, "verified physical layout re-enables screen-off without altering settings");
+
+    current = denied;
+    state.Recheck();
+    Pump(callbacks, () => state.DesktopAccessDenied);
+    current = normal;
+    state.RecheckRequested();
+    Pump(callbacks, () => state.HasSettledResult);
+    Check(!state.DesktopAccessDenied && !state.IsReady && probes == 7,
+     "an explicit recheck immediately starts a fresh read during an access retry interval");
+   }
+   current = denied;
+   probes = 0;
+   clock.Now = 0;
+   using (var state = new DisplaySetupState(a => callbacks.Enqueue(a), evidence,
+    () => { throw new Exception("No display writes"); }, () => { Interlocked.Increment(ref probes); return current; },
+    clock, new Scheduler())) {
+    state.Recheck();
+    Pump(callbacks, () => state.DesktopAccessDenied);
+    for (clock.Now = 5000; clock.Now <= 25000; clock.Now += 5000) {
+     state.CheckSettlingScene();
+     Pump(callbacks, () => state.DesktopAccessDenied);
+    }
+    clock.Now = 35000; // The UI was suspended when the last retry became due.
+    state.CheckSettlingScene();
+    Check(probes == 6 && !state.Checking && state.DesktopAccessDenied && state.CanRecheck,
+     "a retry delayed past the transition window is discarded and leaves recheck available");
+   }
+  }
+
+  static void TemporaryDesktopProbeFailureRecovers()
+  {
+   foreach (int code in new[] { 21, 1167 }) {
+    var temporary = DisplaySetupResult.ForDesktopProbeFailure(
+     VirtualModeNotReadyException.CcdError("Cannot verify display identity", code), 2);
+    Check(!temporary.SceneObserved && temporary.DesktopReadOnly && !temporary.DesktopAccessDenied &&
+     !temporary.Compatible && temporary.PhysicalCount == 2,
+     "identity lookup CCD error " + code + " is a temporary unread desktop scene");
+   }
+
+   var unsupported = DisplaySetupResult.ForDesktopProbeFailure(
+    VirtualModeNotReadyException.CcdError("GetDisplayConfigBufferSizes", 50), 2);
+   var externalOutput = DisplaySetupResult.ForDesktopProbeFailure(
+    new InvalidOperationException("存在活动的远程或其他输出 / A remote or other output is active."), 2);
+   Check(unsupported.SceneObserved && externalOutput.SceneObserved,
+    "unsupported CCD errors and external-output failures remain observed scenes");
+   var sharedBackendTemporary = DisplaySetupResult.ForDesktopProbeFailure(
+    new DisplayConfigNotReadyException("CCD access remained temporarily unstable."), 2);
+   Check(!sharedBackendTemporary.SceneObserved && sharedBackendTemporary.DesktopReadOnly &&
+    !sharedBackendTemporary.Compatible && sharedBackendTemporary.PhysicalCount == 2,
+    "the shared-backend temporary exception remains an unread, read-only desktop result");
+
+   var clock = new Clock();
+   var callbacks = new ConcurrentQueue<Action>();
+   var evidence = new Evidence { Value = new DisplayEvidence() };
+   var normal = new DisplaySetupResult {
+    Profile = DisplayReadinessPolicy.MultiProfilePrefix + "temporary-recovery", DesktopReadOnly = true,
+    MultiScreenTrial = true, MultiScreenReady = true, Compatible = true, SceneObserved = true,
+    PhysicalOnly = true, PhysicalCount = 2
+   };
+   Exception failure = new DisplayConfigNotReadyException("CCD access remained temporarily unstable.");
+   int probes = 0;
+   using (var state = new DisplaySetupState(a => callbacks.Enqueue(a), evidence,
+    () => { throw new Exception("No display writes"); }, () => {
+     Interlocked.Increment(ref probes);
+     if (failure != null) return DisplaySetupResult.ForDesktopProbeFailure(failure, 2);
+     return normal;
+    }, clock, new Scheduler())) {
+    state.Recheck();
+    Pump(callbacks, () => state.HasSettledResult);
+    Check(probes == 1 && !state.IsReady && !state.Result.SceneObserved &&
+     state.Result.DesktopReadOnly && state.CanRecheck,
+     "a shared-backend temporary failure pauses readiness while retaining a retryable result");
+
+    clock.Now = 4999;
+    state.CheckSettlingScene();
+    Check(probes == 1, "temporary probe retry waits the full five-second interval");
+    failure = null;
+    clock.Now = 5000;
+    state.CheckSettlingScene();
+    Pump(callbacks, () => state.HasSettledResult && probes == 2);
+    Check(!state.IsReady, "one successful probe after an identity failure is not enough for readiness");
+    clock.Now = 7000;
+    state.CheckSettlingScene();
+    Pump(callbacks, () => state.IsReady);
+    Check(probes == 3 && state.IsReady,
+     "two stable successful probes restore readiness without a topology event");
+   }
+
+   clock = new Clock();
+   callbacks = new ConcurrentQueue<Action>();
+   evidence = new Evidence { Value = new DisplayEvidence() };
+   failure = VirtualModeNotReadyException.CcdError("Cannot verify display identity", 1167);
+   probes = 0;
+   using (var state = new DisplaySetupState(a => callbacks.Enqueue(a), evidence,
+    () => { throw new Exception("No display writes"); }, () => {
+     Interlocked.Increment(ref probes);
+     return DisplaySetupResult.ForDesktopProbeFailure(failure, 2);
+    }, clock, new Scheduler())) {
+    state.Recheck();
+    Pump(callbacks, () => state.HasSettledResult);
+    for (clock.Now = 5000; clock.Now <= 30000; clock.Now += 5000) {
+     state.CheckSettlingScene();
+     Pump(callbacks, () => !state.Checking && state.HasSettledResult);
+    }
+    Check(probes == 7 && !state.IsReady && !state.Checking,
+     "persistent identity failures are retried only within the thirty-second transition window");
+    clock.Now = 35000;
+    state.CheckSettlingScene();
+    Check(probes == 7 && !state.Checking,
+     "a persistent temporary failure stops automatic retries after the transition window");
+   }
+
+   clock = new Clock();
+   callbacks = new ConcurrentQueue<Action>();
+   evidence = new Evidence { Value = new DisplayEvidence() };
+   probes = 0;
+   using (var state = new DisplaySetupState(a => callbacks.Enqueue(a), evidence,
+    () => { throw new Exception("No display writes"); }, () => {
+     Interlocked.Increment(ref probes);
+     return unsupported;
+    }, clock, new Scheduler())) {
+    state.Recheck();
+    Pump(callbacks, () => state.HasSettledResult);
+    clock.Now = 5000;
+    state.CheckSettlingScene();
+    Check(probes == 1 && state.HasSettledResult,
+     "a confirmed unsupported CCD error does not schedule an automatic retry");
+   }
+  }
+
+  static int InspectDesktop() {
+   var before = new AutoSetupNative().Capture();
+   var result = DisplaySetupProbe.Probe();
+   Console.WriteLine("physical_count=" + result.PhysicalCount + "; physical_only=" + result.PhysicalOnly +
+    "; owned_active=" + result.ManagedDisplayActive + "; compatible=" + result.Compatible);
+   Console.WriteLine(result.Diagnostics);
+   if (result.ManagedDisplayActive) {
+    var plan = AutoSetupNative.ValidateDesktopDetach();
+    Console.WriteLine("detach_original_paths=" + plan.Original.Paths.Length + "; planned_physical_paths=" + plan.PhysicalOnly.Paths.Length);
+   }
+   DisplayBackend.VerifySwitchSnapshot(before, new AutoSetupNative().Capture(), true);
+   Console.WriteLine("unchanged_exact_desktop_snapshot=true");
+   return result.SceneUnusable ? 2 : 0;
+  }
+  static int Main(string[] args){try{
+   if (args.Length == 1 && args[0] == "--inspect-desktop") return InspectDesktop();
+   DisplaySessionAccessRecovers();
+   TemporaryDesktopProbeFailureRecovers();
+   ReusedVirtualOutputIsOnlyEligibleWhileInactive();
+   DesktopDetachPreservesPhysicalOutputs();
+   DetachRecoversOnlyItsOwnIntermediateOutput();
+   SingleDesktopReadinessNeedsNoSavedDpi();
    MultiScreenReadinessIsTemporary();
    MultiScreenFallbackPreservesEveryVerifiedPhysicalOutput();
    LostMiddleDisplayKeepsBothSurvivors();
@@ -945,6 +1341,7 @@ namespace ScreenOffTray.Tests {
        "active path queries retain their existing path and mode bounds");
    MultiScreenSnapshotsPreserveFullTopology();
    MultiScreenRestoreRequiresExactTopology();
+   ChangedPhysicalLayoutCanBeObservedWithoutReplayingOriginal();
    var output=new Scene();
    Check(DisplayBackend.HasOriginalPhysicalOutput(output.Plan.Original,output.VirtualOnly,output.Current),"physical-only output matches the original physical display");
    var virtualRoute=output.VirtualOnly.Paths[0];
@@ -967,7 +1364,7 @@ namespace ScreenOffTray.Tests {
    Check(DisplayBackend.HasOriginalPhysicalOutput(output.Plan.Original,output.VirtualOnly,both),"the original physical display is recognized with the expected virtual display");
    Check(DisplayBackend.HasRestoredSnapshot(output.Plan.Original,output.Current) &&
        !DisplayBackend.HasRestoredSnapshot(output.Plan.Original,both),
-       "an unexpected physical output can release recovery ownership only after an exact readback");
+       "an unexpected physical output with the managed virtual cannot prove an exact restoration");
    var foreignOutput = new DisplayBackend.Snapshot{Paths=onlyVirtual.Paths,Modes=onlyVirtual.Modes,
        DevicePaths=new[]{"foreign-virtual"},AdapterPaths=new[]{"foreign-adapter"}};
    int work=0, calls=0;
@@ -1159,7 +1556,7 @@ namespace ScreenOffTray.Tests {
    Check(!result.Success && dpi.Sets==0 && result.RecoveryUnresolved && !result.OriginalVerified,"foreign display identity prevents DPI write and is not overwritten as a claimed recovery");
    Check(foreign.Guard.Relinquished==1 && foreign.Guard.Stops==0 && !result.ArchiveConfirmation.Result,"unresolved scope change retains recovery responsibility and fault material");
     AutomaticPreparationPolicy();
-    AutomaticPreparationObservesMultiScreenBaseline();
+    DesktopReadinessDoesNotStartPreparationAfterMonitorChange();
     AutomaticPreparationPreservesActiveVirtualDisplay();
     AutomaticPreparationRechecksPlaybackBeforeFirstApply();
     AutomaticPreparationSuccess();

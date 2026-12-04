@@ -15,7 +15,8 @@ namespace OledPrototype
         private EventWaitHandle extendedApply, physicalApply;
         private readonly GuardianLifetime lifetime;
 
-        internal Guardian(string recoveryFile, int trialSeconds, string trustedProfile = null, bool preparation = false)
+        internal Guardian(string recoveryFile, int trialSeconds, string trustedProfile = null,
+            bool preparation = false, bool desktopDetach = false)
         {
             lifetime = new GuardianLifetime(delegate { if (stop != null) stop.Set(); }, Cleanup, Program.Log);
             try {
@@ -24,7 +25,7 @@ namespace OledPrototype
                 pulse = new EventWaitHandle(false, EventResetMode.AutoReset, name + ".pulse");
                 arm = new EventWaitHandle(false, EventResetMode.ManualReset, name + ".arm");
                 ready = new EventWaitHandle(false, EventResetMode.ManualReset, name + ".ready");
-                if (preparation) {
+                if (preparation || desktopDetach) {
                     extendedApply = new EventWaitHandle(false, EventResetMode.ManualReset, name + ".extend");
                     physicalApply = new EventWaitHandle(false, EventResetMode.ManualReset, name + ".physical");
                 }
@@ -34,7 +35,7 @@ namespace OledPrototype
                         Arguments = (preparation ? PreparationCommand : "--watchdog") + " " +
                             me.Id + " " + me.StartTime.ToUniversalTime().Ticks + " " +
                             Quote(recoveryFile) + " " + Quote(name) + " " + trialSeconds +
-                            (trustedProfile == null ? "" : " " + Quote(trustedProfile)),
+                            (desktopDetach ? " --desktop-detach" : trustedProfile == null ? "" : " " + Quote(trustedProfile)),
                         UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden
                     });
                     if (child == null) throw new InvalidOperationException("恢复进程未启动，取消关屏。");
@@ -120,12 +121,14 @@ namespace OledPrototype
             int pid = Int32.Parse(args[1]), seconds = Int32.Parse(args[5]);
             long startTicks = Int64.Parse(args[2]);
             string snapshot = args[3], name = args[4];
+            bool desktopDetach = !preparation && args.Length == 7 && args[6] == "--desktop-detach";
+            bool guardedPreparation = preparation || desktopDetach;
             using (EventWaitHandle stop = EventWaitHandle.OpenExisting(name + ".stop"))
             using (EventWaitHandle pulse = EventWaitHandle.OpenExisting(name + ".pulse"))
             using (EventWaitHandle arm = EventWaitHandle.OpenExisting(name + ".arm"))
             using (EventWaitHandle ready = EventWaitHandle.OpenExisting(name + ".ready"))
-            using (EventWaitHandle extendedApply = preparation ? EventWaitHandle.OpenExisting(name + ".extend") : null)
-            using (EventWaitHandle physicalApply = preparation ? EventWaitHandle.OpenExisting(name + ".physical") : null)
+            using (EventWaitHandle extendedApply = guardedPreparation ? EventWaitHandle.OpenExisting(name + ".extend") : null)
+            using (EventWaitHandle physicalApply = guardedPreparation ? EventWaitHandle.OpenExisting(name + ".physical") : null)
             using (Mutex trayInstance = preparation || args.Length == 7 ? Mutex.OpenExisting(ScreenOffTray.Program.MutexName) : null)
             {
                 Process parent = null;
@@ -142,7 +145,8 @@ namespace OledPrototype
                     RecoveryStop cancellation = new RecoveryStop(stop);
                     Stopwatch elapsed = Stopwatch.StartNew(); long lastPulse = 0, armedAt = -1;
                     // Pin the verified plan in the child before the parent can APPLY.
-                    var preparationPlan = preparation ? LoadPreparationPlan(snapshot) : null;
+                    var preparationPlan = desktopDetach ? ScreenOffTray.AutoSetupNative.LoadDesktopDetachPlan(snapshot) :
+                        preparation ? LoadPreparationPlan(snapshot) : null;
                     if (cancellation.Requested) return 0;
                     ready.Set();
                     while (true) {
@@ -163,11 +167,13 @@ namespace OledPrototype
                         if (!trialExpired && !hung && !exited) continue;
                         return RecoveryTermination.Run(exact, pid, startTicks, cancellation, delegate {
                             if (cancellation.Requested) return 0;
-                            if (preparation) {
+                            if (guardedPreparation) {
                                 AcquireTrayInstance(trayInstance);
                                 try {
+                                    var platform = desktopDetach ? new ScreenOffTray.AutoSetupNative(preparationPlan) :
+                                        new ScreenOffTray.AutoSetupNative();
                                     return RecoverPreparation(preparationPlan, extendedApply.WaitOne(0), physicalApply.WaitOne(0),
-                                        cancellation, new ScreenOffTray.AutoSetupNative(), Program.Log);
+                                        cancellation, platform, Program.Log);
                                 } finally { trayInstance.ReleaseMutex(); }
                             }
                             return RecoverOwned(snapshot, args[6], cancellation, trayInstance);
@@ -195,13 +201,17 @@ namespace OledPrototype
                 if (stop.Requested) return 0;
                 var current = platform.Capture();
                 if (stop.Requested) return 0;
-                DisplayBackend.ValidateSnapshot(current);
+                bool desktopDetach = plan.Extended == null;
+                // A detach APPLY can leave its owned virtual route partly changed.
+                // Scope verification below validates the physical sub-layout in that case.
+                if (!desktopDetach) DisplayBackend.ValidateSnapshot(current);
                 try {
                     DisplayBackend.VerifySwitchSnapshot(plan.Original, current, true);
                     log("preparation_watchdog_original_already_restored");
                     return 0;
                 } catch (InvalidOperationException) { }
-                if (!extendedApply) throw new InvalidOperationException("No preparation APPLY was submitted.");
+                if (!(desktopDetach ? physicalApply : extendedApply))
+                    throw new InvalidOperationException("No preparation APPLY was submitted.");
                 ScreenOffTray.DisplayAutoCcd.CheckRecoveryScope(plan, current, physicalApply);
                 // The same strict path as local recovery rechecks the captured
                 // layout on both sides of VALIDATE, just before native APPLY.

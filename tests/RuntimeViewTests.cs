@@ -38,8 +38,8 @@ namespace ScreenOffTray.Tests
             using (var setup = new DisplaySetupState(a => a(), new Evidence(),
                 () => { throw new Exception("No display writes"); }, () => display, time, new Scheduler())) {
                 Set(setup, "<Result>k__BackingField", display);
-                Set(setup, "multiScreenProfile", display.Profile);
-                Set(setup, "multiScreenReady", true);
+                Set(setup, "readOnlyDesktopProfile", display.Profile);
+                Set(setup, "readOnlyDesktopReady", true);
                 Set(setup, "ready", true);
                 var activity = new PhysicalActivityClock(() => time.Now);
                 Set(session, "physicalActivity", activity);
@@ -137,15 +137,14 @@ namespace ScreenOffTray.Tests
                     Set(root,"_session",session);Set(root,"_setup",setup);Set(root,"_updates",updates);Set(root,"_migrationDone",true);Set(root,"_text",new UiText("zh-CN"));Set(root,"_timeoutMinutes",3);Set(root,"_playbackOptions",options);Set(root,"_snapshotVersion",51L);
                     Set(root,"_startupEnabled",true);
                     Set(root,"_setupPrompts",new SetupPromptPolicy(true,"",true));
-                    Set(root,"_automaticPreparation",new AutomaticDisplayPreparation(false));
-                    var canApplyPreparation=typeof(TrayApplicationContext).GetMethod("ReadAutomaticPreparationAdmission",Fields);
-                    Set(root,"_paused",true);
-                    Check((AutomaticPreparationAdmission)canApplyPreparation.Invoke(root,new object[]{true})==AutomaticPreparationAdmission.Blocked,
-                        "manual pause takes priority even for automatic first-install preparation");
-                    Set(root,"_paused",false);Set(root,"_displaySessionLocked",true);
-                    Check((AutomaticPreparationAdmission)canApplyPreparation.Invoke(root,new object[]{true})==AutomaticPreparationAdmission.Blocked,
-                        "a locked session cannot start automatic first-install preparation");
-                    Set(root,"_displaySessionLocked",false);
+                    var canApplyPreparation=typeof(TrayApplicationContext).GetMethod("ReadDesktopDetachAdmission",Fields);
+                    Set(root,"_displaySessionLocked",true);
+                    foreach(bool paused in new[]{false,true}) {
+                        Set(root,"_paused",paused);
+                        Check((AutomaticPreparationAdmission)canApplyPreparation.Invoke(root,null)==AutomaticPreparationAdmission.Blocked,
+                            "a locked session blocks desktop detach regardless of the automatic screen-off pause");
+                    }
+                    Set(root,"_paused",false);Set(root,"_displaySessionLocked",false);
                     Set(setup,"preparing",true);
                     var generationBeforeStop=typeof(DisplaySetupState).GetField("generation",Fields).GetValue(setup);
                     typeof(TrayApplicationContext).GetMethod("SessionChanged",Fields).Invoke(root,null);
@@ -174,15 +173,79 @@ namespace ScreenOffTray.Tests
                     var recheckable=(ViewState)export.Invoke(root,null);
                     Check(recheckable.CanRecheck && !recheckable.CanPrepare,
                         "read-only recheck remains available when preparation itself is blocked");
+                    var unavailable = DisplaySetupResult.ForAccessDenied(
+                        new DisplayConfigAccessDeniedException("SetDisplayConfig(SDC_VALIDATE)"), 2);
+                    Set(setup,"<Result>k__BackingField",unavailable);
+                    Set(setup,"settledTopologyVersion",setup.TopologyVersion);
+                    var accessDenied=(ViewState)export.Invoke(root,null);
+                    Check(accessDenied.CanRecheck && !accessDenied.CanPrepare &&
+                        accessDenied.DetailZh.Contains("错误 5") && accessDenied.DetailEn.Contains("error 5"),
+                        "access denied retains the two read-only rechecks without offering mode repair");
+                    var missingMode = new VirtualModeRequirement { Width = 2880, Height = 1800, Rotation = 1,
+                        PhysicalKey = "physical|fixture|192", VirtualDevice = "virtual", Instance = "fixture", DriverKey = "driver" };
+                    Set(setup,"queryId",41L);
+                    Set(setup,"<Result>k__BackingField",DisplaySetupProbe.MissingDesktopResolution("p", missingMode, "mode absent"));
+                    var repairable=(ViewState)export.Invoke(root,null);
+                    Check(repairable.CanPrepare && repairable.ModePreparationId==41 && repairable.CanRecheck && !repairable.Ready &&
+                        repairable.DetailZh.Contains("一键准备") && repairable.DetailEn.Contains("2880 × 1800"),
+                        "a settled exact missing mode exposes the independent preparation action in both languages");
+                    setup.SignalTopologyChange();
+                    Check(!((ViewState)export.Invoke(root,null)).CanPrepare,
+                        "the stale display result cannot offer repair after the first topology signal");
+                    Set(setup,"settledTopologyVersion",setup.TopologyVersion);
+                    Set(setup,"queryId",42L);
+                    var currentMode = new VirtualModeRequirement { Width = 2560, Height = 1600, Rotation = 1,
+                        PhysicalKey = "physical|fixture|192", VirtualDevice = "virtual", Instance = "fixture", DriverKey = "driver" };
+                    Set(setup,"<Result>k__BackingField",DisplaySetupProbe.MissingDesktopResolution("new-scene", currentMode, "mode absent"));
+                    var latestRepair=(ViewState)export.Invoke(root,null);
+                    var displayCommand=typeof(TrayApplicationContext).GetMethod("HandleUiCommand",Fields);
+                    Packet staleReply=null;
+                    displayCommand.Invoke(root,new object[]{new Packet{Kind="prepare",State=new ViewState{ModePreparationId=repairable.ModePreparationId}},
+                        new Action<Packet>(p=>staleReply=p)});
+                    Check(latestRepair.CanPrepare && latestRepair.ModePreparationId==42 && staleReply!=null &&
+                        staleReply.Code=="operation_rejected" && !setup.Preparing,
+                        "a delayed Settings command cannot apply its approval to a different missing resolution");
+                    Set(setup,"<Result>k__BackingField",new DisplaySetupResult{SceneUnusable=true,En="Virtual endpoint unavailable",Zh="虚拟屏暂不可用"});
                     var wakeWait=(SessionFlow)typeof(OledSession).GetField("flow",Fields).GetValue(session);
                     wakeWait.Complete(0,true,displayRestored:true);
                     var waiting=(ViewState)export.Invoke(root,null);
-                    Check(!waiting.CanRecheck && waiting.StatusZh.Contains("等待键鼠松开"),
-                        "recheck permission is false while the session waits for wake input");
+                    Check(!waiting.CanRecheck && !waiting.CanPrepare && waiting.StatusZh.Contains("等待键鼠松开"),
+                        "both display check buttons are disabled while the session waits for wake input");
+                    foreach(string command in new[]{"prepare","recheck"}) {
+                        Packet reply=null;
+                        displayCommand.Invoke(root,new object[]{new Packet{Kind=command},new Action<Packet>(p=>reply=p)});
+                        Check(reply!=null && reply.Code=="operation_rejected" && !setup.Checking,
+                            "a stale display check command cannot start while the session waits for wake input: "+command);
+                    }
                     wakeWait.Drain(100,true,true);
                     wakeWait.Drain(1100,true,true);
                     Check(((ViewState)export.Invoke(root,null)).CanRecheck,
                         "recheck permission returns after the restored session leaves the wait");
+
+                    var offOutput=new OffOutputCheck(query=>System.Threading.Tasks.Task.FromResult(query()));
+                    Set(session,"offOutput",offOutput);
+                    Set(session,"sceneVersion",new Func<long>(()=>setup.TopologyVersion));
+                    Set(session,"clock",System.Diagnostics.Stopwatch.StartNew());
+                    wakeWait.TryBegin(true,false);
+                    wakeWait.BeginSwitch();
+                    wakeWait.MarkOff();
+                    offOutput.Arm(0,()=>OffOutputReading.External);
+                    offOutput.Poll(0,setup.TopologyVersion);
+                    offOutput.Poll(1,setup.TopologyVersion);
+                    Set(setup,"checking",true);
+                    var remote=(ViewState)export.Invoke(root,null);
+                    Check(remote.CanRecheck && !remote.CanPrepare && !remote.Checking && !remote.Settling &&
+                        remote.StatusZh.Contains("其他显示已接管") && !remote.Ready,
+                        "an external output permits a read-only recheck even while the off session still owns recovery");
+                    Packet recheckReply=null;
+                    displayCommand.Invoke(root,new object[]{new Packet{Kind="recheck"},new Action<Packet>(p=>recheckReply=p)});
+                    Check(recheckReply!=null && recheckReply.Code!="operation_rejected" && offOutput.Armed &&
+                        !offOutput.CanWake(setup.TopologyVersion) && setup.Checking,
+                        "recheck routes to the read-only observer without granting wake or starting preparation");
+                    offOutput.Disarm();
+                    wakeWait.Complete(0,false);
+                    Set(setup,"checking",false);
+
                     bool startupReported=false;
                     Set(root,"_uiShown",true);
                     Set(root,"_startupConfirmation",new Action<bool,bool>((ready,shown)=>startupReported=!ready && shown));
@@ -387,6 +450,33 @@ namespace ScreenOffTray.Tests
                         Check(Object.ReferenceEquals(hostField.GetValue(root),first),"late exit from another UI cannot release current editor gate");
                         exit.Invoke(root,new object[]{first});Check(hostField.GetValue(root)==null,"actual matching UI exit releases editor gate");
                     }
+                    var detachSuppressed=typeof(TrayApplicationContext).GetMethod("IsDesktopDetachSuppressed",Fields);
+                    var observeDetach=typeof(TrayApplicationContext).GetMethod("ObserveDesktopDetach",Fields);
+                    Set(root,"_lastDetachProfile","same desktop");
+                    Set(root,"_lastDetachVersion",setup.TopologyVersion);
+                    Check((bool)detachSuppressed.Invoke(root,new object[]{"same desktop"}),
+                        "an attempted desktop detach is suppressed within the same topology event");
+                    Set(session,"flow",new SessionFlow());
+                    Set(session,"preparation",null);
+                    physicalScene=new DisplaySetupResult { Profile="same desktop", DesktopReadOnly=true, ManagedDisplayActive=true, SceneObserved=true };
+                    Packet manualProbeReply=null;
+                    displayCommand.Invoke(root,new object[]{new Packet{Kind="recheck"},new Action<Packet>(p=>manualProbeReply=p)});
+                    Action probeDone;
+                    if(!System.Threading.SpinWait.SpinUntil(()=>!sceneCallbacks.IsEmpty,3000) || !sceneCallbacks.TryDequeue(out probeDone))
+                        throw new Exception("Expected the explicit isolated display check");
+                    probeDone();
+                    Check(manualProbeReply!=null && manualProbeReply.Error==null && setup.Result==physicalScene &&
+                        (bool)detachSuppressed.Invoke(root,new object[]{"same desktop"}),
+                        "an explicit read-only recheck cannot reset the detach suppression for the same topology");
+                    setup.SignalTopologyChange();
+                    Check(!(bool)detachSuppressed.Invoke(root,new object[]{"same desktop"}),
+                        "a subsequent topology event permits the same profile to be tried again");
+                    Set(root,"_lastDetachVersion",setup.TopologyVersion);
+                    Set(root,"_desktopDetachRunning",true);
+                    Set(setup,"<LastAutoOutcome>k__BackingField",new AutoSetupOutcome{Success=true,Detached=true});
+                    observeDetach.Invoke(root,null);
+                    Check(!(bool)detachSuppressed.Invoke(root,new object[]{"same desktop"}),
+                        "successful detach immediately clears suppression even before a physical-only recheck");
                     GC.SuppressFinalize(root);
                 }
                 Check(!TrayApplicationContext.NeedsShortcutReservation(HotkeyBinding.Default,HotkeyBinding.Default,false,true,false),"unrelated setting save does not retry occupied unchanged shortcut");

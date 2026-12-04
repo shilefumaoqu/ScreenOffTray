@@ -55,11 +55,11 @@ The theme choices use Pane's System / Light / Dark naming. Reference-manual test
 ## Install and get started
 
 1. Download `ScreenOffTray-0.3.0-Setup-x64.exe` from [v0.3.0 Release](https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.0), run it and approve the Windows administrator prompt. Setup works offline and does not download the .NET runtime.
-2. At the end of the first installation, choose “完成并配置” (Finish and configure). The app checks the displays and automatically prepares compatible single-display setups. Independent extended displays instead enter through read-only preflight. The screen may flicker briefly. If a display mode needs to be added, Settings will ask you to choose Prepare. If the layout cannot be verified, Settings explains why display off is paused.
+2. At the end of the first installation, choose “完成并配置” (Finish and configure). The app automatically verifies the screen-off and recovery layouts. Settings offers Prepare when a single-display setup is confirmed to need a virtual resolution. The app checks again automatically after adding it. If the layout cannot be verified, Settings explains why screen-off is paused.
 3. Open Settings from the tray menu to adjust the timeout, shortcut and language. Save applies ordinary drafts; Cancel or closing the window discards them. Display-off is deferred while Settings is open.
 4. Press `Ctrl+Alt+F10` or choose “Turn off now” in the tray menu. Closing Settings leaves the background app running; use “Exit” in the tray menu to quit it.
 
-After a display is plugged in or removed, or its resolution, orientation or scale changes, the app waits for Windows to settle and checks the setup. A matching prepared layout resumes immediately. A new compatible single-display layout gets one preparation attempt after a brief idle period. Independent extended displays use read-only preflight, not single-display automatic preparation. A manual pause takes priority.
+After a display is plugged in or removed, or its resolution, orientation or scale changes, the app waits for Windows to settle and checks the setup. The current source uses read-only preflight for both single displays and independently extended displays. The idle timer starts again once verification passes. A manual pause stays in effect.
 
 Versions 0.2.6 through 0.2.12 can upgrade from About → Check for updates. On 0.2.5 or earlier, download the installer manually and exit the previous version from the tray before running Setup. Setup preserves settings and refuses to overwrite a running app. Everyday use requires no administrator rights. The application and installer are unsigned. The driver retains its upstream signature.
 

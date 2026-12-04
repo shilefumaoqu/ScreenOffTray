@@ -5,23 +5,25 @@ using OledPrototype;
 
 namespace ScreenOffTray
 {
-    // Only explicit enumeration/device-start gaps are retryable, and only in
-    // the bounded post-restart loop. Permission, configuration and identity
-    // errors retain their original types and fail immediately.
-    internal sealed class VirtualModeNotReadyException : InvalidOperationException
+    // The post-restart loop retries only explicit virtual-device readiness gaps.
+    internal sealed class VirtualModeNotReadyException : DisplayConfigNotReadyException
     {
         internal VirtualModeNotReadyException(string message) : base(message) { }
         internal static Exception CcdError(string operation, params int[] errors)
         {
+            if (Array.IndexOf(errors, DisplayConfigAccessDeniedException.ErrorCode) >= 0)
+                return new DisplayConfigAccessDeniedException(operation + " (CCD codes " + String.Join(", ", errors) + ")");
             bool temporary = false;
             foreach (int error in errors) {
                 if (error == 0) continue;
-                if (error != 21 && error != 122 && error != 1167) return new InvalidOperationException(operation + ": " + error);
+                if (!IsTemporaryError(error)) return new InvalidOperationException(operation + ": " + error);
                 temporary = true;
             }
             return temporary ? (Exception)new VirtualModeNotReadyException(operation + ": display enumeration is not ready.") : new InvalidOperationException(operation);
         }
     }
+    internal sealed class VirtualModeAlreadyListedException : Exception { }
+
     internal sealed class VirtualModeRequirement
     {
         internal uint Width, Height, Rotation;
@@ -34,7 +36,7 @@ namespace ScreenOffTray
         VirtualModeRequirement Read();
         byte[] ReadConfig();
         string Commit(byte[] original, byte[] desired, VirtualModeRequirement requirement);
-        void Restart(VirtualModeRequirement requirement);
+        bool RestartIfMissing(VirtualModeRequirement requirement);
         void Delay();
     }
     internal sealed class VirtualModeAdaptationResult
@@ -48,17 +50,23 @@ namespace ScreenOffTray
     {
         internal static void Check(VirtualModeRequirement expected, VirtualModeRequirement current)
         {
-            if (expected == null || current == null || !String.Equals(expected.Key, current.Key, StringComparison.OrdinalIgnoreCase))
+            if (!SameRequirement(expected, current))
                 throw new InvalidOperationException("实体屏尺寸、方向或设备身份已变化，请重新准备 / Physical display dimensions, rotation or device identity changed; prepare again.");
         }
+        internal static bool SameRequirement(VirtualModeRequirement a, VirtualModeRequirement b)
+        { return a != null && b != null && String.Equals(a.Key, b.Key, StringComparison.OrdinalIgnoreCase); }
+
         private static void Cancel(Func<bool> cancelled)
         { if (cancelled()) throw new OperationCanceledException("适配已取消；已写入的模式会保留，关屏保持停用 / Adaptation cancelled; any added mode is retained, display off remains disabled."); }
-        internal static VirtualModeAdaptationResult Run(IVirtualModePlatform platform, Func<bool> cancelled)
+        internal static VirtualModeAdaptationResult Run(IVirtualModePlatform platform, Func<bool> cancelled,
+            VirtualModeRequirement expected = null)
         {
             var result = new VirtualModeAdaptationResult();
             try {
                 Cancel(cancelled);
-                var initial = platform.Read(); result.Requirement = initial;
+                var initial = platform.Read();
+                if (expected != null) Check(expected, initial);
+                result.Requirement = initial;
                 result.Verify = delegate {
                     Cancel(cancelled); var current = platform.Read(); Check(initial, current);
                     if (!current.Listed) throw new InvalidOperationException("虚拟模式列表已变化，请重新检查 / Virtual mode list changed; check again.");
@@ -71,11 +79,26 @@ namespace ScreenOffTray
                     result.Diagnostics = "Exact live virtual mode already listed; no configuration access or device reload."; return result;
                 }
                 byte[] original = platform.ReadConfig();
+                Cancel(cancelled);
+                var beforeWrite = platform.Read();
+                Check(initial, beforeWrite);
+                if (beforeWrite.Listed) {
+                    result.Verify();
+                    result.Success = true;
+                    result.Diagnostics = "Exact live virtual mode became available before writing; no configuration change or device reload.";
+                    return result;
+                }
                 byte[] desired = VirtualModeConfig.Add(original, initial.Width, initial.Height);
-                Cancel(cancelled); Check(initial, platform.Read());
                 if (!VirtualModeConfig.Same(original, desired)) {
-                    result.Diagnostics = platform.Commit(original, desired, initial);
-                    result.Changed = true;
+                    try {
+                        result.Diagnostics = platform.Commit(original, desired, initial);
+                        result.Changed = true;
+                    } catch (VirtualModeAlreadyListedException) {
+                        result.Verify();
+                        result.Success = true;
+                        result.Diagnostics = "Exact live virtual mode became available during final validation; no configuration change or device reload.";
+                        return result;
+                    }
                 } else {
                     result.Diagnostics = "XML already contains the exact mode; no commit or write-permission check. A single explicit reload is required because Windows has not listed it.";
                 }
@@ -84,7 +107,13 @@ namespace ScreenOffTray
                 Cancel(cancelled);
                 // No old CCD snapshot or setup guardian exists across this call.
                 // The caller keeps its gate until even a cancelled restart returns.
-                platform.Restart(initial); result.Reloaded = true;
+                result.Reloaded = platform.RestartIfMissing(initial);
+                if (!result.Reloaded) {
+                    result.Verify();
+                    result.Success = true;
+                    result.Diagnostics += "\r\nExact live virtual mode became available before reload; no restart or elevation.";
+                    return result;
+                }
                 string lastNotReady = "";
                 for (int n = 0; n < 40; n++) {
                     Cancel(cancelled);

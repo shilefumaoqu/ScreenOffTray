@@ -301,6 +301,169 @@ namespace ScreenOffTray.Tests
                   !DisplaySetupProbe.IsHardwareDisplayAdapter(null), "display identity rejects non-hardware and unknown adapter paths without process detection");
         }
 
+        private static void UntrustedPhysicalHandbackRequiresStableRead()
+        {
+            TaskCompletionSource<OffOutputSample> current = null;
+            int reads = 0;
+            var changed = new OffOutputSample(OffOutputReading.PhysicalActiveUntrusted, "alternate");
+            var check = new OffOutputCheck(query => { reads++; current = new TaskCompletionSource<OffOutputSample>(); return current.Task; });
+            check.Arm(0, () => OffOutputReading.External);
+            check.Poll(0, 7);
+            current.SetResult(OffOutputReading.External);
+            Check(check.Poll(1, 7) == OffOutputReading.External && check.WasExternal,
+                "external output is remembered before an untrusted physical handback");
+
+            check.Poll(2001, 7);
+            current.SetResult(changed);
+            Check(check.Poll(2002, 7) == null && check.WasExternal && !check.CanWake(7) && !check.VerifiedReturn.HasValue,
+                "first different-layout physical read is external and cannot authorize wake");
+            Check(check.Poll(4001, 7) == null && reads == 2 && !check.VerifiedReturn.HasValue,
+                "untrusted handback cannot finish before two seconds in the same topology epoch");
+            check.Poll(4002, 7);
+            current.SetResult(changed);
+            Check(check.Poll(4003, 7) == null,
+                "settled physical output schedules a fresh ownership read before handback");
+            check.Poll(4003, 7);
+            current.SetResult(changed);
+            Check(check.Poll(4004, 7) == OffOutputReading.PhysicalActiveUntrusted && check.WasExternal &&
+                  !check.CanWake(7) && !check.VerifiedReturn.HasValue,
+                "fresh matching native read hands back only as untrusted read-only state");
+        }
+
+        private static void PhysicalHandbackChecksForLateDisplayChanges()
+        {
+            foreach (var last in new[] { OffOutputReading.ManagedOff, OffOutputReading.External, OffOutputReading.Unknown }) {
+                OffOutputSample current = new OffOutputSample(OffOutputReading.PhysicalActiveUntrusted, "alternate");
+                var check = new OffOutputCheck(query => Task.FromResult(query()));
+                check.Arm(0, () => current);
+                check.Poll(0, 5);
+                check.Poll(1, 5);
+                check.Poll(2001, 5);
+                Check(check.Poll(2002, 5) == null, "settled physical read is not a final handoff proof");
+                if (last != OffOutputReading.Unknown) current = last;
+                check.Poll(2002, 5);
+                long now = last == OffOutputReading.Unknown ? 4002 : 2003;
+                Check(check.Poll(now, 5) == last && !check.VerifiedReturn.HasValue,
+                    "a late layout change or an expired final reading keeps recovery protection: " + last);
+            }
+
+            var changed = new OffOutputCheck(query => Task.FromResult(query()));
+            changed.Arm(0, () => new OffOutputSample(OffOutputReading.PhysicalActiveUntrusted, "alternate"));
+            changed.Poll(0, 5);
+            changed.Poll(1, 5);
+            changed.Poll(2001, 5);
+            changed.Poll(2002, 5);
+            changed.Poll(2002, 5);
+            Check(changed.Poll(2003, 6) == null && changed.Poll(2004, 6) == null,
+                "a topology notification invalidates the final read and restarts stability in the new scene");
+
+            var first = new OffOutputSample(OffOutputReading.PhysicalActiveUntrusted, "first layout");
+            OffOutputSample latest = first;
+            changed.Arm(0, () => latest);
+            changed.Poll(0, 6);
+            changed.Poll(1, 6);
+            changed.Poll(2001, 6);
+            changed.Poll(2002, 6);
+            latest = new OffOutputSample(OffOutputReading.PhysicalActiveUntrusted, "second layout");
+            changed.Poll(2002, 6);
+            Check(changed.Poll(2003, 6) == null,
+                "an unannounced layout change during confirmation restarts stability");
+            changed.Poll(4003, 6);
+            Check(changed.Poll(4004, 6) == null,
+                "the new stable layout needs its own fresh confirmation");
+            changed.Poll(4004, 6);
+            Check(changed.Poll(4005, 6) == OffOutputReading.PhysicalActiveUntrusted,
+                "only the new layout's independent confirmation allows handback");
+        }
+
+        private static void PhysicalHandbackPreservesTheLocalWakeWindow()
+        {
+            var original = new DisplaySetupResult { Profile = "local-layout" };
+            const long localWakeUntil = 8000;
+            foreach (var partial in new[] { OffOutputReading.PhysicalActiveUntrusted, OffOutputReading.PhysicalFallback }) {
+                OffOutputSample current = new OffOutputSample(partial, "alternate");
+                var check = new OffOutputCheck(query => Task.FromResult(query()));
+                check.Arm(0, () => current);
+                check.Poll(0, 1, localWakeUntil);
+                check.Poll(1, 1, localWakeUntil);
+                check.Poll(2001, 1, localWakeUntil);
+                Check(check.Poll(2002, 1, localWakeUntil) == null,
+                    "an unsubmitted local wake defers " + partial + " while the original layout settles");
+                current = new OffOutputSample(original);
+                check.Poll(4002, 1, localWakeUntil);
+                check.Poll(4003, 1, localWakeUntil);
+                check.Poll(6003, 1, localWakeUntil);
+                Check(check.Poll(6004, 1, localWakeUntil) == OffOutputReading.PhysicalActive &&
+                    check.VerifiedReturn.HasValue && check.VerifiedReturn.Value.Result == original,
+                    "an exact local wake return can supersede " + partial + " before the deadline");
+            }
+
+            var fallback = new OffOutputCheck(query => Task.FromResult(query()));
+            fallback.Arm(0, () => new OffOutputSample(OffOutputReading.PhysicalFallback, "one original monitor"));
+            fallback.Poll(0, 1, localWakeUntil);
+            fallback.Poll(1, 1, localWakeUntil);
+            fallback.Poll(2001, 1, localWakeUntil);
+            fallback.Poll(2002, 1, localWakeUntil);
+            fallback.Poll(7999, 1, localWakeUntil);
+            Check(fallback.Poll(8000, 1, localWakeUntil) == OffOutputReading.PhysicalFallback && !fallback.VerifiedReturn.HasValue,
+                "a stable partial layout can still finish handback when the local wake window ends");
+        }
+
+        private static void ExternalOutputIsRecheckedReadOnly()
+        {
+            TaskCompletionSource<OffOutputSample> current = null;
+            int reads = 0;
+            var check = new OffOutputCheck(query => { reads++; current = new TaskCompletionSource<OffOutputSample>(); return current.Task; });
+            check.Arm(0, () => OffOutputReading.ManagedOff);
+            check.Poll(0, 4);
+            current.SetResult(OffOutputReading.External);
+            Check(check.Poll(1, 4) == OffOutputReading.External && check.WasExternal && check.ExternalOutputActive,
+                "external scene is retained after leaving the managed off route");
+
+            check.Poll(2000, 4);
+            Check(reads == 1, "the close-observation window has not reached its next read yet");
+            check.Poll(2001, 4);
+            current.SetResult(OffOutputReading.External);
+            Check(check.Poll(2002, 4) == OffOutputReading.External && reads == 2,
+                "the original close-observation window keeps its two-second read cadence");
+
+            // Move the fake clock beyond the original 30-second close-observation window.
+            check.Poll(30000, 4);
+            current.SetResult(OffOutputReading.External);
+            Check(check.Poll(30001, 4) == OffOutputReading.External && reads == 3 && check.WasExternal && check.ExternalOutputActive,
+                "a stable external scene remains marked after the close-observation window");
+            check.Poll(30001 + OffOutputCheck.ExternalRecheckInterval - 1, 4);
+            Check(reads == 3, "stable external output waits the full 15-second read-only interval");
+            check.Poll(30001 + OffOutputCheck.ExternalRecheckInterval, 4);
+            Check(reads == 4, "stable external output starts a read-only probe at 15 seconds");
+            current.SetResult(OffOutputReading.Unknown);
+            Check(check.Poll(30002 + OffOutputCheck.ExternalRecheckInterval, 4) == OffOutputReading.Unknown && check.WasExternal && check.ExternalOutputActive,
+                "an unknown probe preserves the external-output session marker");
+
+            long physicalAt = 30002 + 2 * OffOutputCheck.ExternalRecheckInterval;
+            check.Poll(physicalAt, 4);
+            current.SetResult(new OffOutputSample(new DisplaySetupResult { Profile = "returning desktop" }));
+            Check(check.Poll(physicalAt + 1, 4) == null && check.ExternalOutputActive,
+                "a tentative physical sample keeps external ownership until handback");
+            check.Poll(physicalAt + 2001, 4);
+            current.SetResult(OffOutputReading.Unknown);
+            Check(check.Poll(physicalAt + 2002, 4) == OffOutputReading.Unknown && check.ExternalOutputActive,
+                "a query gap during physical return does not abandon external observation");
+
+            long nextExternalRead = physicalAt + 2002 + OffOutputCheck.ExternalRecheckInterval;
+            int beforeRetry = reads;
+            check.Poll(nextExternalRead - 1, 4);
+            check.Poll(nextExternalRead, 4);
+            Check(reads == beforeRetry + 1, "an unverified return retains the bounded read-only interval");
+            current.SetResult(OffOutputReading.ManagedOffUnsealed);
+            Check(check.Poll(nextExternalRead + 1, 4) == OffOutputReading.ManagedOffUnsealed && check.ExternalOutputActive,
+                "a managed output without sealed proof keeps the observer active");
+            nextExternalRead += 1 + OffOutputCheck.ExternalRecheckInterval;
+            check.Poll(nextExternalRead, 4);
+            current.SetResult(OffOutputReading.ManagedOff);
+            Check(check.Poll(nextExternalRead + 1, 4) == OffOutputReading.ManagedOff && !check.ExternalOutputActive,
+                "verified managed output ends the external observation interval");
+        }
         private static void UnexpectedOutput()
         {
             TaskCompletionSource<OffOutputSample> current = null;
@@ -435,7 +598,7 @@ namespace ScreenOffTray.Tests
             current.SetResult(OffOutputReading.External);
             settling.Poll(1);
             settling.Poll(2001);
-            current.SetResult(OffOutputReading.PhysicalActiveUntrusted);
+            current.SetResult(new OffOutputSample(OffOutputReading.PhysicalActiveUntrusted, "alternate"));
             settling.Poll(2002);
             settling.Poll(4002);
             current.SetResult(OffOutputReading.PhysicalActive);
@@ -443,15 +606,12 @@ namespace ScreenOffTray.Tests
             settling.Poll(6003);
             current.SetResult(OffOutputReading.PhysicalActive);
             Check(settling.Poll(6004) == OffOutputReading.PhysicalActive, "the bounded fallback detects a settled handback");
-            Check(TrayApplicationContext.IsNormalWakeScene(OffOutputReading.PhysicalActiveUntrusted, true) &&
-                !TrayApplicationContext.IsNormalWakeScene(OffOutputReading.PhysicalActiveUntrusted, false),
-                "only an actual user wake suppresses the standalone untrusted-layout notice");
             var wakeState=(OledSession)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(OledSession));
             var fields=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
             typeof(OledSession).GetField("flow",fields).SetValue(wakeState,new SessionFlow());
             typeof(OledSession).GetField("offOutput",fields).SetValue(wakeState,new OffOutputCheck());
             typeof(OledSession).GetField("restoreSubmitted",fields).SetValue(wakeState,false);
-            typeof(OledSession).GetField("normalWakeRequested",fields).SetValue(wakeState,true);
+            typeof(OledSession).GetField("normalWakeProofUntil",fields).SetValue(wakeState,8000L);
             typeof(OledSession).GetField("pendingFaultRecovery",fields).SetValue(wakeState,false);
             Check(!wakeState.ShouldRetryUnexpectedOff,"a normal wake remains classified as wake after restore submission times out");
             GC.SuppressFinalize(wakeState);
@@ -605,6 +765,7 @@ namespace ScreenOffTray.Tests
             typeof(OledSession).GetField("sceneVersion",flags).SetValue(session,(Func<long>)(()=>0));
             typeof(OledSession).GetField("clock",flags).SetValue(session,System.Diagnostics.Stopwatch.StartNew());
             typeof(OledSession).GetField("exitNotifications",flags).SetValue(session,new ExitNotifications());
+            typeof(OledSession).GetField("windowRestore",flags).SetValue(session,new WindowRestoreQueue());
             var preparation=typeof(OledSession).GetField("preparation",flags);
             var drain=typeof(OledSession).GetMethod("DrainHeldInput",flags);
             Func<long,bool,bool> drainInput=(now,up)=>(bool)drain.Invoke(session,new object[]{now,up});
@@ -724,12 +885,53 @@ namespace ScreenOffTray.Tests
             try{restoreFailure.UpdateAsync(()=>values["form"]=99).GetAwaiter().GetResult();throw new Exception("restore failure not observed");}catch(AggregateException error){Check(error.InnerExceptions.Count==2,"memory-restore failure remains an explicit unsafe rollback result");}
         }
 
+        private static void WindowRestoreYieldsToDeliveredInput()
+        {
+            var queue = new WindowRestoreQueue();
+            var gate = new InputGate();
+            int snapshotVersion = queue.InteractionVersion;
+            gate.StartOff(0, null);
+            var wake = gate.Handle(InputKind.ButtonDown, 257, false, 4000);
+            queue.ObserveInput(InputKind.ButtonDown, wake.Block);
+            gate.MarkDisplayOn(4500);
+            var release = gate.Handle(InputKind.ButtonUp, 257, false, 4600);
+            queue.ObserveInput(InputKind.ButtonUp, release.Block);
+            queue.ObserveInput(InputKind.Move, false);
+            Check(wake.Block && wake.RequestWake && release.Block && queue.InteractionVersion == snapshotVersion,
+                "a consumed wake pair and pointer movement keep the window snapshot eligible");
+            var drag = gate.Handle(InputKind.ButtonDown, 257, false, 4700);
+            queue.ObserveInput(InputKind.ButtonDown, drag.Block);
+            Check(!drag.Block && queue.InteractionVersion != snapshotVersion,
+                "the next delivered click invalidates queued or in-flight window restoration");
+        }
+
+        private static void LatestWindowRestoreIsKept()
+        {
+            var queue = new WindowRestoreQueue();
+            var started = new TaskCompletionSource<bool>();
+            var released = new TaskCompletionSource<bool>();
+            var latest = new TaskCompletionSource<bool>();
+            int stale = 0;
+            queue.Enqueue(delegate { started.SetResult(true); released.Task.Wait(3000); });
+            try {
+                Check(started.Task.Wait(3000), "the first window restoration runs off the display coordinator");
+                queue.Enqueue(delegate { Interlocked.Increment(ref stale); });
+                queue.Enqueue(delegate { latest.SetResult(true); });
+                Check(!latest.Task.IsCompleted, "a new window restoration waits without overtaking an active restore");
+            } finally { released.TrySetResult(true); }
+            Check(latest.Task.Wait(3000) && Volatile.Read(ref stale) == 0,
+                "when two more wakes occur, the latest verified window layout is restored after the active worker");
+        }
+
 #endif
         private static int Main()
         {
             try { Queries(); Requests();
 #if !BASELINE
-                MediaRetry();ExitBarrier(); Writer(); Hotkeys(); UnexpectedOutput(); TrustedDisplayScenes();
+                MediaRetry();ExitBarrier(); Writer(); Hotkeys(); UnexpectedOutput();
+                UntrustedPhysicalHandbackRequiresStableRead(); PhysicalHandbackChecksForLateDisplayChanges();
+                PhysicalHandbackPreservesTheLocalWakeWindow(); ExternalOutputIsRecheckedReadOnly(); TrustedDisplayScenes();
+                LatestWindowRestoreIsKept(); WindowRestoreYieldsToDeliveredInput();
                 ReuseVerifiedDisplayReturn(false); ReuseVerifiedDisplayReturn(true);
                 var source=new AudioSnapshot{Known=true,Sources=new[]{new AudioSource{ExePath=@"C:\app.exe",DisplayName="App",ProcessIds=new[]{42}}}};
                 var options=new PlaybackOptions{WhitelistPaths=new[]{@"C:\app.exe"}};

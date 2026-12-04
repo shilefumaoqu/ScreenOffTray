@@ -20,6 +20,30 @@ namespace OledPrototype
         public bool Active;
     }
 
+    internal sealed class DisplayConfigAccessDeniedException : InvalidOperationException
+    {
+        internal const int ErrorCode = 5;
+        internal DisplayConfigAccessDeniedException(string operation)
+            : base(operation + ": Windows error " + ErrorCode + " (" + new Win32Exception(ErrorCode).Message + ")") { }
+    }
+
+    internal class DisplayConfigNotReadyException : InvalidOperationException
+    {
+        internal DisplayConfigNotReadyException(string message) : base(message) { }
+
+        internal static bool IsTemporaryError(int error)
+        { return error == 21 || error == 122 || error == 1167; }
+    }
+
+    internal sealed class VirtualModeValidationException : InvalidOperationException
+    {
+        internal readonly DisplayBackend.PathInfo Path;
+        internal readonly uint Width, Height;
+
+        internal VirtualModeValidationException(string message, DisplayBackend.PathInfo path, uint width, uint height)
+            : base(message) { Path = path; Width = width; Height = height; }
+    }
+
     // Windows CCD backend. Construction and the pure helpers have no native side
     // effects. Prepare uses queries + VALIDATE only; TurnOff/Restore/Recover are
     // the explicit, display-changing entry points. No database flags are used.
@@ -40,6 +64,7 @@ namespace OledPrototype
         private Snapshot original;
         private Plan prepared;
         private bool offAttempted;
+        private bool desktopBaseline;
         private bool restoredVerified;
 
         public bool IsPrepared { get { lock (sync) { return prepared != null && !offAttempted; } } }
@@ -95,9 +120,12 @@ namespace OledPrototype
         }
 
         public void Prepare(string targetDevicePath)
-        { Prepare(targetDevicePath, false); }
+        { PrepareCore(targetDevicePath, false, false); }
 
         internal void Prepare(string targetDevicePath, bool allowMultiScreen)
+        { PrepareCore(targetDevicePath, allowMultiScreen, true); }
+
+        private void PrepareCore(string targetDevicePath, bool allowMultiScreen, bool desktopOnly)
         {
             lock (sync)
             {
@@ -110,12 +138,17 @@ namespace OledPrototype
                 Snapshot baseline = CaptureActive();
                 List<Route> routes = ReadRoutes(Query(QueryAll));
                 Plan plan = BuildPlan(baseline, routes, targetDevicePath, allowMultiScreen);
-                ValidatePlan(plan, !plan.MultiScreen);
-                if (plan.MultiScreen) ValidateRestore(baseline, routes);
-                VerifySwitchSnapshot(baseline, CaptureActive(), plan.MultiScreen);
+                if (desktopOnly) {
+                    VerifyPhysicalDesktop(baseline);
+                    ValidateRestore(baseline, routes);
+                }
+                ValidatePlan(plan, !desktopOnly && !plan.MultiScreen);
+                if (!desktopOnly && plan.MultiScreen) ValidateRestore(baseline, routes);
+                VerifySwitchSnapshot(baseline, CaptureActive(), desktopOnly || plan.MultiScreen);
                 // No snapshot replacement until the complete read-only preparation
                 // and final topology recheck have succeeded.
                 original = baseline;
+                desktopBaseline = desktopOnly;
                 prepared = plan;
                 managedOff = null;
                 pendingOffPlan = null;
@@ -210,11 +243,14 @@ namespace OledPrototype
                 if (prepared == null || offAttempted)
                     throw new InvalidOperationException("本次准备已使用或不完整；先恢复并确认，不能重复切换。");
                 // Refresh availability and validation without replacing the original.
-                VerifySwitchSnapshot(original, CaptureActive(), prepared.MultiScreen);
+                VerifySwitchSnapshot(original, CaptureActive(), desktopBaseline || prepared.MultiScreen);
                 List<Route> routes = ReadRoutes(Query(QueryAll));
                 Plan current = BuildPlan(original, routes, prepared.DevicePath, prepared.MultiScreen);
+                if (desktopBaseline && (!SameText(current.AdapterPath, prepared.AdapterPath) ||
+                    !SameRoute(current.Paths[0], prepared.Paths[0])))
+                    throw new InvalidOperationException("The verified virtual output route changed before screen-off.");
                 ValidatePlan(current, false);
-                if (current.MultiScreen) ValidateRestore(original, routes);
+                if (desktopBaseline || current.MultiScreen) ValidateRestore(original, routes);
                 if (!current.MultiScreen) VerifySnapshot(original, CaptureActive());
                 Snapshot expected = new Snapshot { Paths = current.Paths, Modes = current.Modes,
                     DevicePaths = new[] { current.DevicePath }, AdapterPaths = new[] { current.AdapterPath } };
@@ -222,7 +258,7 @@ namespace OledPrototype
                     ValidateOffPlan(expected);
                 else if (!SaveOffPlan(proof + ".plan", expected))
                     throw new IOException("无法写入关屏恢复计划，未执行关屏。");
-                if (current.MultiScreen) VerifySwitchSnapshot(original, CaptureActive(), true);
+                if (desktopBaseline || current.MultiScreen) VerifySwitchSnapshot(original, CaptureActive(), true);
                 if (!submit(delegate {
                     offAttempted = true;
                     restoredVerified = false;
@@ -287,7 +323,7 @@ namespace OledPrototype
         internal enum OriginalOutput
         { ManagedOff, ManagedOffUnsealed, External, ActiveWithDifferentLayout, Restored, PhysicalFallback }
 
-        internal delegate OriginalOutput ReadOffOutput(out string fallbackIdentity);
+        internal delegate OriginalOutput ReadOffOutput(out string physicalIdentity);
 
         internal ReadOffOutput CreateOffObservation(Func<bool> verifyScene, Func<long> topologyVersion)
         {
@@ -297,8 +333,8 @@ namespace OledPrototype
                 Plan expected = prepared;
                 // The query uses the captured plan with no instance lock. A
                 // slow display driver must not delay Restore or its watchdog.
-                return delegate(out string fallbackIdentity) {
-                    fallbackIdentity = null;
+                return delegate(out string physicalIdentity) {
+                    physicalIdentity = null;
                     Snapshot off;
                     Snapshot pendingPlan;
                     bool deferred;
@@ -311,15 +347,15 @@ namespace OledPrototype
                     }
                     Snapshot current = CaptureActive();
                     if (expected.MultiScreen) {
-                        fallbackIdentity = PhysicalFallbackKey(baseline, current);
-                        if (fallbackIdentity != null) return OriginalOutput.PhysicalFallback;
+                        physicalIdentity = PhysicalFallbackKey(baseline, current);
+                        if (physicalIdentity != null) return OriginalOutput.PhysicalFallback;
                     }
                     if (deferred && failover && MatchesDeferredManagedOff(pendingPlan, current))
                         return OriginalOutput.ManagedOff;
                     if (deferred && NeedsDeferredOffProofSeal(topologyVersion()) &&
                         (MatchesManagedOff(off, current) || MatchesDeferredManagedOff(pendingPlan, current)))
                         return OriginalOutput.ManagedOffUnsealed;
-                    OriginalOutput output = ObserveOffOutput(baseline, expected, off, current, CaptureActive, verifyScene);
+                    OriginalOutput output = ObserveOffOutput(baseline, expected, off, current, CaptureActive, verifyScene, out physicalIdentity);
                     if (output != OriginalOutput.ManagedOff && deferred &&
                         NeedsDeferredOffProofSeal(topologyVersion()) && MatchesDeferredManagedOff(pendingPlan, current))
                         output = OriginalOutput.ManagedOffUnsealed;
@@ -380,19 +416,45 @@ namespace OledPrototype
         internal static OriginalOutput ObserveOffOutput(Snapshot baseline, Plan expected, Snapshot off, Func<Snapshot> capture, Func<bool> verifyScene)
         {
             Snapshot current = capture();
-            return ObserveOffOutput(baseline, expected, off, current, capture, verifyScene);
+            string physicalIdentity;
+            return ObserveOffOutput(baseline, expected, off, current, capture, verifyScene, out physicalIdentity);
         }
 
         internal static OriginalOutput ObserveOffOutput(Snapshot baseline, Plan expected, Snapshot off, Snapshot current,
-            Func<Snapshot> capture, Func<bool> verifyScene)
+            Func<Snapshot> capture, Func<bool> verifyScene, out string physicalIdentity)
         {
+            physicalIdentity = null;
             if (MatchesManagedOff(off, current)) return OriginalOutput.ManagedOff;
             if (!HasOriginalPhysicalOutput(baseline, expected, current)) return OriginalOutput.External;
-            // Effective DPI is independent of CCD timing. Bracket its
-            // scene proof with exact snapshots before releasing recovery.
-            if (!IsOriginalActive(baseline, current, capture, verifyScene))
-                return OriginalOutput.ActiveWithDifferentLayout;
-            return OriginalOutput.Restored;
+            if (HasRestoredSnapshot(baseline, current)) {
+                if (verifyScene == null) return OriginalOutput.Restored;
+                // Effective DPI is independent of CCD timing. Bracket the
+                // scene proof and classify any takeover during that check.
+                bool sceneVerified = verifyScene();
+                current = capture();
+                if (sceneVerified && HasRestoredSnapshot(baseline, current)) return OriginalOutput.Restored;
+                if (MatchesManagedOff(off, current)) return OriginalOutput.ManagedOff;
+                if (!HasOriginalPhysicalOutput(baseline, expected, current)) return OriginalOutput.External;
+            }
+
+            physicalIdentity = PhysicalLayoutIdentity(current);
+            return OriginalOutput.ActiveWithDifferentLayout;
+        }
+
+        private static string PhysicalLayoutIdentity(Snapshot snapshot)
+        {
+            var routes = new string[snapshot.Paths.Length];
+            for (int i = 0; i < routes.Length; i++) {
+                PathInfo path = snapshot.Paths[i];
+                SourceMode source = GetSource(snapshot, path);
+                routes[i] = String.Format(System.Globalization.CultureInfo.InvariantCulture,
+                    "{0}\n{1}\n{2}:{3}:{4}/{5}:{6}:{7}\n{8},{9} {10}x{11}/{12}/{13}/{14}",
+                    snapshot.DevicePaths[i], snapshot.AdapterPaths[i], path.Source.Adapter.High, path.Source.Adapter.Low, path.Source.Id,
+                    path.Target.Adapter.High, path.Target.Adapter.Low, path.Target.Id,
+                    source.X, source.Y, source.Width, source.Height, source.PixelFormat, path.Target.Rotation, path.Target.Scaling);
+            }
+            Array.Sort(routes, StringComparer.OrdinalIgnoreCase);
+            return String.Join("\n", routes);
         }
 
         // Normal wake can switch only from the output held by this off session.
@@ -877,6 +939,8 @@ namespace OledPrototype
         private static void ValidatePlan(Plan plan, bool allowFlexibleValidation = true)
         {
             int strict = SetCode(plan.Paths, plan.Modes, BaseSetFlags | ValidateFlag);
+            if (strict == DisplayConfigAccessDeniedException.ErrorCode)
+                throw new DisplayConfigAccessDeniedException("SetDisplayConfig(SDC_VALIDATE)");
             if (strict == 0)
             {
                 plan.AllowModeChanges = false;
@@ -884,15 +948,106 @@ namespace OledPrototype
                 return;
             }
             // The watchdog cannot safely claim a source mode Windows was allowed to change.
-            if (!allowFlexibleValidation)
-                throw new InvalidOperationException("无法按原源模式安全切换，未提交关屏：" + Error(strict));
+            if (!allowFlexibleValidation) {
+                var mode = plan.Modes[0].Source;
+                string message = "虚拟关屏计划未通过严格校验，所需源模式为 " +
+                    mode.Width + "×" + mode.Height + "。Windows 错误 " + Error(strict);
+                if (DisplayConfigNotReadyException.IsTemporaryError(strict)) throw new DisplayConfigNotReadyException(message);
+                // These codes can accompany an unavailable mode. They are not proof.
+                if (strict == 1610 || strict == 31)
+                    throw new VirtualModeValidationException(message, plan.Paths[0], mode.Width, mode.Height);
+                throw new InvalidOperationException(message);
+            }
             int flexible = SetCode(plan.Paths, plan.Modes, BaseSetFlags | ValidateFlag | AllowChanges);
+            if (flexible == DisplayConfigAccessDeniedException.ErrorCode)
+                throw new DisplayConfigAccessDeniedException("SetDisplayConfig(SDC_VALIDATE | SDC_ALLOW_CHANGES), strict validation returned " + Error(strict));
             if (flexible != 0)
                 throw new InvalidOperationException("virtual-only校验失败；严格校验：" + Error(strict) +
                     "；ALLOW_CHANGES校验：" + Error(flexible) + "。当前驱动/源模式无法完成此计划。");
             plan.AllowModeChanges = true;
             plan.ValidationDescription = "严格VALIDATE失败(" + Error(strict) +
                 ")；ALLOW_CHANGES校验通过，应用后必须核尺寸/位置，不符即恢复";
+        }
+
+        internal static void VerifyPhysicalDesktop(Snapshot snapshot)
+        {
+            ValidateSnapshot(snapshot, true);
+            for (int i = 0; i < snapshot.Paths.Length; i++)
+                if (!IsHardwareDisplayAdapter(snapshot.AdapterPaths[i]) ||
+                    !IsPhysical(snapshot.Paths[i].Target.Technology, snapshot.AdapterPaths[i]))
+                    throw new InvalidOperationException("Only verified physical outputs can form the normal desktop.");
+        }
+
+        internal static bool IsHardwareDisplayAdapter(string path)
+        {
+            return path != null && (path.StartsWith(@"\\?\PCI#", StringComparison.OrdinalIgnoreCase) ||
+                path.StartsWith(@"\\?\ACPI#", StringComparison.OrdinalIgnoreCase) ||
+                path.StartsWith(@"\\?\USB#", StringComparison.OrdinalIgnoreCase));
+        }
+
+        internal static Snapshot RemoveDesktopOutput(Snapshot original, int remove, bool recovering = false)
+        {
+            if (recovering) ValidateArrayShapes(original);
+            else ValidateSnapshot(original, true);
+            var removedPath = original.Paths[remove];
+            var removedSource = GetSource(original, removedPath);
+            var paths = new List<PathInfo>();
+            var modes = new List<ModeInfo>();
+            var devices = new List<string>();
+            var adapters = new List<string>();
+            for (int i = 0; i < original.Paths.Length; i++) {
+                if (i == remove) continue;
+                PathInfo path = original.Paths[i];
+                if (SameSourceRoute(path, removedPath) || (!recovering && SourcesOverlap(GetSource(original, path), removedSource)))
+                    throw new InvalidOperationException("The virtual display shares or overlaps a physical display.");
+                bool aware = (path.Flags & VirtualMode) != 0;
+                uint desktop = DesktopIndex(path);
+                uint source = (uint)modes.Count;
+                modes.Add(original.Modes[SourceIndex(path)]);
+                uint target = (uint)modes.Count;
+                modes.Add(original.Modes[TargetIndex(path)]);
+                if (desktop != 0xffff) {
+                    modes.Add(original.Modes[desktop]);
+                    desktop = (uint)modes.Count - 1;
+                }
+                path.Source.ModeIndex = aware ? (source << 16) | 0xffffU : source;
+                path.Target.ModeIndex = aware ? (target << 16) | desktop : target;
+                paths.Add(path);
+                devices.Add(original.DevicePaths[i]);
+                adapters.Add(original.AdapterPaths[i]);
+            }
+            var physical = new Snapshot { Paths = paths.ToArray(), Modes = modes.ToArray(),
+                DevicePaths = devices.ToArray(), AdapterPaths = adapters.ToArray() };
+            VerifyPhysicalDesktop(physical);
+            if (!SourcesConnected(physical))
+                throw new InvalidOperationException("摘除虚拟屏会让实体屏区域断开。请先在 Windows 显示设置中让实体屏边缘相接。 / Removing the virtual display would leave disconnected physical screens. Align their edges in Windows Display Settings.");
+            return physical;
+        }
+
+        internal static void VerifyDesktopDetachRecoveryScope(Snapshot original, Snapshot physical, Snapshot current)
+        {
+            ValidateArrayShapes(current);
+            if (current.Paths.Length == physical.Paths.Length) {
+                VerifySwitchSnapshot(physical, current, true);
+                return;
+            }
+            if (current.Paths.Length != original.Paths.Length)
+                throw new InvalidOperationException("Active output count changed during desktop removal.");
+            int managed = 0;
+            while (managed < original.Paths.Length && IsPhysical(original.Paths[managed].Target.Technology, original.AdapterPaths[managed]))
+                managed++;
+            if (managed == original.Paths.Length)
+                throw new InvalidOperationException("The original snapshot has no managed output.");
+            for (int i = 0; i < current.Paths.Length; i++) {
+                PathInfo route = current.Paths[i];
+                if (route.Target.Available != 0 && route.Target.Technology == original.Paths[managed].Target.Technology &&
+                    SameRoute(route, original.Paths[managed]) && SameText(current.DevicePaths[i], original.DevicePaths[managed]) &&
+                    SameText(current.AdapterPaths[i], original.AdapterPaths[managed])) {
+                    VerifySwitchSnapshot(physical, RemoveDesktopOutput(current, i, recovering: true), true);
+                    return;
+                }
+            }
+            throw new InvalidOperationException("The original managed virtual route cannot be verified for recovery.");
         }
 
         internal static bool HasOriginalPhysicalOutput(Snapshot baseline, Plan expected, Snapshot current)
@@ -916,9 +1071,11 @@ namespace OledPrototype
                         break;
                     }
                 }
-                if (originalPhysical)
+                if (originalPhysical) {
+                    SourceMode mode = GetSource(current, path);
+                    if (mode.Width == 0 || mode.Height == 0) return false;
                     matched = true;
-                else if (!SameTarget(path, expected.Paths[0]) ||
+                } else if (!SameTarget(path, expected.Paths[0]) ||
                     path.Target.Technology != expected.Paths[0].Target.Technology ||
                     !SameText(current.DevicePaths[i], expected.DevicePath) ||
                     !SameText(current.AdapterPaths[i], expected.AdapterPath))
@@ -953,9 +1110,10 @@ namespace OledPrototype
         internal static void VerifySnapshot(Snapshot expected, Snapshot actual)
         { VerifySwitchSnapshot(expected, actual, false); }
 
-        internal static void VerifySwitchSnapshot(Snapshot expected, Snapshot actual, bool verifyDesktopImage)
+        internal static void VerifySwitchSnapshot(Snapshot expected, Snapshot actual, bool verifyDesktopImage, bool recoveringDetach = false)
         {
-            ValidateSnapshot(expected, true);
+            if (recoveringDetach) ValidateArrayShapes(expected);
+            else ValidateSnapshot(expected, true);
             ValidateArrayShapes(actual);
             if (expected.Paths.Length != actual.Paths.Length)
                 throw new InvalidOperationException("active路径数量与原快照不一致。");
@@ -1268,7 +1426,7 @@ namespace OledPrototype
                 Array.Resize(ref modeArray, (int)modes);
                 return new Snapshot { Paths = pathArray, Modes = modeArray };
             }
-            throw new InvalidOperationException("显示拓扑持续变化：buffer不足(122)，三次探测仍未稳定，请稍后重新准备。");
+            throw new DisplayConfigNotReadyException("显示拓扑持续变化：buffer不足(122)，三次探测仍未稳定，请稍后重新准备。");
         }
 
         private static List<Route> ReadRoutes(Snapshot snapshot)
@@ -1288,9 +1446,16 @@ namespace OledPrototype
                     AdapterName adapter = new AdapterName();
                     adapter.Header = Header(4, Marshal.SizeOf(typeof(AdapterName)), path.Target.Adapter, 0);
                     int adapterError = Native.GetAdapterName(ref adapter);
-                    if (strict && (targetError != 0 || adapterError != 0))
-                        throw new InvalidOperationException("读取可用显示设备身份失败：" + key +
-                            "; TargetName=" + Error(targetError) + "; AdapterName=" + Error(adapterError));
+                    if (strict && (targetError != 0 || adapterError != 0)) {
+                        string reason = "读取可用显示设备身份失败：" + key +
+                            "; TargetName=" + Error(targetError) + "; AdapterName=" + Error(adapterError);
+                        if (targetError == DisplayConfigAccessDeniedException.ErrorCode || adapterError == DisplayConfigAccessDeniedException.ErrorCode)
+                            throw new DisplayConfigAccessDeniedException(reason);
+                        if ((targetError == 0 || DisplayConfigNotReadyException.IsTemporaryError(targetError)) &&
+                            (adapterError == 0 || DisplayConfigNotReadyException.IsTemporaryError(adapterError)))
+                            throw new DisplayConfigNotReadyException(reason);
+                        throw new InvalidOperationException(reason);
+                    }
                     name = new DisplayTarget {
                         Name = targetError == 0 ? target.FriendlyName : "不可用target，身份读取失败：" + Error(targetError),
                         DevicePath = targetError == 0 ? target.DevicePath : String.Empty,
@@ -1345,8 +1510,10 @@ namespace OledPrototype
 
         private static Exception NativeError(string action, int error)
         {
-            return new InvalidOperationException(action + "失败：" + Error(error) +
-                (error == 5 ? "；需要本机交互控制台会话，远程会话/权限可能不满足。" : String.Empty));
+            if (error == DisplayConfigAccessDeniedException.ErrorCode) return new DisplayConfigAccessDeniedException(action);
+            string reason = action + "失败：" + Error(error);
+            if (DisplayConfigNotReadyException.IsTemporaryError(error)) return new DisplayConfigNotReadyException(reason);
+            return new InvalidOperationException(reason);
         }
 
         private static string Error(int code) { return code + " (" + new Win32Exception(code).Message + ")"; }
@@ -1357,7 +1524,7 @@ namespace OledPrototype
         {
             return SameLuid(a.Target.Adapter, b.Target.Adapter) && a.Target.Id == b.Target.Id;
         }
-        private static bool SameRoute(PathInfo a, PathInfo b)
+        internal static bool SameRoute(PathInfo a, PathInfo b)
         {
             return SameTarget(a, b) && SameSourceRoute(a, b);
         }

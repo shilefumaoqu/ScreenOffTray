@@ -2,7 +2,6 @@
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
-using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -10,7 +9,6 @@ using ScreenOffTray.Properties;
 using ScreenOffTray.Ui;
 using OledPrototype;
 using ScreenOffTray.Playback;
-using Timer = System.Windows.Forms.Timer;
 
 namespace ScreenOffTray
 {
@@ -34,7 +32,7 @@ namespace ScreenOffTray
         private bool _savingSettings, _savingPromptHistory, _drainingSettings, _settingsDrained, _sessionExitReady;
         private AutoOffTimingResult _autoTimingState = new AutoOffTimingResult(0, AutoOffPauseReason.AudioUnknown);
         private readonly IAudioMonitor _audioMonitor;
-        private volatile PlaybackOptions _playbackOptions;
+        private PlaybackOptions _playbackOptions;
         private string _playbackWhitelistWarning, _playbackLimitWarning;
         private AutoOffPauseReason? _lastLoggedAutoPause;
         private bool _finishingExit;
@@ -43,9 +41,9 @@ namespace ScreenOffTray
         private UiText _text;
         private bool _initialSetupRequested, _initialSetupQueued;
         private readonly SetupPromptPolicy _setupPrompts;
-        private readonly AutomaticDisplayPreparation _automaticPreparation;
-        private bool _automaticPreparationRunning, _displaySessionLocked;
-        private long _automaticPreparationVersion, _lastPhysicalActivityAt;
+        private bool _desktopDetachRunning, _displaySessionLocked;
+        private string _lastDetachProfile;
+        private long _lastDetachVersion;
         private bool _migrationDone, _historySaveWarning;
         private bool SettingsOpen { get { return _settingsHost != null; } }
         private string _hotkeyLoadWarning;
@@ -54,7 +52,7 @@ namespace ScreenOffTray
         private long _lastManualNoticeAt;
         private string _lastManualNotice;
         private int _timeoutMinutes;
-        private volatile bool _paused, _exiting;
+        private bool _paused, _exiting;
         private bool _triggeredForIdlePeriod, _keepAwakeRequested;
         private uint _lastPhysicalInputVersion;
         private readonly UpdateChecker _updates;
@@ -87,8 +85,6 @@ namespace ScreenOffTray
                 previouslyPrepared = !String.IsNullOrEmpty(Settings.Default.CompletedDisplayProfile);
             } catch (Exception ex) { _settingsFailure = ex.Message; }
             _setupPrompts = new SetupPromptPolicy(introShown, lastNotice, previouslyPrepared);
-            _automaticPreparation = new AutomaticDisplayPreparation(initialSetupRequested);
-            _lastPhysicalActivityAt = _autoClock.ElapsedMilliseconds;
             // Cheap gate only. Native readiness work never runs inside the hook.
             _session = new OledSession(delegate { return _migrationDone && !_exiting && !_savingSettings && !_savingWhitelist && !_updateApplying && _settingsFailure==null && _setup != null && _setup.IsReady; }, binding, ReadAutomaticProtection,
                 commit => _setup != null && _setup.TryCommitOff(commit),
@@ -107,7 +103,6 @@ namespace ScreenOffTray
                 }
             };
             _session.PhysicalObserved = delegate(InputKind kind,int id,bool injected) {
-                if (!injected) Interlocked.Exchange(ref _lastPhysicalActivityAt, _autoClock.ElapsedMilliseconds);
                 if(_manualOff.Observe(kind,id,injected)) Post(delegate { CompleteManualRequest(OffRequestResult.Cancelled); });
             };
             ((AudioMonitor)_audioMonitor).Changed += AudioChanged;
@@ -127,7 +122,7 @@ namespace ScreenOffTray
             _timer = new Timer { Interval = 5000 };
             _timer.Tick += delegate {
                 RefreshAutomaticTiming();
-                PollAutomaticPreparation();
+                PollDesktopDetach();
                 CheckIdleState();
                 UpdateMenuState();
             };
@@ -186,7 +181,6 @@ namespace ScreenOffTray
             _paused = !_paused;
             _autoTiming.ResetCountdown(); RefreshAutomaticTiming();
             if (_paused) {
-                if (_automaticPreparationRunning) _setup.CancelPreparation();
                 CancelDisplayRetry("已暂停自动关屏，本次不会重关。", "Automatic screen-off was paused. This incident will not trigger another switch.");
                 _session.RequestEnd(false); ReleaseIdlePowerRequest();
             }
@@ -194,16 +188,16 @@ namespace ScreenOffTray
         }
         private void SetupChanged()
         {
-            ObserveAutomaticPreparation();
+            ObserveDesktopDetach();
+            if (_setup.IsReady) _nextPreparationNotice = 0;
             ObserveTrustedScene();
             PollManualRequest();
             if (_exiting) { RefreshSettingsPanel(); if (!_setup.Preparing) ContinueExit(); return; }
-            ObserveExplicitPreparation();
             // A refresh temporarily prevents a new session, but does not invalidate
             // an already verified profile or release its existing idle power hold.
             if (!_setup.HasVerifiedProfile) ReleaseIdlePowerRequest();
             RefreshAutomaticTiming();
-            PollAutomaticPreparation();
+            PollDesktopDetach();
             UpdateMenuState();
             ObserveSetupPresentation();
             if (!_exiting && !_session.IsBusy) CheckIdleState();
@@ -218,7 +212,6 @@ namespace ScreenOffTray
             Post(delegate {
                 if (_exiting) return;
                 if (_setup.Preparing) return;
-                _automaticPreparation.DisplayChanged();
                 _setup.Invalidate();
                 _session.CancelUncommittedOff();
             });
@@ -232,93 +225,57 @@ namespace ScreenOffTray
 
         private void ScreenOffSceneRejected()
         { _setup.Invalidate(); }
-        private string SetupDetail(bool english)
-        {
-            // Keep a failed read-only check actionable instead of replacing its
-            // cause with the generic "prepare first" sentence. Recovery and
-            // cancellation messages keep their existing priority.
-            string detail;
-            if (!_setup.ScenePaused && _setup.HasSettledResult && !_setup.IsReady && _setup.CanPrepareDisplay && !_setup.Preparing &&
-                !_setup.WaitingForPreviousQuery && String.IsNullOrEmpty(_setup.LastPreparationError) &&
-                _setup.Result != null && String.IsNullOrEmpty(_setup.Result.Profile))
-                detail = LocalizeSession(_setup.Result.Detail(english),english);
-            else detail = _setup.Detail(english);
-            if (!_setup.ScenePaused && _setup.CanPrepareDisplay && !_setup.IsReady && String.IsNullOrEmpty(_setup.LastPreparationError))
-                detail += new UiText(english ? "en" : "zh-CN").Pick("\r\n每次准备都会重新识别，并按需匹配虚拟屏缩放；期间可能闪屏，补充模式时可能需要管理员确认。", "\r\nEach attempt rechecks the displays and matches virtual scaling if needed. The screen may flicker; adding a mode may require administrator confirmation.");
-            return detail;
-        }
-        private bool StartManualPreparation()
-        {
-            try {
-                if (_savingSettings || _savingWhitelist || _updateApplying || _settingsFailure != null ||
-                    !_session.CanStartSession || _exiting || !_migrationDone || !_setup.CanPrepareDisplay) return false;
-                ReleaseIdlePowerRequest();
-                _explicitPreparation = true;
-                var scene = _setup.SettledScene;
-                bool started = false;
-                try {
-                    started = _setup.PrepareDisplay();
-                    if (started) _automaticPreparation.MarkAttempt(scene);
-                    return started;
-                }
-                finally { if (!started) _explicitPreparation = false; }
-            } finally {
-                // A fresh read-only check can reject a start after the button's
-                // snapshot. Always acknowledge the actual state to clear the
-                // panel's optimistic pending flag; do not invent recovery success.
-                RefreshSettingsPanel(); UpdateMenuState();
-            }
-        }
-        private void PollAutomaticPreparation()
-        {
-            if (!_migrationDone || _exiting || _setup.Preparing || _automaticPreparationRunning) return;
-            var scene = _setup.SettledScene;
-            if (!_automaticPreparation.IsPendingFor(scene, _setup.IsReady)) return;
+        private string SetupDetail(bool english) { return _setup.Detail(english); }
 
-            bool startsWithoutIdle = _automaticPreparation.StartsWithoutIdle;
-            if ((_automaticPreparation.FirstInstallPending && !_uiShown) ||
-                _manualOff.Pending || _displayRetry.Pending || !_displayOffSupported || !_session.CanStartSession ||
+        private void PollDesktopDetach()
+        {
+            if (!_migrationDone || _exiting || _setup.Preparing || _desktopDetachRunning) return;
+            var scene = _setup.SettledScene;
+            if (scene == null) return;
+            if (scene.PhysicalOnly) _lastDetachProfile = null;
+            if (!scene.ManagedDisplayActive || IsDesktopDetachSuppressed(scene.Profile) ||
+                _manualOff.Pending || _displayRetry.Pending || !_session.CanStartSession ||
                 _savingSettings || _savingWhitelist || _updateApplying || _settingsFailure != null ||
-                !_setup.CanPrepareDisplay || ReadAutomaticPreparationAdmission(startsWithoutIdle) != AutomaticPreparationAdmission.Allowed) return;
+                ReadDesktopDetachAdmission() != AutomaticPreparationAdmission.Allowed) return;
 
             ReleaseIdlePowerRequest();
-            _automaticPreparationVersion = _setup.TopologyVersion;
-            _automaticPreparationRunning = _setup.TryPrepareAutomatically(scene, () => ReadAutomaticPreparationAdmission(startsWithoutIdle));
-            if (_automaticPreparationRunning) _automaticPreparation.MarkAttempt(scene);
+            long version = _setup.TopologyVersion;
+            _desktopDetachRunning = _setup.TryDetachManagedDisplay(scene, ReadDesktopDetachAdmission);
+            if (_desktopDetachRunning) {
+                _lastDetachProfile = scene.Profile;
+                _lastDetachVersion = version;
+            }
         }
 
-        private AutomaticPreparationAdmission ReadAutomaticPreparationAdmission(bool startsWithoutIdle)
-        {
-            if (_paused || _exiting || Volatile.Read(ref _displaySessionLocked) ||
-                SystemInformation.TerminalServerSession || !NativeMethods.IsOnInputDesktop())
-                return AutomaticPreparationAdmission.Blocked;
-            uint desktopIdle = 0, lastInput;
-            if (!startsWithoutIdle && !NativeMethods.TryGetLastInput(out desktopIdle, out lastInput))
-                return AutomaticPreparationAdmission.Blocked;
+        private bool IsDesktopDetachSuppressed(string profile)
+        { return profile == _lastDetachProfile && _lastDetachVersion == _setup.TopologyVersion; }
 
-            // The APPLY worker reads a physical input timestamp and fresh audio without touching UI-owned countdown state.
-            long lastPhysicalActivity = Interlocked.Read(ref _lastPhysicalActivityAt);
-            uint physicalIdle = AutoOffMonotonicClock.Elapsed(_autoClock.ElapsedMilliseconds, lastPhysicalActivity);
-            return AutomaticDisplayPreparation.CheckActivity(startsWithoutIdle, desktopIdle,
-                _audioMonitor.Latest, _playbackOptions, physicalIdle);
+        private AutomaticPreparationAdmission ReadDesktopDetachAdmission()
+        {
+            if (System.Threading.Volatile.Read(ref _exiting) ||
+                System.Threading.Volatile.Read(ref _displaySessionLocked) || SystemInformation.TerminalServerSession ||
+                !NativeMethods.IsOnInputDesktop()) return AutomaticPreparationAdmission.Blocked;
+            // Leaving the managed virtual display in the awake desktop while
+            // the mouse is in use lets windows reach it. The guarded detach
+            // independently verifies the physical layout before applying.
+            return AutomaticPreparationAdmission.Allowed;
         }
 
-        private void ObserveAutomaticPreparation()
+        private void ObserveDesktopDetach()
         {
-            if (!_automaticPreparationRunning || _setup.Preparing) return;
-            _automaticPreparationRunning = false;
+            if (!_desktopDetachRunning || _setup.Preparing) return;
+            _desktopDetachRunning = false;
             if (_exiting) return;
             var outcome = _setup.LastAutoOutcome;
-            if (_setup.WaitingForDesktopIdle) {
-                _automaticPreparation.WaitForIdleAgain();
-                return;
-            }
-            if (_automaticPreparationVersion != _setup.TopologyVersion) _automaticPreparation.DisplayChanged();
             if (outcome != null && outcome.Success) {
+                _lastDetachProfile = null;
                 _autoTiming.ResetCountdown();
                 _session.RestartIdleCountdown();
                 _triggeredForIdlePeriod = false;
-            } else if (!SettingsOpen) NotifyPreparationRequired(true);
+            } else if (outcome != null && (outcome.OriginalVerified || outcome.RecoveryUnresolved)) {
+                // The attempted switch or rollback can itself send display events.
+                _lastDetachVersion = _setup.TopologyVersion;
+            }
         }
         internal static uint TickDelta(uint now, uint previous) { return unchecked(now - previous); }
         internal static bool ShouldTrigger(bool paused, bool alreadyTriggered, uint idleMilliseconds, int timeoutMinutes, bool displayRequired)
@@ -667,7 +624,7 @@ namespace ScreenOffTray
                 !_session.CanStartSession && !_session.IsBusy ? LocalizeSession(_session.StateText) :
                 !_displayOffSupported ? _text.Pick("关屏不可用", "Display off unavailable") :
                 _session.IsBusy ? LocalizeSession(_session.StateText) :
-                _setup.Preparing ? _text.Pick("正在自动准备显示…", "Preparing display settings…") :
+                _setup.Preparing ? _text.Pick("正在摘除虚拟屏…", "Removing the virtual display…") :
                 _settingsFailure != null ? _text.Pick("设置无法读取 · 关屏已停用", "Settings unavailable · display off disabled") :
                 !_migrationDone ? _text.Pick("正在迁移设置 · 等待选择", "Migrating settings / awaiting choice") :
                 _setup.SceneSettling ? _text.Pick("正在核验显示…", "Checking displays…") :
