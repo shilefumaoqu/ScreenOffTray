@@ -137,6 +137,16 @@ internal static class WpfSettingsLayoutTests
                 recheck.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 sidebarCheck.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Check(recheck.IsEnabled && sidebarCheck.IsEnabled && rechecks==2 && preparations==0,tag+" both checks raise the same event without starting preparation");
+                var noticeAction=Field<Button>(window,"NoticeAction");
+                window.ShowSetup(false,false,false,true,"Missing 2880 × 1800","strict check",false,true);
+                Check(noticeAction.IsVisible && noticeAction.IsEnabled && (string)noticeAction.Content==(english?"Prepare":"一键准备"),
+                    tag+" exposes the localized repair action for an exact missing mode");
+                noticeAction.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Check(preparations==1 && rechecks==2,tag+" only the repair action emits the preparation command");
+                window.ShowSetup(false,false,false,false,"Other output","",false,true);
+                noticeAction.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Check(noticeAction.Visibility==Visibility.Collapsed && preparations==1 && recheck.IsEnabled && sidebarCheck.IsEnabled,
+                    tag+" hides the repair action for another output without disabling read-only checks");
                 Check(Field<StackPanel>(window,"PlayingRows").Children.Count>0,tag+" renders the isolated current playback row");
                 var summary=Field<TextBlock>(window,"PlaybackSummary");
                 Check(summary.Text.Contains(english?"add an app":"加入白名单后"),tag+" does not claim an unlisted playing app is protected");

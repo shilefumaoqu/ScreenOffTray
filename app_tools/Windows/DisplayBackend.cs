@@ -35,6 +35,15 @@ namespace OledPrototype
         { return error == 21 || error == 122 || error == 1167; }
     }
 
+    internal sealed class VirtualModeValidationException : InvalidOperationException
+    {
+        internal readonly DisplayBackend.PathInfo Path;
+        internal readonly uint Width, Height;
+
+        internal VirtualModeValidationException(string message, DisplayBackend.PathInfo path, uint width, uint height)
+            : base(message) { Path = path; Width = width; Height = height; }
+    }
+
     // Windows CCD backend. Construction and the pure helpers have no native side
     // effects. Prepare uses queries + VALIDATE only; TurnOff/Restore/Recover are
     // the explicit, display-changing entry points. No database flags are used.
@@ -129,9 +138,12 @@ namespace OledPrototype
                 Snapshot baseline = CaptureActive();
                 List<Route> routes = ReadRoutes(Query(QueryAll));
                 Plan plan = BuildPlan(baseline, routes, targetDevicePath, allowMultiScreen);
-                if (desktopOnly) VerifyPhysicalDesktop(baseline);
+                if (desktopOnly) {
+                    VerifyPhysicalDesktop(baseline);
+                    ValidateRestore(baseline, routes);
+                }
                 ValidatePlan(plan, !desktopOnly && !plan.MultiScreen);
-                if (desktopOnly || plan.MultiScreen) ValidateRestore(baseline, routes);
+                if (!desktopOnly && plan.MultiScreen) ValidateRestore(baseline, routes);
                 VerifySwitchSnapshot(baseline, CaptureActive(), desktopOnly || plan.MultiScreen);
                 // No snapshot replacement until the complete read-only preparation
                 // and final topology recheck have succeeded.
@@ -936,9 +948,16 @@ namespace OledPrototype
                 return;
             }
             // The watchdog cannot safely claim a source mode Windows was allowed to change.
-            if (!allowFlexibleValidation)
-                throw new InvalidOperationException("虚拟关屏计划未通过严格校验，所需源模式为 " +
-                    plan.Modes[0].Source.Width + "×" + plan.Modes[0].Source.Height + "。请核对驱动是否提供此模式。Windows 错误 " + Error(strict));
+            if (!allowFlexibleValidation) {
+                var mode = plan.Modes[0].Source;
+                string message = "虚拟关屏计划未通过严格校验，所需源模式为 " +
+                    mode.Width + "×" + mode.Height + "。Windows 错误 " + Error(strict);
+                if (DisplayConfigNotReadyException.IsTemporaryError(strict)) throw new DisplayConfigNotReadyException(message);
+                // These codes can accompany an unavailable mode. They are not proof.
+                if (strict == 1610 || strict == 31)
+                    throw new VirtualModeValidationException(message, plan.Paths[0], mode.Width, mode.Height);
+                throw new InvalidOperationException(message);
+            }
             int flexible = SetCode(plan.Paths, plan.Modes, BaseSetFlags | ValidateFlag | AllowChanges);
             if (flexible == DisplayConfigAccessDeniedException.ErrorCode)
                 throw new DisplayConfigAccessDeniedException("SetDisplayConfig(SDC_VALIDATE | SDC_ALLOW_CHANGES), strict validation returned " + Error(strict));
@@ -1505,7 +1524,7 @@ namespace OledPrototype
         {
             return SameLuid(a.Target.Adapter, b.Target.Adapter) && a.Target.Id == b.Target.Id;
         }
-        private static bool SameRoute(PathInfo a, PathInfo b)
+        internal static bool SameRoute(PathInfo a, PathInfo b)
         {
             return SameTarget(a, b) && SameSourceRoute(a, b);
         }

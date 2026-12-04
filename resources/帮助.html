@@ -7,8 +7,9 @@
 <p>亮屏时，ScreenOffTray 管理的虚拟显示器退出桌面，鼠标和窗口都留在实体屏范围内。关屏时才让虚拟屏接管桌面。唤醒且原实体布局通过检查后，仍在运行的可见窗口会回到原来的屏幕、位置和大小。</p>
 <h2>开始使用</h2>
 <ol><li>打开安装包，按 Windows 提示完成管理员确认。日常使用不需要管理员权限。</li><li>首次安装点“完成并配置”，在设置窗口查看显示检查结果。如果旧配置已经把 ScreenOffTray 的虚拟屏加进扩展桌面，程序会在布局通过核验后尝试将它移出。</li><li>显示“已就绪”后关闭设置，继续在托盘运行。普通设置点保存生效，白名单增删即时保存。新用户默认空闲 10 分钟，识别到唯一旧设置时保留。开机启动默认关闭。</li></ol>
-<h2 id="virtual-resolution">自动适配与异常处理</h2>
-<p>显示布局发生变化后，程序会重新检查实体屏和虚拟屏的关屏计划。能否就绪取决于 Windows 能否校验关屏和恢复两种布局，使用的虚拟分辨率来自实体主屏。显示检查期间可以在设置中查看状态和诊断详情。</p>
+<h2 id="virtual-resolution">显示检查与补齐分辨率</h2>
+<p>显示布局变化后，程序会自动核验关屏和恢复布局。所需的虚拟分辨率取自实体主屏。设置中的「重新检查」只读取显示状态。</p>
+<p>单屏确实缺少所需虚拟分辨率时，「通用」页会显示「一键准备」。按下后针对这个分辨率补齐可写的虚拟屏配置，Windows 可能要求管理员确认重载。完成后程序自动复检，布局稳定且校验通过才恢复就绪。配置受保护时，设置会提示由配置所有者处理。</p>
 <p>设置窗口由独立 WPF 进程承载，分为通用、播放保护、关于三页，并提供跟随系统、浅色、深色三种外观。主题命名与 Pane 保持一致，暖白等参考手册测试背景不进入产品主题。支持的 Windows 11 系统使用真实桌面毛玻璃，背景色调会透入、背后文字被模糊，不包含参考壁纸；透明效果关闭、高对比度或 API 不支持时使用实色回退。安装向导保留蓝灰雾面视觉近似、细高光边、玻璃卡片和双层月亮标识，同时保留系统原生文字、按钮、键盘操作与高 DPI 行为。窗口按工作区自动调整大小；文字保持正常排版，较小工作区以正文滚动保留操作按钮，长诊断与播放列表只在局部滚动。</p>
 <h2>关屏与唤醒</h2>
 <ul><li>默认快捷键为 <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>F10</kbd>，也可使用菜单“立即关屏”。托盘右键→“设置…”里点击快捷键输入框，直接按组合键录入，点击保存后生效并在下次启动时保留。“恢复默认”需再点击保存；取消不会修改。若组合键已被占用或保存失败，原快捷键保持有效。暂停自动关屏时，手动关屏仍可使用。</li><li>实际关屏后有 3 秒保护期。期间的实体按键和鼠标按钮不唤醒，也不传给当前软件。</li><li>保护期结束后，松开已按住的键，再按一次实体键盘或鼠标按钮唤醒。第一次按下及其松开只负责亮屏；第二次才正常操作软件。</li><li>移动鼠标、滚轮、Windows 标记为注入的键鼠输入不唤醒。不能据此保证所有第三方内核模拟输入都可被区分。</li><li>关屏期间保持系统运行，不锁屏、不睡眠、不休眠、不关机。工具不修改电源计划、NVIDIA 模式或安全设置。</li></ul>
@@ -30,8 +31,9 @@
 <h2>Get started</h2>
 <p>At the end of the first installation, choose Finish and configure to see the display check in Settings. If an older configuration already extends the desktop to the ScreenOffTray virtual display, the app attempts to remove that display after validating the layout.</p>
 <p>The default timeout is 10 minutes. A single identifiable previous timeout is preserved; conflicting values require your choice. Start with Windows is off by default. Timeout, shortcut, language and startup options are combined in Settings.</p>
-<h2 id="virtual-resolution-en">Automatic mode adaptation</h2>
-<p>When the layout changes, the app checks the screen-off and recovery configurations again. The virtual mode uses the primary physical display's dimensions. Settings shows the status and diagnostic details.</p>
+<h2 id="virtual-resolution-en">Display checks and missing resolutions</h2>
+<p>After a layout change, the app automatically verifies the screen-off and recovery layouts. The primary physical display determines the required virtual resolution. Check again in Settings is read-only.</p>
+<p>General offers Prepare when a single-display setup is confirmed to lack that virtual resolution. Selecting it adds the specific resolution to a writable virtual-display configuration. Windows may request administrator approval to reload the device. Automatic rechecks confirm the layout is stable before screen-off is enabled. If the configuration is protected, Settings asks its owner to make the change.</p>
 <p>Settings runs in a separate WPF process with General, Playback protection and About pages. Use system theme, Light and Dark match Pane's theme choices; reference-manual test backgrounds such as Warm white are not product themes. On supported Windows 11 systems, Settings uses real Desktop Acrylic blur without sample wallpaper. Disabled transparency, high contrast or unsupported systems use a solid fallback; Setup retains a misted visual approximation. Setup uses the same blue-gray material, fine highlight edges, glass cards and layered-moon mark while retaining native text, buttons, keyboard behavior and high-DPI handling. The window adapts to the monitor work area; text keeps normal layout, smaller work areas allow body scrolling while preserving action buttons, and diagnostics and playback lists use local scrolling.</p>
 <h2>Turn off and wake</h2>
 <p>The default shortcut is <kbd>Ctrl+Alt+F10</kbd>. Open Settings from the tray, focus the shortcut box and press the desired combination. Release the keys, then Save to apply and remember it. “Use default” changes the draft until saved; Cancel keeps the current shortcut. If the shortcut is already in use or saving fails, the previous shortcut stays active. You can also use “Turn off now”. Manual off still works while automatic off is paused. The 3-second guard starts after the display turns off. Presses during the guard are ignored. Release any held input, then press a physical key or mouse button to wake. The first press and release are consumed; the second works normally. Mouse motion, scrolling and Windows-marked injected input do not wake. Some kernel-level simulated input cannot be reliably distinguished.</p>

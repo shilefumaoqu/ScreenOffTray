@@ -218,7 +218,8 @@ namespace ScreenOffTray.SettingsUi
             DiagnosticText.Text=diagnostics??"";
             RecheckButton.IsEnabled=canRecheck && !working;
             NoticeAction.IsEnabled=canPrepare && !working;
-            NoticeAction.Content=T("重新检查","Check again");
+            NoticeAction.Visibility=NoticeAction.IsEnabled?Visibility.Visible:Visibility.Collapsed;
+            NoticeAction.Content=T("一键准备","Prepare");
             CancelPrepareButton.Visibility=preparing?Visibility.Visible:Visibility.Collapsed;
             if(ready){NoticeIconSurface.Background=(Brush)FindResource("Success");SetupNotice.Background=(Brush)FindResource("SuccessSurface");NoticeIcon.Text="✓";}
             else if(checking||preparing){NoticeIconSurface.Background=(Brush)FindResource("Warning");SetupNotice.Background=(Brush)FindResource("WarningSurface");NoticeIcon.Text="…";}
@@ -436,7 +437,7 @@ namespace ScreenOffTray.SettingsUi
             if(!settingValues && IsLoaded && LanguageRequested!=null)LanguageRequested();
         }
 
-        private void OnPrepareClick(object sender,RoutedEventArgs e){if(PrepareRequested!=null)PrepareRequested();}
+        private void OnPrepareClick(object sender,RoutedEventArgs e){if(NoticeAction.IsEnabled && PrepareRequested!=null)PrepareRequested();}
         private void OnCancelPrepare(object sender,RoutedEventArgs e){if(CancelPrepareRequested!=null)CancelPrepareRequested();}
         private void OnDisplaySettings(object sender,RoutedEventArgs e){if(DisplaySettingsRequested!=null)DisplaySettingsRequested();}
         private void OnMigrationApply(object sender,RoutedEventArgs e)

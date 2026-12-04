@@ -48,17 +48,23 @@ namespace ScreenOffTray
     {
         internal static void Check(VirtualModeRequirement expected, VirtualModeRequirement current)
         {
-            if (expected == null || current == null || !String.Equals(expected.Key, current.Key, StringComparison.OrdinalIgnoreCase))
+            if (!SameRequirement(expected, current))
                 throw new InvalidOperationException("实体屏尺寸、方向或设备身份已变化，请重新准备 / Physical display dimensions, rotation or device identity changed; prepare again.");
         }
+        internal static bool SameRequirement(VirtualModeRequirement a, VirtualModeRequirement b)
+        { return a != null && b != null && String.Equals(a.Key, b.Key, StringComparison.OrdinalIgnoreCase); }
+
         private static void Cancel(Func<bool> cancelled)
         { if (cancelled()) throw new OperationCanceledException("适配已取消；已写入的模式会保留，关屏保持停用 / Adaptation cancelled; any added mode is retained, display off remains disabled."); }
-        internal static VirtualModeAdaptationResult Run(IVirtualModePlatform platform, Func<bool> cancelled)
+        internal static VirtualModeAdaptationResult Run(IVirtualModePlatform platform, Func<bool> cancelled,
+            VirtualModeRequirement expected = null)
         {
             var result = new VirtualModeAdaptationResult();
             try {
                 Cancel(cancelled);
-                var initial = platform.Read(); result.Requirement = initial;
+                var initial = platform.Read();
+                if (expected != null) Check(expected, initial);
+                result.Requirement = initial;
                 result.Verify = delegate {
                     Cancel(cancelled); var current = platform.Read(); Check(initial, current);
                     if (!current.Listed) throw new InvalidOperationException("虚拟模式列表已变化，请重新检查 / Virtual mode list changed; check again.");

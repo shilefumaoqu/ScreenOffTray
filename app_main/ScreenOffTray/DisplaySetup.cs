@@ -25,6 +25,7 @@ namespace ScreenOffTray
         internal bool VirtualModeMissing, ClonedDisplay, MetricsUnavailable;
         internal uint PhysicalWidth, PhysicalHeight, PhysicalDpi, VirtualWidth, VirtualHeight, VirtualDpi;
         internal string RequiredResolution = "";
+        internal VirtualModeRequirement MissingDesktopMode;
         internal bool PreparationBlocked { get { return VirtualModeMissing || MetricsUnavailable; } }
         internal bool SceneReadIncomplete { get { return !SceneObserved && String.IsNullOrEmpty(Profile); } }
         internal DateTime CheckedUtc = DateTime.UtcNow;
@@ -80,12 +81,21 @@ namespace ScreenOffTray
         private volatile bool modeAdapting;
         private int modeCancelled;
         private string modeFailure = "";
+        private VirtualModeRequirement failedDesktopMode;
         internal bool Preparing { get { return preparing || modeAdapting; } }
         internal bool CanPrepare { get { lock (autoSync) return !MultiScreenTrialScene && !disposed && !checking && !Preparing && !workerOccupied && !queryWorker.Occupied && !recoveryUnresolved && (Result == null || !Result.PreparationBlocked); } }
         // An old failed read must not veto a new explicit attempt. Each attempt
         // obtains its own live requirement before any mode or CCD operation.
         internal bool CanPrepareDisplay { get { lock (autoSync) return !MultiScreenTrialScene && sceneNotificationsAvailable && !disposed && !checking && !SceneSettling && !Preparing && !workerOccupied && !queryWorker.Occupied && !recoveryUnresolved &&
             (!HasTrustedPreparation || !HasSettledResult || !Result.SceneUnusable); } }
+        internal bool CanPrepareDesktopMode { get { return DesktopModeToPrepare != null; } }
+        private VirtualModeRequirement DesktopModeToPrepare
+        {
+            get {
+                var scene = SettledScene;
+                return sceneNotificationsAvailable && CanRecheck && scene != null ? scene.MissingDesktopMode : null;
+            }
+        }
         internal bool WaitingForPreviousQuery { get { lock (autoSync) return (workerOccupied && !preparing) || (queryTimedOut && queryWorker.Occupied); } }
         internal bool CanRecheck { get { return !disposed && !checking && !Preparing && !WaitingForPreviousQuery &&
             !queryWorker.Occupied && !recoveryUnresolved; } }
@@ -124,6 +134,8 @@ namespace ScreenOffTray
         {
             if (modeAdapting) return english ? "Adapting the virtual display. Administrator confirmation may be needed and the screen may flicker. Cancellation or exit waits for the device operation to finish." : "正在适配虚拟屏，可能需要管理员确认、画面可能闪动。取消或退出会等待设备操作完成。";
             if (preparing) return english ? "Preparing safely. Please wait; cancellation also waits for recovery." : "正在安全准备，请稍候；取消后也会等待恢复完成。";
+            if (Result != null && VirtualModeAdaptation.SameRequirement(failedDesktopMode, Result.MissingDesktopMode))
+                return (english ? "Could not add the virtual display mode. Screen-off is paused.\r\n" : "未能补齐虚拟分辨率，关屏保持暂停。\r\n") + modeFailure;
             if(queryTimedOut && Result!=null)return Result.Detail(english);
             if (WaitingForPreviousQuery) return english ? "Preparation cancelled. Waiting for the previous query to return before retrying. You may exit normally." : "准备已取消，等待上一次查询返回后才能重试；现在可以正常退出。";
             if (recoveryUnresolved) return english ? "Display recovery is unverified. Display off stays disabled; retain the details." : "显示恢复尚未确认，关屏保持停用。请展开并保留详情。";
@@ -392,7 +404,7 @@ namespace ScreenOffTray
                 retryAfterTimeout = true;
             }
             nextSceneCheck = -1;
-            modeFailure = "";
+            if (failedDesktopMode == null) modeFailure = "";
             checking = true; queryTimedOut = false; queryAwaiting = true; int token = generation; long id = ++queryId;
             long version = TopologyVersion;
             queryStarted = now;
@@ -428,6 +440,14 @@ namespace ScreenOffTray
                     settledGeneration = token;
                     settledTopologyVersion = version;
                     Diagnostics = String.IsNullOrEmpty(result.Diagnostics) ? result.Zh + "\r\n" + result.En : result.Diagnostics;
+                    if (failedDesktopMode != null && !result.SceneReadIncomplete) {
+                        if (VirtualModeAdaptation.SameRequirement(failedDesktopMode, result.MissingDesktopMode))
+                            Diagnostics += "\r\n" + modeFailure;
+                        else {
+                            failedDesktopMode = null;
+                            modeFailure = LastPreparationError = "";
+                        }
+                    }
                     // Only the explicit preparation transaction replaces a
                     // completed profile. Observing another layout is read-only.
                     if (String.IsNullOrEmpty(completedProfile) && result.MatchingLive && observedProfile != result.Profile) {
@@ -452,7 +472,12 @@ namespace ScreenOffTray
         {
             // A click is a fresh probe. It need not wait for the next scheduled
             // retry when Windows could not report a complete display scene.
-            if (DesktopSceneReadIncomplete && CanRecheck) nextSceneCheck = -1;
+            if (!CanRecheck) return;
+            if (DesktopSceneReadIncomplete) nextSceneCheck = -1;
+            if (failedDesktopMode != null) {
+                failedDesktopMode = null;
+                modeFailure = LastPreparationError = "";
+            }
             Recheck();
         }
 
@@ -562,29 +587,49 @@ namespace ScreenOffTray
                 evidence.Save(new DisplayEvidence { Observed = observedProfile, Checked = observedUtc.ToString("o", CultureInfo.InvariantCulture), Completed = completedProfile }); return true;
             } catch (Exception ex) { Diagnostics = ex.ToString(); ready = false; return false; }
         }
-        // The explicit UI entry always does a fresh mode check, including inactive
-        // VDDs. Its lifetime is separate from the old 30s setup/CCD guardian.
+        internal bool PrepareDesktopMode(Func<bool> admitted)
+        { return PrepareDesktopMode(admitted, verify => new VirtualModeNative(verify)); }
+
+        internal bool PrepareDesktopMode(Func<bool> admitted, Func<Action, IVirtualModePlatform> platform)
+        {
+            long version = TopologyVersion;
+            var requirement = DesktopModeToPrepare;
+            if (requirement == null || !admitted()) return false;
+
+            Action beforeMutation = delegate {
+                if (disposed || Volatile.Read(ref modeCancelled) != 0 || !admitted() || version != TopologyVersion)
+                    throw new OperationCanceledException("显示场景已变化或准备已取消，请重新检查 / Display conditions changed or preparation was cancelled. Check again.");
+            };
+            return StartModePreparation(() => platform(beforeMutation), requirement, version);
+        }
+
         internal bool PrepareDisplay() { return PrepareDisplay(delegate { return new VirtualModeNative(); }); }
         internal bool PrepareDisplay(Func<IVirtualModePlatform> platform)
+        { return StartModePreparation(platform, null, 0); }
+
+        private bool StartModePreparation(Func<IVirtualModePlatform> platform, VirtualModeRequirement desktopRequirement, long desktopVersion)
         {
-            Task<bool> work=PrepareDisplayAsync(platform);
+            Task<bool> work = PrepareDisplayAsync(platform, desktopRequirement, desktopVersion);
             work.ContinueWith(delegate(Task<bool> done) {if(done.IsFaulted) OledPrototype.Program.Log("mode_prepare_dispatch_failed: "+done.Exception);},TaskScheduler.Default);
             return work.IsCompleted ? work.GetAwaiter().GetResult() : true;
         }
-        private async Task<bool> PrepareDisplayAsync(Func<IVirtualModePlatform> platform)
+
+        private async Task<bool> PrepareDisplayAsync(Func<IVirtualModePlatform> platform, VirtualModeRequirement desktopRequirement, long desktopVersion)
         {
+            bool desktopRepair = desktopRequirement != null;
             int token;
             lock (autoSync) {
-                if (Result != null && Result.MultiScreenTrial) return false;
-                if (!CanPrepareDisplay || (Result != null && Result.DesktopReadOnly)) return false;
-                ready = false; CanComplete = false; modeFailure = "";
-                observedProfile = completedProfile = "";
+                if (desktopRepair) {
+                    if (!Object.ReferenceEquals(desktopRequirement, DesktopModeToPrepare) || desktopVersion != TopologyVersion) return false;
+                } else if (!CanPrepareDisplay || (Result != null && Result.DesktopReadOnly)) return false;
+                ready = false; CanComplete = false; modeFailure = ""; failedDesktopMode = null;
+                if (!desktopRepair) observedProfile = completedProfile = "";
                 token = ++generation; settledGeneration = -1;
                 modeCancelled = 0; modeAdapting = true;
                 WaitingForDesktopIdle = false;
                 LastPreparationError = ""; LastAutoOutcome = null;
             }
-            if(!await SaveEvidenceAsync()) {
+            if(!desktopRepair && !await SaveEvidenceAsync()) {
                 lock(autoSync) {modeAdapting=false;modeFailure=Diagnostics;}
                 if(Changed!=null)Changed();return false;
             }
@@ -596,7 +641,9 @@ namespace ScreenOffTray
                 notificationFailure = "\r\nmode_setup_notify_failed: " + ex;
                 lock (autoSync) Diagnostics += notificationFailure;
             }
-            Task.Run(delegate { return VirtualModeAdaptation.Run(platform(), delegate { return disposed || Volatile.Read(ref modeCancelled) != 0 || generation != token; }); })
+            Task.Run(delegate {
+                return VirtualModeAdaptation.Run(platform(), () => disposed || Volatile.Read(ref modeCancelled) != 0 || generation != token, desktopRequirement);
+            })
                 .ContinueWith(delegate(Task<VirtualModeAdaptationResult> work) {
                     var result = work.IsFaulted ? new VirtualModeAdaptationResult { Error = work.Exception.GetBaseException().Message, Diagnostics = work.Exception.ToString() } : work.Result;
                     result.Diagnostics = notificationFailure + result.Diagnostics;
@@ -606,7 +653,19 @@ namespace ScreenOffTray
                             if (disposed) return;
                             ready = false; CanComplete = false; Result = null;
                             Diagnostics = result.Diagnostics; settledGeneration = generation;
-                            if (!result.Success || Volatile.Read(ref modeCancelled) != 0 || generation != token) {
+                            bool completed = result.Success && Volatile.Read(ref modeCancelled) == 0 && generation == token;
+                            if (desktopRepair) {
+                                if (!completed) {
+                                    failedDesktopMode = desktopRequirement;
+                                    modeFailure = LastPreparationError = String.IsNullOrEmpty(result.Error) ? "准备已取消。 / Preparation cancelled." : result.Error;
+                                }
+                                // The restart may emit its own topology notifications. Whatever
+                                // the outcome, only fresh stable read-only checks can enable off.
+                                ScheduleSceneTransition();
+                                if (Changed != null) Changed();
+                                return;
+                            }
+                            if (!completed) {
                                 modeFailure = LastPreparationError = String.IsNullOrEmpty(result.Error) ? "适配已取消或显示状态变化，请重新准备 / Adaptation cancelled or display changed; prepare again." : result.Error;
                                 Result = new DisplaySetupResult { Zh = modeFailure, En = modeFailure };
                                 if (Changed != null) Changed(); return;
@@ -1548,11 +1607,15 @@ namespace ScreenOffTray
             foreach (var path in snapshot.Paths) if ((path.Flags & DisplayBackend.Active) == 0) throw new InvalidOperationException("Inactive APPLY path refused.");
         }
         public DisplaySetupResult Probe() { return DisplaySetupProbe.Probe(true); }
-        internal static string VirtualSource(string device)
+        internal static string VirtualSource(string device, DisplayBackend.PathInfo? validatedPath = null)
         {
             var native = new AutoSetupNative(); var baseline = native.Capture();
             var routes = Routes(Query(DisplayBackend.QueryAll));
-            string source = SelectedVirtualSource(baseline, routes, device, SourceName);
+            string source = SelectedVirtualSource(baseline, routes, device, delegate(DisplayBackend.PathInfo selected) {
+                if (validatedPath.HasValue && !DisplayBackend.SameRoute(validatedPath.Value, selected))
+                    throw new InvalidOperationException("Strict validation used a different virtual source.");
+                return SourceName(selected);
+            });
             DisplayBackend.VerifySnapshot(baseline, native.Capture());
             return source;
         }
@@ -1872,7 +1935,8 @@ namespace ScreenOffTray
             }
         }
 
-        internal static VirtualModeRequirement ReadModeRequirement(VirtualModeRequirement expected)
+        internal static VirtualModeRequirement ReadModeRequirement(VirtualModeRequirement expected, bool requirePhysicalDesktop = false,
+            DisplayBackend.PathInfo? validatedPath = null)
         {
             IntPtr prior = SetThreadDpiAwarenessContext(new IntPtr(-4));
             if (prior == IntPtr.Zero) throw new InvalidOperationException("DPI-aware probing unavailable.");
@@ -1895,13 +1959,13 @@ namespace ScreenOffTray
                 var vdd = virtuals[0];
                 if (expected != null && (!String.Equals(expected.VirtualDevice, vdd.Device, StringComparison.OrdinalIgnoreCase) || !String.Equals(expected.Instance, DisplayBackend.RootInstancePath(vdd.Adapter), StringComparison.OrdinalIgnoreCase)))
                     throw new InvalidOperationException("虚拟设备身份已变化 / Virtual display identity changed.");
-                foreach (var other in outputs) if (other.Active && other != real && other != vdd)
+                foreach (var other in outputs) if (other.Active && other != real && (requirePhysicalDesktop || other != vdd))
                     throw new InvalidOperationException("存在其他活动输出 / Another active output exists.");
                 if (real.Path.Target.Rotation < 1 || real.Path.Target.Rotation > 4) throw new InvalidOperationException("Unknown physical rotation.");
                 // CCD source dimensions already express portrait orientation.
                 // BuildPlan selects the independent virtual source even in clone.
-                string source = AutoSetupNative.VirtualSource(vdd.Device);
-                var modes = ListedResolutions(source);
+                string source = AutoSetupNative.VirtualSource(vdd.Device, validatedPath);
+                var modes = ListedResolutions(source, requirePhysicalDesktop);
                 if (modes.Count == 0) throw new VirtualModeNotReadyException("虚拟模式列表尚未就绪 / Virtual mode enumeration is not ready.");
                 if (Topology(outputs) != Topology(ReadOutputs())) throw new InvalidOperationException("Display changed while measuring.");
                 return new VirtualModeRequirement { Width = real.Width, Height = real.Height, Rotation = real.Path.Target.Rotation,
@@ -1950,13 +2014,24 @@ namespace ScreenOffTray
                 count = physical.Count;
                 var vdd = SelectDesktopVirtualOutput(outputs, IsOwnedMtt);
                 string profile = ReadDesktopProfile(physical, vdd);
+                VirtualModeRequirement missing = null;
+                string modeFailure = "";
                 if (vdd.Active) AutoSetupNative.ValidateDesktopDetach();
-                else new DisplayBackend().Prepare(vdd.Device, count > 1);
+                else {
+                    try { new DisplayBackend().Prepare(vdd.Device, count > 1); }
+                    catch (VirtualModeValidationException ex) {
+                        if (count != 1 || outputs.FindAll(o => o.Physical).Count != 1) throw;
+                        missing = ReadMissingDesktopMode(ex, physical[0], vdd);
+                        if (missing == null) throw;
+                        modeFailure = ex.Message;
+                    }
+                }
 
                 var final = ReadOutputsInto(buffers);
                 if (Topology(outputs) != Topology(final) ||
                     ReadDesktopProfile(final.FindAll(o => o.Active && o.Physical), SelectDesktopVirtualOutput(final, IsOwnedMtt)) != profile)
                     throw new DisplayConfigNotReadyException("只读核验期间显示配置变化 / Display changed during read-only validation.");
+                if (missing != null) return MissingDesktopResolution(profile, missing, modeFailure);
                 return new DisplaySetupResult {
                     Profile = profile, DesktopReadOnly = true, PhysicalOnly = !vdd.Active,
                     ManagedDisplayActive = vdd.Active, Compatible = !vdd.Active, SceneObserved = true,
@@ -1969,6 +2044,32 @@ namespace ScreenOffTray
             } catch (Exception ex) {
                 return DisplaySetupResult.ForDesktopProbeFailure(ex, count);
             } finally { SetThreadDpiAwarenessContext(prior); }
+        }
+
+        private static VirtualModeRequirement ReadMissingDesktopMode(VirtualModeValidationException failure, Output physical, Output vdd)
+        {
+            if (physical.Width != failure.Width || physical.Height != failure.Height) return null;
+            var requirement = ReadModeRequirement(null, true, failure.Path);
+            if (requirement.Listed || requirement.Width != physical.Width || requirement.Height != physical.Height ||
+                requirement.Rotation != physical.Path.Target.Rotation ||
+                !DisplayAutoCcd.SameText(requirement.PhysicalKey, physical.Device + "|" + physical.Adapter + "|" + physical.Dpi) ||
+                !DisplayAutoCcd.SameText(requirement.VirtualDevice, vdd.Device) ||
+                !DisplayAutoCcd.SameText(requirement.Instance, DisplayBackend.RootInstancePath(vdd.Adapter))) return null;
+            requirement.DriverKey = VirtualModeNative.VerifyDevice(requirement.Instance);
+            return requirement;
+        }
+
+        internal static DisplaySetupResult MissingDesktopResolution(string profile, VirtualModeRequirement requirement, string diagnostics)
+        {
+            string resolution = requirement.Width + " × " + requirement.Height;
+            return new DisplaySetupResult {
+                Profile = profile, DesktopReadOnly = true, PhysicalOnly = true, SceneObserved = true,
+                SceneUnusable = true, PhysicalCount = 1, VirtualModeMissing = true,
+                RequiredResolution = resolution, MissingDesktopMode = requirement,
+                Zh = "虚拟屏缺少 " + resolution + "。点击「一键准备」补齐，可能需要管理员确认以重载虚拟屏。",
+                En = "The virtual display is missing " + resolution + ". Select Prepare to add it. Windows may ask for permission to reload the virtual display.",
+                Diagnostics = diagnostics
+            };
         }
 
         internal static Output SelectDesktopVirtualOutput(List<Output> outputs, Func<string, bool> ownsAdapter)
@@ -2268,15 +2369,16 @@ namespace ScreenOffTray
                 throw new InvalidOperationException("实际分辨率/缩放无法可靠读取 / Actual resolution or scale could not be reliably read. " + failure);
             output.Dpi = dpi;
         }
-        private static List<string> ListedResolutions(string source)
+        private static List<string> ListedResolutions(string source, bool requireComplete = false)
         {
             var modes = new List<string>();
             for (int i = 0; i < 1024; i++) {
                 var mode = new DevMode { Size = (ushort)Marshal.SizeOf(typeof(DevMode)) };
-                if (!EnumDisplaySettingsEx(source, i, ref mode, 0)) break;
+                if (!EnumDisplaySettingsEx(source, i, ref mode, 0)) return modes;
                 string dimensions = mode.Width + "x" + mode.Height;
                 if (mode.Width > 0 && mode.Height > 0 && !modes.Contains(dimensions)) modes.Add(dimensions);
             }
+            if (requireComplete) throw new InvalidOperationException("虚拟模式列表未能完整读取 / Could not read the complete virtual mode list.");
             return modes;
         }
         internal static bool IsOwnedMtt(string adapterPath)

@@ -16,12 +16,16 @@ namespace ScreenOffTray
     // with an actionable error. Elevation is only Windows' exact restart command.
     internal sealed class VirtualModeNative : IVirtualModePlatform
     {
+        private readonly Action verifyDesktopMutation;
         private string configPath;
         private VirtualModeRequirement verified;
+
+        internal VirtualModeNative(Action verifyDesktopMutation = null)
+        { this.verifyDesktopMutation = verifyDesktopMutation; }
         public VirtualModeRequirement Read()
         {
             VirtualModeRequirement requirement;
-            try { requirement = DisplaySetupProbe.ReadModeRequirement(verified); }
+            try { requirement = DisplaySetupProbe.ReadModeRequirement(verified, verifyDesktopMutation != null); }
             catch (VirtualModeNotReadyException) {
                 // Missing CCD data must not hide a confirmed PnP replacement or
                 // driver identity change while waiting for enumeration.
@@ -210,7 +214,10 @@ namespace ScreenOffTray
             try {
                 string file = CurrentPath();
                 return WriteConfig(file, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ScreenOffTray", "模式适配记录"),
-                    original, desired, requirement, delegate { VirtualModeAdaptation.Check(requirement, Read()); CurrentPath(); });
+                    original, desired, requirement, delegate {
+                        VirtualModeAdaptation.Check(requirement, Read()); CurrentPath();
+                        if (verifyDesktopMutation != null) verifyDesktopMutation();
+                    });
             } catch (UnauthorizedAccessException ex) {
                 throw new InvalidOperationException("配置受到保护，未写入也未重载。请由配置所有者补充精确模式，再重新检查；本工具不会提权写入共享配置 / Configuration is protected; no write or reload. Ask its owner to add the exact mode and check again. No elevated shared-file writer is provided.", ex);
             }
@@ -220,6 +227,7 @@ namespace ScreenOffTray
             VirtualModeAdaptation.Check(requirement, Read()); CurrentPath();
             string executable = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), Environment.Is64BitProcess ? @"System32\pnputil.exe" : @"Sysnative\pnputil.exe");
             try {
+                if (verifyDesktopMutation != null) verifyDesktopMutation();
                 using (var process = Process.Start(new ProcessStartInfo(executable, "/restart-device \"" + requirement.Instance + "\"") { UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden })) {
                     if (process == null) throw new InvalidOperationException("Cannot observe device restart process.");
                     // Worker only; never terminate a pending UAC/device operation.

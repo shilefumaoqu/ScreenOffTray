@@ -76,8 +76,8 @@ $sources=foreach($node in $project.SelectNodes("//*[local-name()='Compile']")){
  }
  if($relative -eq 'app_main\ScreenOffTray\DisplaySetup.cs'){
   $text=Deny-Body $text 'internal bool PrepareDisplay(Func<IVirtualModePlatform> platform)'
-  $text=Deny-Body $text 'private async Task<bool> PrepareDisplayAsync(Func<IVirtualModePlatform> platform)'
-  $text=Deny-Body $text 'private bool AutoPrepare(VirtualModeRequirement requirement, Action verifyMode)'
+  $text=Deny-Body $text 'private async Task<bool> PrepareDisplayAsync(Func<IVirtualModePlatform> platform, VirtualModeRequirement desktopRequirement, long desktopVersion)'
+  $text=Deny-Body $text 'private bool AutoPrepare(VirtualModeRequirement requirement, Action verifyMode,'
   # This class's native write import is unnecessary for Probe(false). Deny all calls.
   $needle='[DllImport("user32.dll", ExactSpelling = true)] private static extern int SetDisplayConfig(uint pc, [In] DisplayBackend.PathInfo[] paths, uint mc, [In] DisplayBackend.ModeInfo[] modes, uint flags);'
   $text=Replace-Exact $text $needle 'private static int SetDisplayConfig(uint pc, DisplayBackend.PathInfo[] paths, uint mc, DisplayBackend.ModeInfo[] modes, uint flags) { throw new InvalidOperationException("Display apply blocked in diagnostics"); }'

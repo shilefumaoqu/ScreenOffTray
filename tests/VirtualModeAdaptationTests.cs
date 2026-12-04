@@ -174,6 +174,107 @@ namespace ScreenOffTray.Tests
             Reject(() => new ModeCheckedAutoSetup(wrong, Requirement(true), () => verified++).PlanCheck(), "new PlanCheck with changed physical source refused");
             Check(verified == 2 && wrong.Recoveries == 0, "mode-to-plan verification occurs before recovery or guardian");
         }
+        static void DesktopModeLifecycleTests()
+        {
+            var callbacks = new ConcurrentQueue<Action>();
+            var clock = new Clock();
+            var evidence = new Evidence();
+            var required = Requirement(false);
+            var ready = new DisplaySetupResult { Profile = DisplayReadinessPolicy.DesktopPrefix(1) + "fixture", DesktopReadOnly = true, PhysicalOnly = true,
+                Compatible = true, SceneObserved = true, PhysicalCount = 1 };
+            var missing = DisplaySetupProbe.MissingDesktopResolution(ready.Profile, required, "strict validation failed");
+            var observed = ready;
+            int probeCalls = 0;
+            using (var state = new DisplaySetupState(a => callbacks.Enqueue(a), evidence,
+                () => { throw new Exception("Layout preparation forbidden"); },
+                () => { probeCalls++; return observed; }, clock, new Scheduler())) {
+                state.Recheck();
+                Pump(callbacks, () => state.HasSettledResult);
+                clock.Value += 2000; state.CheckSettlingScene();
+                Pump(callbacks, () => state.IsReady);
+                Check(!state.CanPrepareDesktopMode && probeCalls == 2, "normal desktop becomes ready through two automatic read-only checks");
+                Check(!state.PrepareDesktopMode(() => true, a => { throw new Exception("Unexpected repair"); }),
+                    "ordinary compatible scenes cannot start mode repair");
+
+                observed = missing;
+                state.SignalTopologyChange();
+                Check(!state.IsReady && !state.CanPrepareDesktopMode, "a topology event revokes the old authorization immediately");
+                state.Invalidate();
+                clock.Value += 2000; state.CheckSettlingScene();
+                Pump(callbacks, () => state.HasSettledResult);
+                Check(!state.IsReady && state.HasTrustedPreparation && state.CanPrepareDesktopMode && state.Detail(true).Contains("2880 × 1800"),
+                    "a missing mode enables only the explicit repair and retains trusted evidence");
+                state.RecheckRequested();
+                Pump(callbacks, () => state.HasSettledResult);
+                Check(state.CanPrepareDesktopMode && probeCalls == 4 &&
+                    !state.PrepareDesktopMode(() => false, a => { throw new Exception("Unexpected repair"); }),
+                    "manual recheck is read-only and a blocked desktop cannot begin repair");
+
+                var changed = new Fake { OnRead = n => {
+                    var requirement = Requirement(false); requirement.Rotation = 2; return requirement;
+                }};
+                Check(state.PrepareDesktopMode(() => true, a => changed), "stale request is admitted only to its fresh identity check");
+                Pump(callbacks, () => !state.Preparing);
+                Check(changed.ConfigReads == 0 && changed.Writes == 0 && changed.Restarts == 0,
+                    "a change before restaging stops before even reading the configuration");
+                clock.Value += 2000; state.CheckSettlingScene();
+                Pump(callbacks, () => state.HasSettledResult);
+
+                var staleTopology = new Fake();
+                Check(state.PrepareDesktopMode(() => true, verify => {
+                    staleTopology.OnCommit = () => { state.SignalTopologyChange(); verify(); };
+                    return staleTopology;
+                }), "desktop repair starts before a simulated concurrent topology change");
+                Pump(callbacks, () => !state.Preparing);
+                Check(staleTopology.Writes == 0 && staleTopology.Restarts == 0,
+                    "a topology change at the last configuration guard cancels mutation");
+                clock.Value += 2000; state.CheckSettlingScene();
+                Pump(callbacks, () => state.HasSettledResult);
+
+                var protectedFile = new Fake { OnCommit = () => { throw new UnauthorizedAccessException("Configuration is protected"); } };
+                Check(state.PrepareDesktopMode(() => true, a => protectedFile), "protected configuration failure is exercised through the explicit route");
+                Pump(callbacks, () => !state.Preparing);
+                clock.Value += 2000; state.CheckSettlingScene();
+                Pump(callbacks, () => state.HasSettledResult);
+                Check(state.CanPrepareDesktopMode && !state.IsReady && protectedFile.Restarts == 0 && state.Detail(true).Contains("Configuration is protected"),
+                    "failed mutation remains visible after automatic recheck without reloading the device");
+
+                using (var entered = new ManualResetEvent(false))
+                using (var released = new ManualResetEvent(false)) {
+                    var repaired = new Fake();
+                    Check(state.PrepareDesktopMode(() => true, verify => {
+                        repaired.OnCommit = verify;
+                        repaired.OnRestart = () => {
+                            verify();
+                            state.SignalTopologyChange();
+                            entered.Set();
+                            if (!released.WaitOne(3000)) throw new Exception("fixture release timed out");
+                            observed = ready;
+                        };
+                        return repaired;
+                    }), "the missing-mode action starts an explicit device operation");
+                    try {
+                        Check(entered.WaitOne(3000), "the simulated device emits a topology notification while restarting");
+                        state.RecheckRequested();
+                        Check(state.Preparing && !state.CanPrepareDesktopMode && !state.CanRecheck && !state.IsReady,
+                            "device restart prevents overlapping preparation, checks and screen-off");
+                    } finally { released.Set(); }
+                    Pump(callbacks, () => !state.Preparing);
+                    Check(repaired.Writes == 1 && repaired.Restarts == 1 && !state.IsReady && !state.CanPrepareDesktopMode &&
+                        evidence.Value.Completed == "old-profile" && state.HasTrustedPreparation,
+                        "repair appends once, leaves evidence unchanged, and grants no unverified readiness");
+
+                    clock.Value += 2000; state.CheckSettlingScene();
+                    Pump(callbacks, () => state.HasSettledResult);
+                    Check(!state.IsReady, "a single successful post-reload probe still leaves screen-off paused");
+                    clock.Value += 2000; state.CheckSettlingScene();
+                    Pump(callbacks, () => state.IsReady);
+                    Check(!state.CanPrepareDesktopMode && state.CanRecheck && state.LastPreparationError.Length == 0,
+                        "stable read-only verification restores readiness and removes the preparation prompt");
+                }
+            }
+        }
+
         static void LifecycleTests()
         {
             foreach (bool cancelling in new[] { true, false }) {
@@ -392,7 +493,7 @@ namespace ScreenOffTray.Tests
         static int Main(string[] args)
         {
             string temporary = Path.Combine(Path.GetTempPath(), "ScreenOffMode-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(temporary);
-            try { if(args.Length == 1 && args[0] == "--route-selection-only") VirtualRouteTests(); else if(args.Length == 1 && args[0] == "--review-p2-only") PostReloadAndRouteTests(); else if(args.Length == 1 && args[0] == "--busy-notification-only") BusyNotificationTests(); else if(args.Length == 1 && args[0] == "--review-fixes-only") ReviewFixTests(temporary); else if(args.Length == 1 && args[0] == "--atomic-file-only") FileTests(temporary); else { ConfigTests(); FileTests(temporary); FlowTests(); LifecycleTests(); ReviewFixTests(temporary); BusyNotificationTests(); PostReloadAndRouteTests(); } Console.WriteLine("RESULT checks=" + checks + " failures=0; temporary XML, fake elevation/reload/CCD/time only; no product Main or native device calls."); return 0; }
+            try { if(args.Length == 1 && args[0] == "--route-selection-only") VirtualRouteTests(); else if(args.Length == 1 && args[0] == "--review-p2-only") PostReloadAndRouteTests(); else if(args.Length == 1 && args[0] == "--busy-notification-only") BusyNotificationTests(); else if(args.Length == 1 && args[0] == "--review-fixes-only") ReviewFixTests(temporary); else if(args.Length == 1 && args[0] == "--atomic-file-only") FileTests(temporary); else { ConfigTests(); FileTests(temporary); FlowTests(); LifecycleTests(); DesktopModeLifecycleTests(); ReviewFixTests(temporary); BusyNotificationTests(); PostReloadAndRouteTests(); } Console.WriteLine("RESULT checks=" + checks + " failures=0; temporary XML, fake elevation/reload/CCD/time only; no product Main or native device calls."); return 0; }
             catch (Exception ex) { Console.WriteLine("FAIL " + ex); return 1; }
             finally { Directory.Delete(temporary, true); }
         }

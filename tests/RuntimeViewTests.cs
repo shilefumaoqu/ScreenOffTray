@@ -178,9 +178,20 @@ namespace ScreenOffTray.Tests
                     Set(setup,"<Result>k__BackingField",unavailable);
                     Set(setup,"settledTopologyVersion",setup.TopologyVersion);
                     var accessDenied=(ViewState)export.Invoke(root,null);
-                    Check(accessDenied.CanRecheck && accessDenied.CanPrepare &&
+                    Check(accessDenied.CanRecheck && !accessDenied.CanPrepare &&
                         accessDenied.DetailZh.Contains("错误 5") && accessDenied.DetailEn.Contains("error 5"),
-                        "both recheck entries are available for a settled display access error");
+                        "access denied retains the two read-only rechecks without offering mode repair");
+                    var missingMode = new VirtualModeRequirement { Width = 2880, Height = 1800, Rotation = 1,
+                        PhysicalKey = "physical|fixture|192", VirtualDevice = "virtual", Instance = "fixture", DriverKey = "driver" };
+                    Set(setup,"<Result>k__BackingField",DisplaySetupProbe.MissingDesktopResolution("p", missingMode, "mode absent"));
+                    var repairable=(ViewState)export.Invoke(root,null);
+                    Check(repairable.CanPrepare && repairable.CanRecheck && !repairable.Ready &&
+                        repairable.DetailZh.Contains("一键准备") && repairable.DetailEn.Contains("2880 × 1800"),
+                        "a settled exact missing mode exposes the independent preparation action in both languages");
+                    setup.SignalTopologyChange();
+                    Check(!((ViewState)export.Invoke(root,null)).CanPrepare,
+                        "the stale display result cannot offer repair after the first topology signal");
+                    Set(setup,"settledTopologyVersion",setup.TopologyVersion);
                     Set(setup,"<Result>k__BackingField",new DisplaySetupResult{SceneUnusable=true,En="Virtual endpoint unavailable",Zh="虚拟屏暂不可用"});
                     var wakeWait=(SessionFlow)typeof(OledSession).GetField("flow",Fields).GetValue(session);
                     wakeWait.Complete(0,true,displayRestored:true);

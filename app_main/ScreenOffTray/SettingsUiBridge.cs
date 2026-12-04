@@ -129,15 +129,21 @@ namespace ScreenOffTray
                     (_session.CanStartSession && !_setup.SceneSettling && _setup.CanRecheck));
         }
 
-        private bool CanRecheckFromNotice()
+        private bool CanPrepareMissingDisplayMode()
         {
-            return _session.CanStartSession && CanRecheckDisplay() && !_setup.HasVerifiedProfile &&
-                (_setup.Result == null || !_setup.Result.SceneUnusable || _setup.DesktopAccessDenied);
+            return _displayOffSupported && _session.CanStartSession && CanRecheckDisplay() && _setup.CanPrepareDesktopMode;
         }
 
-        private bool TryRecheckDisplay(bool fromNotice)
+        private bool TryPrepareMissingDisplayMode()
         {
-            if (!(fromNotice ? CanRecheckFromNotice() : CanRecheckDisplay())) return false;
+            if (!CanPrepareMissingDisplayMode()) return false;
+            ReleaseIdlePowerRequest();
+            return _setup.PrepareDesktopMode(() => ReadDesktopDetachAdmission() == AutomaticPreparationAdmission.Allowed);
+        }
+
+        private bool TryRecheckDisplay()
+        {
+            if (!CanRecheckDisplay()) return false;
             if (_session.CanRecheckOffOutput) return _session.TryRecheckOffOutput();
             _lastDetachProfile = null;
             _setup.RecheckRequested();
@@ -171,7 +177,7 @@ namespace ScreenOffTray
             return new ViewState{
                 Version=_snapshotVersion,StatusZh=heading(false),StatusEn=heading(true),Ready=ready,Checking=_setup.Checking && !canRecheckRecovery,Settling=settling,Preparing=_setup.Preparing,
                 SceneWarningId=SceneWarningForSettings(),
-                CanPrepare=CanRecheckFromNotice(),
+                CanPrepare=CanPrepareMissingDisplayMode(),
                 CanRecheck=CanRecheckDisplay(),
                 CanClose=!_savingSettings && !_setup.Preparing && !_updateApplying,Saving=_savingSettings || _updateApplying,SavingWhitelist=_savingWhitelist,
                 DetailZh=detail(false),DetailEn=detail(true),Diagnostics=String.Join("\r\n",new[]{_setup.Diagnostics,panel.SettingsWarning,panel.Audio!=null && !panel.Audio.Known?panel.Audio.Error:null,_uiFailure}).Trim(),
@@ -224,7 +230,9 @@ namespace ScreenOffTray
                         try{await Task.Run(delegate{SettingsMigration.Finish(request.Values.Minutes);});_migrationChoices=null;_timeoutMinutes=LoadTimeoutMinutes();_migrationDone=true;if(!_exiting)_setup.Recheck();}
                         finally{_savingSettings=false;if(_exiting)ContinueExit();}break;
                     case "prepare":
-                    case "recheck":if(!TryRecheckDisplay(request.Kind=="prepare"))error="当前无法重新检查显示，请稍后再试。 / Displays cannot be checked right now. Try again shortly.";break;
+                        if(!TryPrepareMissingDisplayMode())error="当前无法补齐虚拟分辨率，请在本机桌面重新检查。 / The virtual mode cannot be added now. Recheck from the local desktop.";
+                        break;
+                    case "recheck":if(!TryRecheckDisplay())error="当前无法重新检查显示，请稍后再试。 / Displays cannot be checked right now. Try again shortly.";break;
                     case "cancelPrepare":_setup.CancelPreparation();break;
                     case "refresh":_audioMonitor.RequestRefresh();break;
                     case "checkUpdate":if(_updateResult!=null && _updateResult.Status==UpdateCheckStatus.Available)DownloadUpdate();else CheckForUpdates(false);break;
