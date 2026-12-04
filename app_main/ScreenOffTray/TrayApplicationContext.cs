@@ -255,9 +255,10 @@ namespace ScreenOffTray
             if (System.Threading.Volatile.Read(ref _exiting) ||
                 System.Threading.Volatile.Read(ref _displaySessionLocked) || SystemInformation.TerminalServerSession ||
                 !NativeMethods.IsOnInputDesktop()) return AutomaticPreparationAdmission.Blocked;
-            uint idle, lastInput;
-            if (!NativeMethods.TryGetLastInput(out idle, out lastInput)) return AutomaticPreparationAdmission.Blocked;
-            return idle >= AutomaticDisplayPreparation.IdleMilliseconds ? AutomaticPreparationAdmission.Allowed : AutomaticPreparationAdmission.WaitForIdle;
+            // Leaving the managed virtual display in the awake desktop while
+            // the mouse is in use lets windows reach it. The guarded detach
+            // independently verifies the physical layout before applying.
+            return AutomaticPreparationAdmission.Allowed;
         }
 
         private void ObserveDesktopDetach()
@@ -265,7 +266,6 @@ namespace ScreenOffTray
             if (!_desktopDetachRunning || _setup.Preparing) return;
             _desktopDetachRunning = false;
             if (_exiting) return;
-            if (_setup.WaitingForDesktopIdle) _lastDetachProfile = null;
             var outcome = _setup.LastAutoOutcome;
             if (outcome != null && outcome.Success) {
                 _lastDetachProfile = null;
