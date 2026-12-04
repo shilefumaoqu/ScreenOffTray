@@ -549,6 +549,34 @@ namespace ScreenOffTray.Tests {
    Check(!DisplayBackend.HasRestoredSnapshot(baseline,auxiliaryChanged),
     "a changed auxiliary display keeps the original recovery snapshot unresolved");
   }
+  static void ChangedPhysicalLayoutCanBeObservedWithoutReplayingOriginal(){
+   var original=ManyPhysical(2);
+   var active=AddVirtual(original,"virtual");
+   var plan=DisplayBackend.BuildPlan(original.Snapshot,active.Routes,"virtual",true);
+   var changed=active.Snapshot;
+   changed.Modes[0].Source.X=2560;
+   changed.Modes[2].Source.X=0;
+   int probes=0;
+   string firstIdentity, resizedIdentity;
+   Check(DisplayBackend.ObserveOffOutput(original.Snapshot,plan,null,changed,()=>changed,()=>{probes++;return true;},out firstIdentity)
+    ==DisplayBackend.OriginalOutput.ActiveWithDifferentLayout && probes==0 && !String.IsNullOrEmpty(firstIdentity),
+    "two original physical displays with a changed primary and the managed output are a physical handback, not exact recovery");
+   var resized=Clone(changed);
+   resized.Modes[0].Source.Width--;
+   Check(DisplayBackend.ObserveOffOutput(original.Snapshot,plan,null,resized,()=>resized,null,out resizedIdentity)
+    ==DisplayBackend.OriginalOutput.ActiveWithDifferentLayout && !String.IsNullOrEmpty(resizedIdentity) && firstIdentity!=resizedIdentity,
+    "an unannounced change in the active geometry changes the physical handback identity");
+   var foreign=Clone(changed);
+   foreign.DevicePaths[2]="remote";
+   foreign.AdapterPaths[2]=ForeignVirtualAdapter;
+   Check(DisplayBackend.ObserveOffOutput(original.Snapshot,plan,null,()=>foreign,()=>{probes++;return true;})
+    ==DisplayBackend.OriginalOutput.External && probes==0,
+    "two original physical displays with a foreign output remain an external scene");
+   int reads=0;
+   Check(DisplayBackend.ObserveOffOutput(original.Snapshot,plan,null,()=>reads++==0?original.Snapshot:foreign,()=>false)
+    ==DisplayBackend.OriginalOutput.External && reads==2,
+    "the final read sees a remote takeover even when the earlier scene check failed");
+  }
   static void MultiScreenRejectsUnsupportedTopologies(){
    var copied=ManyPhysical(2);copied.Snapshot.Paths[1]=copied.Snapshot.Paths[0];
    Check(Throws(()=>DisplayBackend.ValidateSnapshot(copied.Snapshot,true)),
@@ -1173,6 +1201,7 @@ namespace ScreenOffTray.Tests {
        "active path queries retain their existing path and mode bounds");
    MultiScreenSnapshotsPreserveFullTopology();
    MultiScreenRestoreRequiresExactTopology();
+   ChangedPhysicalLayoutCanBeObservedWithoutReplayingOriginal();
    var output=new Scene();
    Check(DisplayBackend.HasOriginalPhysicalOutput(output.Plan.Original,output.VirtualOnly,output.Current),"physical-only output matches the original physical display");
    var virtualRoute=output.VirtualOnly.Paths[0];
@@ -1195,7 +1224,7 @@ namespace ScreenOffTray.Tests {
    Check(DisplayBackend.HasOriginalPhysicalOutput(output.Plan.Original,output.VirtualOnly,both),"the original physical display is recognized with the expected virtual display");
    Check(DisplayBackend.HasRestoredSnapshot(output.Plan.Original,output.Current) &&
        !DisplayBackend.HasRestoredSnapshot(output.Plan.Original,both),
-       "an unexpected physical output can release recovery ownership only after an exact readback");
+       "an unexpected physical output with the managed virtual cannot prove an exact restoration");
    var foreignOutput = new DisplayBackend.Snapshot{Paths=onlyVirtual.Paths,Modes=onlyVirtual.Modes,
        DevicePaths=new[]{"foreign-virtual"},AdapterPaths=new[]{"foreign-adapter"}};
    int work=0, calls=0;

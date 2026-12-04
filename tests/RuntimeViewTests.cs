@@ -198,6 +198,31 @@ namespace ScreenOffTray.Tests
                     wakeWait.Drain(1100,true,true);
                     Check(((ViewState)export.Invoke(root,null)).CanRecheck,
                         "recheck permission returns after the restored session leaves the wait");
+
+                    var offOutput=new OffOutputCheck(query=>System.Threading.Tasks.Task.FromResult(query()));
+                    Set(session,"offOutput",offOutput);
+                    Set(session,"sceneVersion",new Func<long>(()=>setup.TopologyVersion));
+                    Set(session,"clock",System.Diagnostics.Stopwatch.StartNew());
+                    wakeWait.TryBegin(true,false);
+                    wakeWait.BeginSwitch();
+                    wakeWait.MarkOff();
+                    offOutput.Arm(0,()=>OffOutputReading.External);
+                    offOutput.Poll(0,setup.TopologyVersion);
+                    offOutput.Poll(1,setup.TopologyVersion);
+                    Set(setup,"checking",true);
+                    var remote=(ViewState)export.Invoke(root,null);
+                    Check(remote.CanRecheck && !remote.CanPrepare && !remote.Checking && !remote.Settling &&
+                        remote.StatusZh.Contains("其他显示已接管") && !remote.Ready,
+                        "an external output permits a read-only recheck even while the off session still owns recovery");
+                    Packet recheckReply=null;
+                    displayCommand.Invoke(root,new object[]{new Packet{Kind="recheck"},new Action<Packet>(p=>recheckReply=p)});
+                    Check(recheckReply!=null && recheckReply.Code!="operation_rejected" && offOutput.Armed &&
+                        !offOutput.CanWake(setup.TopologyVersion) && setup.Checking,
+                        "recheck routes to the read-only observer without granting wake or starting preparation");
+                    offOutput.Disarm();
+                    wakeWait.Complete(0,false);
+                    Set(setup,"checking",false);
+
                     bool startupReported=false;
                     Set(root,"_uiShown",true);
                     Set(root,"_startupConfirmation",new Action<bool,bool>((ready,shown)=>startupReported=!ready && shown));

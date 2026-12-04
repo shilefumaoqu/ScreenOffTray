@@ -303,7 +303,7 @@ namespace OledPrototype
         internal enum OriginalOutput
         { ManagedOff, ManagedOffUnsealed, External, ActiveWithDifferentLayout, Restored, PhysicalFallback }
 
-        internal delegate OriginalOutput ReadOffOutput(out string fallbackIdentity);
+        internal delegate OriginalOutput ReadOffOutput(out string physicalIdentity);
 
         internal ReadOffOutput CreateOffObservation(Func<bool> verifyScene, Func<long> topologyVersion)
         {
@@ -313,8 +313,8 @@ namespace OledPrototype
                 Plan expected = prepared;
                 // The query uses the captured plan with no instance lock. A
                 // slow display driver must not delay Restore or its watchdog.
-                return delegate(out string fallbackIdentity) {
-                    fallbackIdentity = null;
+                return delegate(out string physicalIdentity) {
+                    physicalIdentity = null;
                     Snapshot off;
                     Snapshot pendingPlan;
                     bool deferred;
@@ -327,15 +327,15 @@ namespace OledPrototype
                     }
                     Snapshot current = CaptureActive();
                     if (expected.MultiScreen) {
-                        fallbackIdentity = PhysicalFallbackKey(baseline, current);
-                        if (fallbackIdentity != null) return OriginalOutput.PhysicalFallback;
+                        physicalIdentity = PhysicalFallbackKey(baseline, current);
+                        if (physicalIdentity != null) return OriginalOutput.PhysicalFallback;
                     }
                     if (deferred && failover && MatchesDeferredManagedOff(pendingPlan, current))
                         return OriginalOutput.ManagedOff;
                     if (deferred && NeedsDeferredOffProofSeal(topologyVersion()) &&
                         (MatchesManagedOff(off, current) || MatchesDeferredManagedOff(pendingPlan, current)))
                         return OriginalOutput.ManagedOffUnsealed;
-                    OriginalOutput output = ObserveOffOutput(baseline, expected, off, current, CaptureActive, verifyScene);
+                    OriginalOutput output = ObserveOffOutput(baseline, expected, off, current, CaptureActive, verifyScene, out physicalIdentity);
                     if (output != OriginalOutput.ManagedOff && deferred &&
                         NeedsDeferredOffProofSeal(topologyVersion()) && MatchesDeferredManagedOff(pendingPlan, current))
                         output = OriginalOutput.ManagedOffUnsealed;
@@ -396,19 +396,45 @@ namespace OledPrototype
         internal static OriginalOutput ObserveOffOutput(Snapshot baseline, Plan expected, Snapshot off, Func<Snapshot> capture, Func<bool> verifyScene)
         {
             Snapshot current = capture();
-            return ObserveOffOutput(baseline, expected, off, current, capture, verifyScene);
+            string physicalIdentity;
+            return ObserveOffOutput(baseline, expected, off, current, capture, verifyScene, out physicalIdentity);
         }
 
         internal static OriginalOutput ObserveOffOutput(Snapshot baseline, Plan expected, Snapshot off, Snapshot current,
-            Func<Snapshot> capture, Func<bool> verifyScene)
+            Func<Snapshot> capture, Func<bool> verifyScene, out string physicalIdentity)
         {
+            physicalIdentity = null;
             if (MatchesManagedOff(off, current)) return OriginalOutput.ManagedOff;
             if (!HasOriginalPhysicalOutput(baseline, expected, current)) return OriginalOutput.External;
-            // Effective DPI is independent of CCD timing. Bracket its
-            // scene proof with exact snapshots before releasing recovery.
-            if (!IsOriginalActive(baseline, current, capture, verifyScene))
-                return OriginalOutput.ActiveWithDifferentLayout;
-            return OriginalOutput.Restored;
+            if (HasRestoredSnapshot(baseline, current)) {
+                if (verifyScene == null) return OriginalOutput.Restored;
+                // Effective DPI is independent of CCD timing. Bracket the
+                // scene proof and classify any takeover during that check.
+                bool sceneVerified = verifyScene();
+                current = capture();
+                if (sceneVerified && HasRestoredSnapshot(baseline, current)) return OriginalOutput.Restored;
+                if (MatchesManagedOff(off, current)) return OriginalOutput.ManagedOff;
+                if (!HasOriginalPhysicalOutput(baseline, expected, current)) return OriginalOutput.External;
+            }
+
+            physicalIdentity = PhysicalLayoutIdentity(current);
+            return OriginalOutput.ActiveWithDifferentLayout;
+        }
+
+        private static string PhysicalLayoutIdentity(Snapshot snapshot)
+        {
+            var routes = new string[snapshot.Paths.Length];
+            for (int i = 0; i < routes.Length; i++) {
+                PathInfo path = snapshot.Paths[i];
+                SourceMode source = GetSource(snapshot, path);
+                routes[i] = String.Format(System.Globalization.CultureInfo.InvariantCulture,
+                    "{0}\n{1}\n{2}:{3}:{4}/{5}:{6}:{7}\n{8},{9} {10}x{11}/{12}/{13}/{14}",
+                    snapshot.DevicePaths[i], snapshot.AdapterPaths[i], path.Source.Adapter.High, path.Source.Adapter.Low, path.Source.Id,
+                    path.Target.Adapter.High, path.Target.Adapter.Low, path.Target.Id,
+                    source.X, source.Y, source.Width, source.Height, source.PixelFormat, path.Target.Rotation, path.Target.Scaling);
+            }
+            Array.Sort(routes, StringComparer.OrdinalIgnoreCase);
+            return String.Join("\n", routes);
         }
 
         // Normal wake can switch only from the output held by this off session.
@@ -1018,9 +1044,11 @@ namespace OledPrototype
                         break;
                     }
                 }
-                if (originalPhysical)
+                if (originalPhysical) {
+                    SourceMode mode = GetSource(current, path);
+                    if (mode.Width == 0 || mode.Height == 0) return false;
                     matched = true;
-                else if (!SameTarget(path, expected.Paths[0]) ||
+                } else if (!SameTarget(path, expected.Paths[0]) ||
                     path.Target.Technology != expected.Paths[0].Target.Technology ||
                     !SameText(current.DevicePaths[i], expected.DevicePath) ||
                     !SameText(current.AdapterPaths[i], expected.AdapterPath))

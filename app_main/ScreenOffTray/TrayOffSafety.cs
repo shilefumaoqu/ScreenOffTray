@@ -97,17 +97,21 @@ namespace ScreenOffTray
                 if (!_setup.TryUseScene(version, _session.CompleteObservedPhysicalFallback)) _session.RequestOffOutputCheck();
                 return;
             }
-            bool restored = reading == OffOutputReading.PhysicalActive;
-            if (!restored && reading != OffOutputReading.PhysicalActiveUntrusted) return;
-
-            OledPrototype.Program.Log("off_output_check_original_physical_active");
-            if (restored && (_exiting || !_session.ShouldRetryUnexpectedOff)) {
+            if (reading == OffOutputReading.PhysicalActiveUntrusted) {
+                _sceneWasPaused = true;
+                _displayRetry.Cancel();
+                if (!_setup.TryUseScene(version, () => version == _setup.TopologyVersion && _session.CompleteObservedChangedPhysicalLayout()))
+                    _session.RequestOffOutputCheck();
+                else if (!_exiting) NotifyScenePausedOnce();
+                return;
+            }
+            if (reading != OffOutputReading.PhysicalActive) return;
+            if (_exiting || !_session.ShouldRetryUnexpectedOff) {
                 if (!_setup.TryUseScene(version, _session.CompleteObservedDisplayReturn)) _session.RequestOffOutputCheck();
                 return;
             }
-            if (IsNormalWakeScene(reading, _session.NormalWakeRequested)) {
-                return;
-            }
+
+            OledPrototype.Program.Log("off_output_check_original_physical_active");
             uint activity = _session.PhysicalInputVersion;
             try {
                 if (_outputNotice == null) {
@@ -115,27 +119,16 @@ namespace ScreenOffTray
                     _outputNotice.FormClosed += delegate { _outputNotice = null; StopDisplayRetry(); };
                 }
                 _outputNotice.DetectedAt(DateTime.Now);
-                if (restored) {
-                    ScheduleDisplayRetry(activity);
-                } else {
-                    _displayRetry.Cancel();
-                    UpdateOutputNotice("当前布局尚未回到已准备的显示场景。保留恢复保护，关屏重试已暂停。",
-                        "The prepared display layout has not returned. Wake protection remains in place and screen-off retry is paused.");
-                }
+                ScheduleDisplayRetry(activity);
                 if (!_outputNotice.Visible) _outputNotice.Show();
             } catch (Exception ex) {
                 _displayRetry.Cancel();
                 OledPrototype.Program.Log("off_output_notice_failed: " + ex);
             }
-            if (restored && !_setup.TryUseScene(version, _session.CompleteObservedDisplayReturn)) {
+            if (!_setup.TryUseScene(version, _session.CompleteObservedDisplayReturn)) {
                 CancelDisplayRetry("显示场景再次变化，本次重关已取消。", "The display scene changed again. Screen-off retry was cancelled.");
                 _session.RequestOffOutputCheck();
             }
-        }
-
-        internal static bool IsNormalWakeScene(OffOutputReading? reading, bool normalWakeRequested)
-        {
-            return reading == OffOutputReading.PhysicalActiveUntrusted && normalWakeRequested;
         }
 
         private void ScheduleDisplayRetry(uint activity)

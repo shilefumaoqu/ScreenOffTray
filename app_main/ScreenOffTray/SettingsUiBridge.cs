@@ -124,19 +124,21 @@ namespace ScreenOffTray
 
         private bool CanRecheckDisplay()
         {
-            return _migrationDone && _session.CanStartSession && !_exiting && !_savingSettings &&
-                !_savingWhitelist && !_updateApplying && _settingsFailure==null && !_setup.SceneSettling && _setup.CanRecheck;
+            return _migrationDone && !_exiting && !_savingSettings && !_savingWhitelist && !_updateApplying &&
+                _settingsFailure==null && (_session.CanRecheckOffOutput ||
+                    (_session.CanStartSession && !_setup.SceneSettling && _setup.CanRecheck));
         }
 
         private bool CanRecheckFromNotice()
         {
-            return CanRecheckDisplay() && !_setup.HasVerifiedProfile &&
+            return _session.CanStartSession && CanRecheckDisplay() && !_setup.HasVerifiedProfile &&
                 (_setup.Result == null || !_setup.Result.SceneUnusable || _setup.DesktopAccessDenied);
         }
 
         private bool TryRecheckDisplay(bool fromNotice)
         {
             if (!(fromNotice ? CanRecheckFromNotice() : CanRecheckDisplay())) return false;
+            if (_session.CanRecheckOffOutput) return _session.TryRecheckOffOutput();
             _lastDetachProfile = null;
             _setup.RecheckRequested();
             return true;
@@ -146,7 +148,8 @@ namespace ScreenOffTray
         {
             var panel=ReadPlaybackPanel();
             bool ready=_setup.HasVerifiedProfile && _displayOffSupported && _settingsFailure==null && _migrationDone && _session.CanStartSession;
-            bool settling=_setup.SceneSettling;
+            bool canRecheckRecovery=_session.CanRecheckOffOutput;
+            bool settling=_setup.SceneSettling && !canRecheckRecovery;
             bool loading=!_migrationDone && _migrationChoices==null && _settingsFailure==null;
             string[] whitelist=panel.AppliedOptions==null || panel.AppliedOptions.WhitelistPaths==null?new string[0]:(string[])panel.AppliedOptions.WhitelistPaths.Clone();
             bool playbackBlocks=panel.Timing.PauseReason==AutoOffPauseReason.Playback;
@@ -166,7 +169,7 @@ namespace ScreenOffTray
             Func<bool,string> detail=en=>_settingsFailure!=null?_settingsFailure:!_displayOffSupported?LocalizeSession(_displayOffUnavailableReason,en):
                 !_session.CanStartSession || loading?heading(en):SetupDetail(en);
             return new ViewState{
-                Version=_snapshotVersion,StatusZh=heading(false),StatusEn=heading(true),Ready=ready,Checking=_setup.Checking,Settling=settling,Preparing=_setup.Preparing,
+                Version=_snapshotVersion,StatusZh=heading(false),StatusEn=heading(true),Ready=ready,Checking=_setup.Checking && !canRecheckRecovery,Settling=settling,Preparing=_setup.Preparing,
                 SceneWarningId=SceneWarningForSettings(),
                 CanPrepare=CanRecheckFromNotice(),
                 CanRecheck=CanRecheckDisplay(),
