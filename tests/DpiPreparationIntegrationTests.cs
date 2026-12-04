@@ -1058,6 +1058,79 @@ namespace ScreenOffTray.Tests {
    }
   }
 
+  static void DisplaySessionAccessRecovers()
+  {
+   var clock = new Clock();
+   var callbacks = new ConcurrentQueue<Action>();
+   var evidence = new Evidence { Value = new DisplayEvidence() };
+   var normal = new DisplaySetupResult {
+    Profile = DisplayReadinessPolicy.MultiProfilePrefix + "access-fixture", DesktopReadOnly = true,
+    MultiScreenTrial = true, MultiScreenReady = true, Compatible = true, SceneObserved = true,
+    PhysicalOnly = true, PhysicalCount = 2
+   };
+   var denied = DisplaySetupResult.ForAccessDenied(new DisplayConfigAccessDeniedException("SetDisplayConfig(SDC_VALIDATE)"), 2);
+   DisplaySetupResult current = normal;
+   int probes = 0;
+   using (var state = new DisplaySetupState(a => callbacks.Enqueue(a), evidence,
+    () => { throw new Exception("No display writes"); }, () => { Interlocked.Increment(ref probes); return current; },
+    clock, new Scheduler())) {
+    state.Recheck();
+    Pump(callbacks, () => state.HasSettledResult);
+    clock.Now = 2000;
+    state.CheckSettlingScene();
+    Pump(callbacks, () => state.IsReady);
+    Check(state.TryAcceptVerifiedReturn(new VerifiedDisplayReturn(normal, state.TopologyVersion)),
+     "a verified wake schedules an audit of the restored layout");
+    current = denied;
+    clock.Now = 4000;
+    state.CheckSettlingScene();
+    Pump(callbacks, () => state.DesktopAccessDenied);
+    Check(!state.IsReady && state.CanRecheck && !state.SceneSettling &&
+     denied.Zh.Contains("错误 5") && !denied.Zh.Contains("分辨率"),
+     "the wake audit revokes readiness and reports temporary desktop access separately from modes");
+
+    clock.Now = 8999;
+    state.CheckSettlingScene();
+    Check(!state.Checking && probes == 3, "desktop access retry waits for the normal retry interval");
+    current = normal;
+    clock.Now = 9000;
+    state.CheckSettlingScene();
+    Pump(callbacks, () => state.HasSettledResult);
+    Check(!state.IsReady && !state.DesktopAccessDenied && probes == 4,
+     "a retry without a Windows notification starts fresh stability verification");
+    clock.Now = 11000;
+    state.CheckSettlingScene();
+    Pump(callbacks, () => state.IsReady);
+    Check(probes == 5 && evidence.Saves == 0, "verified physical layout re-enables screen-off without altering settings");
+
+    current = denied;
+    state.Recheck();
+    Pump(callbacks, () => state.DesktopAccessDenied);
+    current = normal;
+    state.RecheckRequested();
+    Pump(callbacks, () => state.HasSettledResult);
+    Check(!state.DesktopAccessDenied && !state.IsReady && probes == 7,
+     "an explicit recheck immediately starts a fresh read during an access retry interval");
+   }
+   current = denied;
+   probes = 0;
+   clock.Now = 0;
+   using (var state = new DisplaySetupState(a => callbacks.Enqueue(a), evidence,
+    () => { throw new Exception("No display writes"); }, () => { Interlocked.Increment(ref probes); return current; },
+    clock, new Scheduler())) {
+    state.Recheck();
+    Pump(callbacks, () => state.DesktopAccessDenied);
+    for (clock.Now = 5000; clock.Now <= 25000; clock.Now += 5000) {
+     state.CheckSettlingScene();
+     Pump(callbacks, () => state.DesktopAccessDenied);
+    }
+    clock.Now = 35000; // The UI was suspended when the last retry became due.
+    state.CheckSettlingScene();
+    Check(probes == 6 && !state.Checking && state.DesktopAccessDenied && state.CanRecheck,
+     "a retry delayed past the transition window is discarded and leaves recheck available");
+   }
+  }
+
   static int InspectDesktop() {
    var before = new AutoSetupNative().Capture();
    var result = DisplaySetupProbe.Probe();
@@ -1074,6 +1147,7 @@ namespace ScreenOffTray.Tests {
   }
   static int Main(string[] args){try{
    if (args.Length == 1 && args[0] == "--inspect-desktop") return InspectDesktop();
+   DisplaySessionAccessRecovers();
    DesktopDetachPreservesPhysicalOutputs();
    DetachRecoversOnlyItsOwnIntermediateOutput();
    SingleDesktopReadinessNeedsNoSavedDpi();

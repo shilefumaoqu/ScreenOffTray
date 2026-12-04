@@ -20,6 +20,13 @@ namespace OledPrototype
         public bool Active;
     }
 
+    internal sealed class DisplayConfigAccessDeniedException : InvalidOperationException
+    {
+        internal const int ErrorCode = 5;
+        internal DisplayConfigAccessDeniedException(string operation)
+            : base(operation + ": Windows error " + ErrorCode + " (" + new Win32Exception(ErrorCode).Message + ")") { }
+    }
+
     // Windows CCD backend. Construction and the pure helpers have no native side
     // effects. Prepare uses queries + VALIDATE only; TurnOff/Restore/Recover are
     // the explicit, display-changing entry points. No database flags are used.
@@ -886,6 +893,8 @@ namespace OledPrototype
         private static void ValidatePlan(Plan plan, bool allowFlexibleValidation = true)
         {
             int strict = SetCode(plan.Paths, plan.Modes, BaseSetFlags | ValidateFlag);
+            if (strict == DisplayConfigAccessDeniedException.ErrorCode)
+                throw new DisplayConfigAccessDeniedException("SetDisplayConfig(SDC_VALIDATE)");
             if (strict == 0)
             {
                 plan.AllowModeChanges = false;
@@ -897,6 +906,8 @@ namespace OledPrototype
                 throw new InvalidOperationException("虚拟关屏计划未通过严格校验，所需源模式为 " +
                     plan.Modes[0].Source.Width + "×" + plan.Modes[0].Source.Height + "。请核对驱动是否提供此模式。Windows 错误 " + Error(strict));
             int flexible = SetCode(plan.Paths, plan.Modes, BaseSetFlags | ValidateFlag | AllowChanges);
+            if (flexible == DisplayConfigAccessDeniedException.ErrorCode)
+                throw new DisplayConfigAccessDeniedException("SetDisplayConfig(SDC_VALIDATE | SDC_ALLOW_CHANGES), strict validation returned " + Error(strict));
             if (flexible != 0)
                 throw new InvalidOperationException("virtual-only校验失败；严格校验：" + Error(strict) +
                     "；ALLOW_CHANGES校验：" + Error(flexible) + "。当前驱动/源模式无法完成此计划。");
@@ -1437,8 +1448,8 @@ namespace OledPrototype
 
         private static Exception NativeError(string action, int error)
         {
-            return new InvalidOperationException(action + "失败：" + Error(error) +
-                (error == 5 ? "；需要本机交互控制台会话，远程会话/权限可能不满足。" : String.Empty));
+            if (error == DisplayConfigAccessDeniedException.ErrorCode) return new DisplayConfigAccessDeniedException(action);
+            return new InvalidOperationException(action + "失败：" + Error(error));
         }
 
         private static string Error(int code) { return code + " (" + new Win32Exception(code).Message + ")"; }

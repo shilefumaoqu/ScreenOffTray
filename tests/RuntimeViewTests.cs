@@ -173,6 +173,15 @@ namespace ScreenOffTray.Tests
                     var recheckable=(ViewState)export.Invoke(root,null);
                     Check(recheckable.CanRecheck && !recheckable.CanPrepare,
                         "read-only recheck remains available when preparation itself is blocked");
+                    var unavailable = DisplaySetupResult.ForAccessDenied(
+                        new DisplayConfigAccessDeniedException("SetDisplayConfig(SDC_VALIDATE)"), 2);
+                    Set(setup,"<Result>k__BackingField",unavailable);
+                    Set(setup,"settledTopologyVersion",setup.TopologyVersion);
+                    var accessDenied=(ViewState)export.Invoke(root,null);
+                    Check(accessDenied.CanRecheck && accessDenied.CanPrepare &&
+                        accessDenied.DetailZh.Contains("错误 5") && accessDenied.DetailEn.Contains("error 5"),
+                        "both recheck entries are available for a settled display access error");
+                    Set(setup,"<Result>k__BackingField",new DisplaySetupResult{SceneUnusable=true,En="Virtual endpoint unavailable",Zh="虚拟屏暂不可用"});
                     var wakeWait=(SessionFlow)typeof(OledSession).GetField("flow",Fields).GetValue(session);
                     wakeWait.Complete(0,true,displayRestored:true);
                     var waiting=(ViewState)export.Invoke(root,null);

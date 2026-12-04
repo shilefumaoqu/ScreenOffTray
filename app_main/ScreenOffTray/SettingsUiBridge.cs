@@ -131,14 +131,14 @@ namespace ScreenOffTray
         private bool CanRecheckFromNotice()
         {
             return CanRecheckDisplay() && !_setup.HasVerifiedProfile &&
-                (_setup.Result == null || !_setup.Result.SceneUnusable);
+                (_setup.Result == null || !_setup.Result.SceneUnusable || _setup.DesktopAccessDenied);
         }
 
         private bool TryRecheckDisplay(bool fromNotice)
         {
             if (!(fromNotice ? CanRecheckFromNotice() : CanRecheckDisplay())) return false;
             _lastDetachProfile = null;
-            _setup.Recheck();
+            _setup.RecheckRequested();
             return true;
         }
 

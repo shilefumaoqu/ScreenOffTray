@@ -13,6 +13,8 @@ namespace ScreenOffTray
         internal VirtualModeNotReadyException(string message) : base(message) { }
         internal static Exception CcdError(string operation, params int[] errors)
         {
+            if (Array.IndexOf(errors, DisplayConfigAccessDeniedException.ErrorCode) >= 0)
+                return new DisplayConfigAccessDeniedException(operation + " (CCD codes " + String.Join(", ", errors) + ")");
             bool temporary = false;
             foreach (int error in errors) {
                 if (error == 0) continue;

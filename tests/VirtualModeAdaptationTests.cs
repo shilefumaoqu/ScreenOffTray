@@ -300,6 +300,11 @@ namespace ScreenOffTray.Tests
             Check(!result.Success && configError.Delays == 0 && result.Error.Contains("config denied"), "configuration permission error fails immediately even during transient CCD absence");
             Check(VirtualModeNotReadyException.CcdError("CCD", 1167) is VirtualModeNotReadyException && VirtualModeNotReadyException.CcdError("CCD", 122) is VirtualModeNotReadyException, "known device-disconnected and insufficient-buffer codes are typed transient");
             Check(!(VirtualModeNotReadyException.CcdError("CCD", 5, 1167) is VirtualModeNotReadyException) && !(VirtualModeNotReadyException.CcdError("CCD", 87) is VirtualModeNotReadyException), "access denied and invalid parameter codes remain fatal, including mixed status");
+            foreach (int[] errors in new[] { new[] { 87, 5 }, new[] { 5, 87 } }) {
+                var failure = VirtualModeNotReadyException.CcdError("CCD", errors);
+                Check(failure is DisplayConfigAccessDeniedException && failure.Message.Contains(String.Join(", ", errors)),
+                    "a mixed access error keeps its session classification and every native code in either order");
+            }
             try { VirtualModeNative.RequireStarted(13,0,0,0); throw new Exception("missing node accepted"); } catch(VirtualModeNotReadyException) { Check(true,"missing PnP node is typed transient"); }
             try { VirtualModeNative.RequireStarted(0,0,0,0); throw new Exception("unstarted node accepted"); } catch(VirtualModeNotReadyException) { Check(true,"not-yet-started healthy PnP node is typed transient"); }
             foreach (uint problem in new uint[] { 14, 22 }) {
