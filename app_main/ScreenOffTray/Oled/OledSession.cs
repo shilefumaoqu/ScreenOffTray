@@ -368,14 +368,7 @@ namespace OledPrototype
                 bool executorAttempted = false;
                 try {
                     if (!attempt.Pending) return;
-                    List<DisplayTarget> targets = DisplayBackend.ListTargets();
-                    List<DisplayTarget> accepted = targets.FindAll(delegate(DisplayTarget t) {
-                        return t.Available && DisplayBackend.IsKnownVirtual(t.Technology, t.AdapterPath) &&
-                            DisplaySetupProbe.IsOwnedMtt(t.AdapterPath);
-                    });
-                    if (accepted.Count != 1)
-                        throw new InvalidOperationException("关屏需要一块可用的 ScreenOffTray 受管虚拟屏 / Screen-off requires one available ScreenOffTray-managed virtual display.");
-                    DisplayTarget target = accepted[0];
+                    DisplayTarget target = DisplaySetupProbe.SelectScreenOffTarget(DisplayBackend.ListTargets(), DisplaySetupProbe.IsExactMtt);
                     DisplayBackend prepared = new DisplayBackend();
                     prepared.Prepare(target.DevicePath, multiScreen);
                     if (!attempt.Pending) return;
@@ -473,7 +466,7 @@ namespace OledPrototype
                         if (!prepared.TurnOff(apply => {
                             if (!attempt.Pending) return false;
                             WindowLayoutSnapshot layout = null;
-                            try { layout = WindowLayoutSnapshot.Capture(); }
+                            try { layout = WindowLayoutSnapshot.Capture(windowRestore.InteractionVersion); }
                             catch (Exception ex) { Program.Log("window_layout_capture_failed: " + ex.GetType().Name); }
                             return commitOff(delegate {
                                 if (!displayReady() || !attempt.Commit()) return false;
@@ -736,7 +729,9 @@ namespace OledPrototype
             if (restoredScene.HasValue && layout != null) {
                 long topology = restoredScene.Value.TopologyVersion, operation = displayVersion;
                 windowRestore.Enqueue(delegate {
-                    Func<bool> current = () => topology == sceneVersion() && operation == System.Threading.Volatile.Read(ref displayVersion);
+                    Func<bool> current = () => topology == sceneVersion() &&
+                        operation == System.Threading.Volatile.Read(ref displayVersion) &&
+                        layout.InteractionVersion == windowRestore.InteractionVersion;
                     if (!current()) return;
                     int submitted = layout.Restore(current);
                     Program.Log("window_layout_restore; captured=" + layout.Count + "; submitted=" + submitted);
@@ -1080,6 +1075,7 @@ namespace OledPrototype
                     swallowed.Remove(id);
                 }
             }
+            windowRestore.ObserveInput(kind, d.Block);
             if (d.RequestWake) {
                 string inputSource = WakeInputSource(kind);
                 BeginInvoke(new Action(delegate { Wake("input", version, false, inputSource); }));

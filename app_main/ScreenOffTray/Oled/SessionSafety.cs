@@ -126,6 +126,16 @@ namespace OledPrototype
         private readonly object sync = new object();
         private Action pending;
         private bool running;
+        private int interactionVersion;
+
+        internal int InteractionVersion { get { return Volatile.Read(ref interactionVersion); } }
+
+        internal void ObserveInput(InputKind kind, bool blocked)
+        {
+            // A wake press consumed by the gate and a moving pointer do not edit a window.
+            if (!blocked && (kind == InputKind.ButtonDown || kind == InputKind.KeyDown || kind == InputKind.Wheel))
+                Interlocked.Increment(ref interactionVersion);
+        }
 
         internal void Enqueue(Action restore)
         {

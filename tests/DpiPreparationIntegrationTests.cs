@@ -967,6 +967,43 @@ namespace ScreenOffTray.Tests {
    return original;
   }
 
+  static void ReusedVirtualOutputIsOnlyEligibleWhileInactive()
+  {
+   const string reused = "reused-mtt";
+   const string owned = "owned-mtt";
+   Func<string,bool> owns = adapter => adapter == owned;
+   Func<string,bool> exact = adapter => adapter == reused || adapter == owned;
+   var physical = new DisplaySetupProbe.Output { Physical = true, Active = true };
+   var external = new DisplaySetupProbe.Output { Active = true };
+   var virtualOutput = new DisplaySetupProbe.Output { Mtt = true, Adapter = reused };
+   var outputs = new List<DisplaySetupProbe.Output> { physical, virtualOutput };
+   var target = new DisplayTarget { Available = true, AdapterPath = reused };
+   var targets = new List<DisplayTarget> { target, new DisplayTarget { Available = true, AdapterPath = "other-virtual" } };
+
+   Check(DisplaySetupProbe.SelectDesktopVirtualOutput(outputs, owns) == virtualOutput &&
+       DisplaySetupProbe.SelectScreenOffTarget(targets, exact) == target,
+       "an inactive exact MttVDD reused by the old installer is eligible for preflight and screen-off");
+
+   outputs.Add(external);
+   Check(Throws(() => DisplaySetupProbe.SelectDesktopVirtualOutput(outputs, owns)),
+       "an unrelated active virtual output still pauses the desktop");
+   outputs.Remove(external);
+   virtualOutput.Active = target.Active = true;
+   Check(Throws(() => DisplaySetupProbe.SelectDesktopVirtualOutput(outputs, owns)) &&
+       Throws(() => DisplaySetupProbe.SelectScreenOffTarget(targets, exact)),
+       "an active reused output is never eligible for desktop detachment or a new off session");
+
+   virtualOutput.Adapter = owned;
+   Check(DisplaySetupProbe.SelectDesktopVirtualOutput(outputs, owns) == virtualOutput && virtualOutput.Active,
+       "an active product-owned MttVDD still enters guarded desktop detachment");
+   outputs.Add(new DisplaySetupProbe.Output { Mtt = true, Adapter = reused });
+   targets.Add(new DisplayTarget { Available = true, AdapterPath = owned });
+   target.Active = false;
+   Check(Throws(() => DisplaySetupProbe.SelectDesktopVirtualOutput(outputs, owns)) &&
+       Throws(() => DisplaySetupProbe.SelectScreenOffTarget(targets, exact)),
+       "multiple eligible MttVDD outputs remain ambiguous");
+  }
+
   static void DesktopDetachPreservesPhysicalOutputs() {
    foreach (int count in new[] { 1, 2, 3, 6, DisplayBackend.MaxPaths-1 }) {
     var original = ActiveOwnedDesktop(count);
@@ -1278,6 +1315,7 @@ namespace ScreenOffTray.Tests {
    if (args.Length == 1 && args[0] == "--inspect-desktop") return InspectDesktop();
    DisplaySessionAccessRecovers();
    TemporaryDesktopProbeFailureRecovers();
+   ReusedVirtualOutputIsOnlyEligibleWhileInactive();
    DesktopDetachPreservesPhysicalOutputs();
    DetachRecoversOnlyItsOwnIntermediateOutput();
    SingleDesktopReadinessNeedsNoSavedDpi();

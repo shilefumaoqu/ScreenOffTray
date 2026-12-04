@@ -1909,7 +1909,7 @@ namespace ScreenOffTray
                     Instance = DisplayBackend.RootInstancePath(vdd.Adapter), Listed = modes.Contains(real.Width + "x" + real.Height) };
             } finally { SetThreadDpiAwarenessContext(prior); }
         }
-        private sealed class Output
+        internal sealed class Output
         {
             internal DisplayBackend.PathInfo Path;
             internal string Device, Adapter, Source;
@@ -1948,22 +1948,14 @@ namespace ScreenOffTray
                 var outputs = ReadOutputsInto(buffers);
                 var physical = outputs.FindAll(o => o.Active && o.Physical);
                 count = physical.Count;
-                var virtuals = outputs.FindAll(o => o.Mtt && IsOwnedMtt(o.Adapter));
-                if (virtuals.Count != 1)
-                    throw new InvalidOperationException("需要唯一有 ScreenOffTray 安装标记的 MttVDD / A unique ScreenOffTray-marked MttVDD is required.");
-
-                var vdd = virtuals[0];
-                if (outputs.Exists(o => o.Active && !o.Physical && o != vdd))
-                    throw new InvalidOperationException("存在活动的远程或其他输出 / A remote or other output is active.");
+                var vdd = SelectDesktopVirtualOutput(outputs, IsOwnedMtt);
                 string profile = ReadDesktopProfile(physical, vdd);
                 if (vdd.Active) AutoSetupNative.ValidateDesktopDetach();
                 else new DisplayBackend().Prepare(vdd.Device, count > 1);
 
                 var final = ReadOutputsInto(buffers);
-                var finalVirtuals = final.FindAll(o => o.Mtt && IsOwnedMtt(o.Adapter));
                 if (Topology(outputs) != Topology(final) ||
-                    finalVirtuals.Count != 1 ||
-                    ReadDesktopProfile(final.FindAll(o => o.Active && o.Physical), finalVirtuals[0]) != profile)
+                    ReadDesktopProfile(final.FindAll(o => o.Active && o.Physical), SelectDesktopVirtualOutput(final, IsOwnedMtt)) != profile)
                     throw new DisplayConfigNotReadyException("只读核验期间显示配置变化 / Display changed during read-only validation.");
                 return new DisplaySetupResult {
                     Profile = profile, DesktopReadOnly = true, PhysicalOnly = !vdd.Active,
@@ -1977,6 +1969,29 @@ namespace ScreenOffTray
             } catch (Exception ex) {
                 return DisplaySetupResult.ForDesktopProbeFailure(ex, count);
             } finally { SetThreadDpiAwarenessContext(prior); }
+        }
+
+        internal static Output SelectDesktopVirtualOutput(List<Output> outputs, Func<string, bool> ownsAdapter)
+        {
+            var virtuals = outputs.FindAll(o => o.Mtt);
+            if (virtuals.Count != 1)
+                throw new InvalidOperationException("需要唯一可用的 MttVDD 虚拟屏 / One available MttVDD output is required.");
+
+            var vdd = virtuals[0];
+            // An existing compatible target can be reused while inactive. Only
+            // the product's own output can be removed from the awake desktop.
+            if ((vdd.Active && !ownsAdapter(vdd.Adapter)) ||
+                outputs.Exists(o => o.Active && !o.Physical && o != vdd))
+                throw new InvalidOperationException("存在活动的远程或其他输出，请在 Windows 显示设置中先恢复实体屏布局 / A remote or other output is active. Restore the physical desktop in Windows Display Settings.");
+            return vdd;
+        }
+
+        internal static DisplayTarget SelectScreenOffTarget(List<DisplayTarget> targets, Func<string, bool> isExactMtt)
+        {
+            var available = targets.FindAll(t => t.Available && isExactMtt(t.AdapterPath));
+            if (available.Count != 1 || available[0].Active)
+                throw new InvalidOperationException("关屏需要唯一可用且未接管桌面的 MttVDD 虚拟屏 / Screen-off requires one available inactive MttVDD output.");
+            return available[0];
         }
 
         private static string ReadDesktopProfile(List<Output> physical, Output vdd)

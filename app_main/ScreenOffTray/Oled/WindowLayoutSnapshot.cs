@@ -17,10 +17,14 @@ namespace OledPrototype
         private const int DwmCloaked = 14;
         private readonly List<Window> windows = new List<Window>();
         internal int Count { get { return windows.Count; } }
+        internal readonly int InteractionVersion;
 
-        internal static WindowLayoutSnapshot Capture()
+        private WindowLayoutSnapshot(int interactionVersion)
+        { InteractionVersion = interactionVersion; }
+
+        internal static WindowLayoutSnapshot Capture(int interactionVersion = 0)
         {
-            var layout = new WindowLayoutSnapshot();
+            var layout = new WindowLayoutSnapshot(interactionVersion);
             IntPtr prior = SetThreadDpiAwarenessContext(new IntPtr(-4)); // Per-monitor aware v2
             if (prior == IntPtr.Zero) return layout;
             try {
@@ -75,7 +79,7 @@ namespace OledPrototype
                 // Pixel bounds preserve snapped and ordinary windows without
                 // changing activation, z-order, or converting workspace coordinates.
                 return saved.Bounds.HasArea && !bounds.Matches(saved.Bounds) &&
-                    CanMove(saved, stillCurrent) &&
+                    CanMoveUnchanged(saved, current, bounds, stillCurrent) &&
                     SetWindowPos(saved.Handle, IntPtr.Zero, saved.Bounds.Left, saved.Bounds.Top,
                         saved.Bounds.Right - saved.Bounds.Left, saved.Bounds.Bottom - saved.Bounds.Top,
                         NoActivate | NoZOrder | NoOwnerZOrder);
@@ -83,7 +87,7 @@ namespace OledPrototype
             if (desired.Show == current.Show && desired.Normal.Matches(current.Normal) &&
                 (desired.Flags & RestoreToMaximized) == (current.Flags & RestoreToMaximized) &&
                 (desired.Show == ShowMinimized || bounds.Matches(saved.Bounds))) return false;
-            if (!CanMove(saved, stillCurrent)) return false;
+            if (!CanMoveUnchanged(saved, current, bounds, stillCurrent)) return false;
             desired.Flags &= RestoreToMaximized;
             if (desired.Show == ShowMinimized) desired.Show = MinimizeNoActivate;
             else if (desired.Show == ShowNormal) desired.Show = ShowNoActivate;
@@ -104,6 +108,18 @@ namespace OledPrototype
             if (desired.Show == ShowMaximized && restored && foreground != IntPtr.Zero && foreground != saved.Handle &&
                 stillCurrent() && GetForegroundWindow() == saved.Handle) SetForegroundWindow(foreground);
             return restored;
+        }
+
+        private static bool CanMoveUnchanged(Window saved, Placement observed, Rect bounds, Func<bool> stillCurrent)
+        {
+            if (!CanMove(saved, stillCurrent)) return false;
+            // A window can move or resize while its thread answers the probe.
+            var current = Placement.Create();
+            Rect currentBounds;
+            return GetWindowPlacement(saved.Handle, ref current) && GetWindowRect(saved.Handle, out currentBounds) &&
+                current.Show == observed.Show && current.Normal.Matches(observed.Normal) &&
+                (current.Flags & RestoreToMaximized) == (observed.Flags & RestoreToMaximized) &&
+                currentBounds.Matches(bounds) && stillCurrent();
         }
 
         private static bool CanMove(Window saved, Func<bool> stillCurrent)

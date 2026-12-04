@@ -729,6 +729,7 @@ namespace ScreenOffTray.Tests
             typeof(OledSession).GetField("sceneVersion",flags).SetValue(session,(Func<long>)(()=>0));
             typeof(OledSession).GetField("clock",flags).SetValue(session,System.Diagnostics.Stopwatch.StartNew());
             typeof(OledSession).GetField("exitNotifications",flags).SetValue(session,new ExitNotifications());
+            typeof(OledSession).GetField("windowRestore",flags).SetValue(session,new WindowRestoreQueue());
             var preparation=typeof(OledSession).GetField("preparation",flags);
             var drain=typeof(OledSession).GetMethod("DrainHeldInput",flags);
             Func<long,bool,bool> drainInput=(now,up)=>(bool)drain.Invoke(session,new object[]{now,up});
@@ -848,6 +849,26 @@ namespace ScreenOffTray.Tests
             try{restoreFailure.UpdateAsync(()=>values["form"]=99).GetAwaiter().GetResult();throw new Exception("restore failure not observed");}catch(AggregateException error){Check(error.InnerExceptions.Count==2,"memory-restore failure remains an explicit unsafe rollback result");}
         }
 
+        private static void WindowRestoreYieldsToDeliveredInput()
+        {
+            var queue = new WindowRestoreQueue();
+            var gate = new InputGate();
+            int snapshotVersion = queue.InteractionVersion;
+            gate.StartOff(0, null);
+            var wake = gate.Handle(InputKind.ButtonDown, 257, false, 4000);
+            queue.ObserveInput(InputKind.ButtonDown, wake.Block);
+            gate.MarkDisplayOn(4500);
+            var release = gate.Handle(InputKind.ButtonUp, 257, false, 4600);
+            queue.ObserveInput(InputKind.ButtonUp, release.Block);
+            queue.ObserveInput(InputKind.Move, false);
+            Check(wake.Block && wake.RequestWake && release.Block && queue.InteractionVersion == snapshotVersion,
+                "a consumed wake pair and pointer movement keep the window snapshot eligible");
+            var drag = gate.Handle(InputKind.ButtonDown, 257, false, 4700);
+            queue.ObserveInput(InputKind.ButtonDown, drag.Block);
+            Check(!drag.Block && queue.InteractionVersion != snapshotVersion,
+                "the next delivered click invalidates queued or in-flight window restoration");
+        }
+
         private static void LatestWindowRestoreIsKept()
         {
             var queue = new WindowRestoreQueue();
@@ -874,7 +895,7 @@ namespace ScreenOffTray.Tests
                 MediaRetry();ExitBarrier(); Writer(); Hotkeys(); UnexpectedOutput();
                 UntrustedPhysicalHandbackRequiresStableRead(); PhysicalHandbackChecksForLateDisplayChanges();
                 PhysicalHandbackPreservesTheLocalWakeWindow(); ExternalOutputIsRecheckedReadOnly(); TrustedDisplayScenes();
-                LatestWindowRestoreIsKept();
+                LatestWindowRestoreIsKept(); WindowRestoreYieldsToDeliveredInput();
                 ReuseVerifiedDisplayReturn(false); ReuseVerifiedDisplayReturn(true);
                 var source=new AudioSnapshot{Known=true,Sources=new[]{new AudioSource{ExePath=@"C:\app.exe",DisplayName="App",ProcessIds=new[]{42}}}};
                 var options=new PlaybackOptions{WhitelistPaths=new[]{@"C:\app.exe"}};

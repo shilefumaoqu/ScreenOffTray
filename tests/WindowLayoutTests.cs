@@ -27,9 +27,10 @@ internal static class WindowLayoutTests
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             RunCases();
-            RunAcrossDisplays();
+            bool acrossDisplays = RunAcrossDisplays();
             File.WriteAllText(Path.Combine(output, "result.txt"),
-                "PASS " + assertions + " assertions; isolated desktop; owned test window only");
+                "PASS " + assertions + " assertions; isolated desktop; owned test window only" +
+                Environment.NewLine + (acrossDisplays ? "PASS two-display placement" : "SKIP two-display placement: fewer than two displays"));
             return 0;
         } catch (Exception error) {
             File.WriteAllText(Path.Combine(output, "failure.txt"), error.ToString());
@@ -39,7 +40,7 @@ internal static class WindowLayoutTests
 
     private static void RunCases()
     {
-        var window = new Form {
+        var window = new MoveOnProbeForm {
             Text = "ScreenOffTray WindowLayout fixture",
             StartPosition = FormStartPosition.Manual,
             ShowInTaskbar = true,
@@ -66,6 +67,13 @@ internal static class WindowLayoutTests
         ordinary.Restore(delegate { return false; });
         Pump();
         Check(GetBounds(handle) == cancelledPosition, "stillCurrent=false left the window untouched");
+
+        Rectangle userPosition = new Rectangle(original.X + 122, original.Y + 42,
+            original.Width + 21, original.Height + 17);
+        window.OnProbe = () => Move(handle, userPosition);
+        ordinary.Restore(() => true);
+        Check(window.OnProbe == null && GetBounds(handle) == userPosition,
+            "a move during the window responsiveness probe has priority over the old snapshot");
 
         WindowLayoutSnapshot unchanged = WindowLayoutSnapshot.Capture();
         Rectangle beforeNoChange = GetBounds(handle);
@@ -119,10 +127,10 @@ internal static class WindowLayoutTests
         Check(true, "child process is on its owned private desktop");
     }
 
-    private static void RunAcrossDisplays()
+    private static bool RunAcrossDisplays()
     {
         Screen[] screens = Screen.AllScreens;
-        if (screens.Length < 2) return;
+        if (screens.Length < 2) return false;
         Rectangle firstArea = screens[0].WorkingArea, secondArea = screens[1].WorkingArea;
         var firstBounds = new Rectangle(firstArea.Left + 40, firstArea.Top + 50, 420, 265);
         var secondBounds = new Rectangle(secondArea.Left + 65, secondArea.Top + 67, 480, 290);
@@ -161,6 +169,21 @@ internal static class WindowLayoutTests
                 Screen.FromHandle(firstHandle).DeviceName == firstDisplay, "maximized window did not return to its original display");
             Check(GetNormalBounds(firstHandle) == restoredBounds,
                 "maximized window normal bounds, expected " + restoredBounds + ", actual " + GetNormalBounds(firstHandle));
+        }
+        return true;
+    }
+
+    private sealed class MoveOnProbeForm : Form
+    {
+        internal Action OnProbe;
+        protected override void WndProc(ref Message message)
+        {
+            if (message.Msg == 0 && OnProbe != null) {
+                Action move = OnProbe;
+                OnProbe = null;
+                move();
+            }
+            base.WndProc(ref message);
         }
     }
 
