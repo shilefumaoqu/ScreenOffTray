@@ -49,22 +49,23 @@ namespace OledPrototype
             } finally { SetThreadDpiAwarenessContext(prior); }
         }
 
-        internal int Restore(Func<bool> stillCurrent)
+        internal int Restore(Func<bool> layoutIsCurrent, Func<bool> interactionIsCurrent = null)
         {
-            if (windows.Count == 0 || !stillCurrent()) return 0;
+            Func<bool> canStart = () => layoutIsCurrent() && (interactionIsCurrent == null || interactionIsCurrent());
+            if (windows.Count == 0 || !canStart()) return 0;
             IntPtr prior = SetThreadDpiAwarenessContext(new IntPtr(-4));
             if (prior == IntPtr.Zero) return 0;
             try {
                 int submitted = 0;
                 foreach (Window window in windows) {
-                    if (!stillCurrent()) break;
-                    if (RestoreWindow(window, stillCurrent)) submitted++;
+                    if (!canStart()) break;
+                    if (RestoreWindow(window, canStart, layoutIsCurrent)) submitted++;
                 }
                 return submitted;
             } finally { SetThreadDpiAwarenessContext(prior); }
         }
 
-        private static bool RestoreWindow(Window saved, Func<bool> stillCurrent)
+        private static bool RestoreWindow(Window saved, Func<bool> canStart, Func<bool> layoutIsCurrent)
         {
             if (!IsWindowVisible(saved.Handle) || !IsSameWindow(saved)) return false;
             int cloaked;
@@ -79,7 +80,7 @@ namespace OledPrototype
                 // Pixel bounds preserve snapped and ordinary windows without
                 // changing activation, z-order, or converting workspace coordinates.
                 return saved.Bounds.HasArea && !bounds.Matches(saved.Bounds) &&
-                    CanMoveUnchanged(saved, current, bounds, stillCurrent) &&
+                    CanMoveUnchanged(saved, current, bounds, canStart) &&
                     SetWindowPos(saved.Handle, IntPtr.Zero, saved.Bounds.Left, saved.Bounds.Top,
                         saved.Bounds.Right - saved.Bounds.Left, saved.Bounds.Bottom - saved.Bounds.Top,
                         NoActivate | NoZOrder | NoOwnerZOrder);
@@ -87,7 +88,7 @@ namespace OledPrototype
             if (desired.Show == current.Show && desired.Normal.Matches(current.Normal) &&
                 (desired.Flags & RestoreToMaximized) == (current.Flags & RestoreToMaximized) &&
                 (desired.Show == ShowMinimized || bounds.Matches(saved.Bounds))) return false;
-            if (!CanMoveUnchanged(saved, current, bounds, stillCurrent)) return false;
+            if (!CanMoveUnchanged(saved, current, bounds, canStart)) return false;
             desired.Flags &= RestoreToMaximized;
             if (desired.Show == ShowMinimized) desired.Show = MinimizeNoActivate;
             else if (desired.Show == ShowNormal) desired.Show = ShowNoActivate;
@@ -100,13 +101,19 @@ namespace OledPrototype
                     Placement normal = desired;
                     normal.Show = ShowNoActivate;
                     normal.Flags = 0;
-                    if (!SetWindowPlacement(saved.Handle, ref normal) || !CanMove(saved, stillCurrent)) return false;
+                    if (!SetWindowPlacement(saved.Handle, ref normal)) return false;
+                    // A new input cancels the next window. Complete the placement
+                    // already started if this window and display layout still agree.
+                    var relocated = Placement.Create();
+                    Rect relocatedBounds;
+                    if (!GetWindowPlacement(saved.Handle, ref relocated) || !GetWindowRect(saved.Handle, out relocatedBounds) ||
+                        !CanMoveUnchanged(saved, relocated, relocatedBounds, layoutIsCurrent)) return false;
                 }
             }
             IntPtr foreground = GetForegroundWindow();
             bool restored = SetWindowPlacement(saved.Handle, ref desired);
             if (desired.Show == ShowMaximized && restored && foreground != IntPtr.Zero && foreground != saved.Handle &&
-                stillCurrent() && GetForegroundWindow() == saved.Handle) SetForegroundWindow(foreground);
+                layoutIsCurrent() && GetForegroundWindow() == saved.Handle) SetForegroundWindow(foreground);
             return restored;
         }
 

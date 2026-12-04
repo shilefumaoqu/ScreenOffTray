@@ -91,6 +91,18 @@ internal static class WindowLayoutTests
         Check(window.WindowState == FormWindowState.Maximized, "maximized placement was restored");
 
         window.WindowState = FormWindowState.Normal;
+        Rectangle desktop = SystemInformation.VirtualScreen;
+        Move(handle, new Rectangle(desktop.Right + 40, desktop.Bottom + 40, original.Width, original.Height));
+        Check(MonitorFromWindow(handle, 0) == IntPtr.Zero,
+            "an out-of-bounds window requires relocation before maximizing even on a single display");
+        bool deliveredInput = false;
+        window.OnProbe = () => { window.OnProbe = () => { deliveredInput = true; }; };
+        maximized.Restore(() => true, () => !deliveredInput);
+        Pump();
+        Check(deliveredInput && window.WindowState == FormWindowState.Maximized,
+            "input during the second probe leaves the current window maximized");
+
+        window.WindowState = FormWindowState.Normal;
         PumpUntil(delegate { return window.WindowState == FormWindowState.Normal; }, "window did not return to normal state");
         WindowLayoutSnapshot normal = WindowLayoutSnapshot.Capture();
         window.WindowState = FormWindowState.Minimized;
@@ -245,6 +257,7 @@ internal static class WindowLayoutTests
 
     [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] private static extern IntPtr GetThreadDesktop(uint threadId);
+    [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
     [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool GetUserObjectInformation(IntPtr handle, int index, StringBuilder value, int length, out int needed);

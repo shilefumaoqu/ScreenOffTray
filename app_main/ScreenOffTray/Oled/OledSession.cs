@@ -729,11 +729,11 @@ namespace OledPrototype
             if (restoredScene.HasValue && layout != null) {
                 long topology = restoredScene.Value.TopologyVersion, operation = displayVersion;
                 windowRestore.Enqueue(delegate {
-                    Func<bool> current = () => topology == sceneVersion() &&
-                        operation == System.Threading.Volatile.Read(ref displayVersion) &&
-                        layout.InteractionVersion == windowRestore.InteractionVersion;
-                    if (!current()) return;
-                    int submitted = layout.Restore(current);
+                    Func<bool> currentLayout = () => topology == sceneVersion() &&
+                        operation == System.Threading.Volatile.Read(ref displayVersion);
+                    Func<bool> currentInteraction = () => layout.InteractionVersion == windowRestore.InteractionVersion;
+                    if (!currentLayout() || !currentInteraction()) return;
+                    int submitted = layout.Restore(currentLayout, currentInteraction);
                     Program.Log("window_layout_restore; captured=" + layout.Count + "; submitted=" + submitted);
                 });
             }
