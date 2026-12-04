@@ -27,6 +27,14 @@ namespace OledPrototype
             : base(operation + ": Windows error " + ErrorCode + " (" + new Win32Exception(ErrorCode).Message + ")") { }
     }
 
+    internal class DisplayConfigNotReadyException : InvalidOperationException
+    {
+        internal DisplayConfigNotReadyException(string message) : base(message) { }
+
+        internal static bool IsTemporaryError(int error)
+        { return error == 21 || error == 122 || error == 1167; }
+    }
+
     // Windows CCD backend. Construction and the pure helpers have no native side
     // effects. Prepare uses queries + VALIDATE only; TurnOff/Restore/Recover are
     // the explicit, display-changing entry points. No database flags are used.
@@ -1399,7 +1407,7 @@ namespace OledPrototype
                 Array.Resize(ref modeArray, (int)modes);
                 return new Snapshot { Paths = pathArray, Modes = modeArray };
             }
-            throw new InvalidOperationException("显示拓扑持续变化：buffer不足(122)，三次探测仍未稳定，请稍后重新准备。");
+            throw new DisplayConfigNotReadyException("显示拓扑持续变化：buffer不足(122)，三次探测仍未稳定，请稍后重新准备。");
         }
 
         private static List<Route> ReadRoutes(Snapshot snapshot)
@@ -1419,9 +1427,16 @@ namespace OledPrototype
                     AdapterName adapter = new AdapterName();
                     adapter.Header = Header(4, Marshal.SizeOf(typeof(AdapterName)), path.Target.Adapter, 0);
                     int adapterError = Native.GetAdapterName(ref adapter);
-                    if (strict && (targetError != 0 || adapterError != 0))
-                        throw new InvalidOperationException("读取可用显示设备身份失败：" + key +
-                            "; TargetName=" + Error(targetError) + "; AdapterName=" + Error(adapterError));
+                    if (strict && (targetError != 0 || adapterError != 0)) {
+                        string reason = "读取可用显示设备身份失败：" + key +
+                            "; TargetName=" + Error(targetError) + "; AdapterName=" + Error(adapterError);
+                        if (targetError == DisplayConfigAccessDeniedException.ErrorCode || adapterError == DisplayConfigAccessDeniedException.ErrorCode)
+                            throw new DisplayConfigAccessDeniedException(reason);
+                        if ((targetError == 0 || DisplayConfigNotReadyException.IsTemporaryError(targetError)) &&
+                            (adapterError == 0 || DisplayConfigNotReadyException.IsTemporaryError(adapterError)))
+                            throw new DisplayConfigNotReadyException(reason);
+                        throw new InvalidOperationException(reason);
+                    }
                     name = new DisplayTarget {
                         Name = targetError == 0 ? target.FriendlyName : "不可用target，身份读取失败：" + Error(targetError),
                         DevicePath = targetError == 0 ? target.DevicePath : String.Empty,
@@ -1477,7 +1492,9 @@ namespace OledPrototype
         private static Exception NativeError(string action, int error)
         {
             if (error == DisplayConfigAccessDeniedException.ErrorCode) return new DisplayConfigAccessDeniedException(action);
-            return new InvalidOperationException(action + "失败：" + Error(error));
+            string reason = action + "失败：" + Error(error);
+            if (DisplayConfigNotReadyException.IsTemporaryError(error)) return new DisplayConfigNotReadyException(reason);
+            return new InvalidOperationException(reason);
         }
 
         private static string Error(int code) { return code + " (" + new Win32Exception(code).Message + ")"; }

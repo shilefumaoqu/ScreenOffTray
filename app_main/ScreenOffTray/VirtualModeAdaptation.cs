@@ -5,10 +5,8 @@ using OledPrototype;
 
 namespace ScreenOffTray
 {
-    // Only explicit enumeration/device-start gaps are retryable, and only in
-    // the bounded post-restart loop. Permission, configuration and identity
-    // errors retain their original types and fail immediately.
-    internal sealed class VirtualModeNotReadyException : InvalidOperationException
+    // The post-restart loop retries only explicit virtual-device readiness gaps.
+    internal sealed class VirtualModeNotReadyException : DisplayConfigNotReadyException
     {
         internal VirtualModeNotReadyException(string message) : base(message) { }
         internal static Exception CcdError(string operation, params int[] errors)
@@ -18,7 +16,7 @@ namespace ScreenOffTray
             bool temporary = false;
             foreach (int error in errors) {
                 if (error == 0) continue;
-                if (error != 21 && error != 122 && error != 1167) return new InvalidOperationException(operation + ": " + error);
+                if (!IsTemporaryError(error)) return new InvalidOperationException(operation + ": " + error);
                 temporary = true;
             }
             return temporary ? (Exception)new VirtualModeNotReadyException(operation + ": display enumeration is not ready.") : new InvalidOperationException(operation);

@@ -1159,6 +1159,107 @@ namespace ScreenOffTray.Tests {
    }
   }
 
+  static void TemporaryDesktopProbeFailureRecovers()
+  {
+   foreach (int code in new[] { 21, 1167 }) {
+    var temporary = DisplaySetupResult.ForDesktopProbeFailure(
+     VirtualModeNotReadyException.CcdError("Cannot verify display identity", code), 2);
+    Check(!temporary.SceneObserved && temporary.DesktopReadOnly && !temporary.DesktopAccessDenied &&
+     !temporary.Compatible && temporary.PhysicalCount == 2,
+     "identity lookup CCD error " + code + " is a temporary unread desktop scene");
+   }
+
+   var unsupported = DisplaySetupResult.ForDesktopProbeFailure(
+    VirtualModeNotReadyException.CcdError("GetDisplayConfigBufferSizes", 50), 2);
+   var externalOutput = DisplaySetupResult.ForDesktopProbeFailure(
+    new InvalidOperationException("存在活动的远程或其他输出 / A remote or other output is active."), 2);
+   Check(unsupported.SceneObserved && externalOutput.SceneObserved,
+    "unsupported CCD errors and external-output failures remain observed scenes");
+   var sharedBackendTemporary = DisplaySetupResult.ForDesktopProbeFailure(
+    new DisplayConfigNotReadyException("CCD access remained temporarily unstable."), 2);
+   Check(!sharedBackendTemporary.SceneObserved && sharedBackendTemporary.DesktopReadOnly &&
+    !sharedBackendTemporary.Compatible && sharedBackendTemporary.PhysicalCount == 2,
+    "the shared-backend temporary exception remains an unread, read-only desktop result");
+
+   var clock = new Clock();
+   var callbacks = new ConcurrentQueue<Action>();
+   var evidence = new Evidence { Value = new DisplayEvidence() };
+   var normal = new DisplaySetupResult {
+    Profile = DisplayReadinessPolicy.MultiProfilePrefix + "temporary-recovery", DesktopReadOnly = true,
+    MultiScreenTrial = true, MultiScreenReady = true, Compatible = true, SceneObserved = true,
+    PhysicalOnly = true, PhysicalCount = 2
+   };
+   Exception failure = new DisplayConfigNotReadyException("CCD access remained temporarily unstable.");
+   int probes = 0;
+   using (var state = new DisplaySetupState(a => callbacks.Enqueue(a), evidence,
+    () => { throw new Exception("No display writes"); }, () => {
+     Interlocked.Increment(ref probes);
+     if (failure != null) return DisplaySetupResult.ForDesktopProbeFailure(failure, 2);
+     return normal;
+    }, clock, new Scheduler())) {
+    state.Recheck();
+    Pump(callbacks, () => state.HasSettledResult);
+    Check(probes == 1 && !state.IsReady && !state.Result.SceneObserved &&
+     state.Result.DesktopReadOnly && state.CanRecheck,
+     "a shared-backend temporary failure pauses readiness while retaining a retryable result");
+
+    clock.Now = 4999;
+    state.CheckSettlingScene();
+    Check(probes == 1, "temporary probe retry waits the full five-second interval");
+    failure = null;
+    clock.Now = 5000;
+    state.CheckSettlingScene();
+    Pump(callbacks, () => state.HasSettledResult && probes == 2);
+    Check(!state.IsReady, "one successful probe after an identity failure is not enough for readiness");
+    clock.Now = 7000;
+    state.CheckSettlingScene();
+    Pump(callbacks, () => state.IsReady);
+    Check(probes == 3 && state.IsReady,
+     "two stable successful probes restore readiness without a topology event");
+   }
+
+   clock = new Clock();
+   callbacks = new ConcurrentQueue<Action>();
+   evidence = new Evidence { Value = new DisplayEvidence() };
+   failure = VirtualModeNotReadyException.CcdError("Cannot verify display identity", 1167);
+   probes = 0;
+   using (var state = new DisplaySetupState(a => callbacks.Enqueue(a), evidence,
+    () => { throw new Exception("No display writes"); }, () => {
+     Interlocked.Increment(ref probes);
+     return DisplaySetupResult.ForDesktopProbeFailure(failure, 2);
+    }, clock, new Scheduler())) {
+    state.Recheck();
+    Pump(callbacks, () => state.HasSettledResult);
+    for (clock.Now = 5000; clock.Now <= 30000; clock.Now += 5000) {
+     state.CheckSettlingScene();
+     Pump(callbacks, () => !state.Checking && state.HasSettledResult);
+    }
+    Check(probes == 7 && !state.IsReady && !state.Checking,
+     "persistent identity failures are retried only within the thirty-second transition window");
+    clock.Now = 35000;
+    state.CheckSettlingScene();
+    Check(probes == 7 && !state.Checking,
+     "a persistent temporary failure stops automatic retries after the transition window");
+   }
+
+   clock = new Clock();
+   callbacks = new ConcurrentQueue<Action>();
+   evidence = new Evidence { Value = new DisplayEvidence() };
+   probes = 0;
+   using (var state = new DisplaySetupState(a => callbacks.Enqueue(a), evidence,
+    () => { throw new Exception("No display writes"); }, () => {
+     Interlocked.Increment(ref probes);
+     return unsupported;
+    }, clock, new Scheduler())) {
+    state.Recheck();
+    Pump(callbacks, () => state.HasSettledResult);
+    clock.Now = 5000;
+    state.CheckSettlingScene();
+    Check(probes == 1 && state.HasSettledResult,
+     "a confirmed unsupported CCD error does not schedule an automatic retry");
+   }
+  }
+
   static int InspectDesktop() {
    var before = new AutoSetupNative().Capture();
    var result = DisplaySetupProbe.Probe();
@@ -1176,6 +1277,7 @@ namespace ScreenOffTray.Tests {
   static int Main(string[] args){try{
    if (args.Length == 1 && args[0] == "--inspect-desktop") return InspectDesktop();
    DisplaySessionAccessRecovers();
+   TemporaryDesktopProbeFailureRecovers();
    DesktopDetachPreservesPhysicalOutputs();
    DetachRecoversOnlyItsOwnIntermediateOutput();
    SingleDesktopReadinessNeedsNoSavedDpi();

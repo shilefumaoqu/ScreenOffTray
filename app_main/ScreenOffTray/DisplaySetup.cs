@@ -26,8 +26,24 @@ namespace ScreenOffTray
         internal uint PhysicalWidth, PhysicalHeight, PhysicalDpi, VirtualWidth, VirtualHeight, VirtualDpi;
         internal string RequiredResolution = "";
         internal bool PreparationBlocked { get { return VirtualModeMissing || MetricsUnavailable; } }
+        internal bool SceneReadIncomplete { get { return !SceneObserved && String.IsNullOrEmpty(Profile); } }
         internal DateTime CheckedUtc = DateTime.UtcNow;
         internal string Detail(bool english) { return english ? En : Zh; }
+
+        internal static DisplaySetupResult ForDesktopProbeFailure(Exception failure, int physicalCount)
+        {
+            var accessDenied = failure as DisplayConfigAccessDeniedException;
+            if (accessDenied != null) return ForAccessDenied(accessDenied, physicalCount);
+
+            string reason = failure.GetBaseException().Message;
+            return new DisplaySetupResult {
+                DesktopReadOnly = true, SceneObserved = !(failure is DisplayConfigNotReadyException), SceneUnusable = true,
+                MultiScreenTrial = physicalCount > 1, PhysicalCount = physicalCount,
+                Zh = "显示预检未通过，关屏已暂停。\r\n" + reason,
+                En = "Display preflight failed. Screen-off is paused.\r\n" + reason,
+                Diagnostics = failure.ToString()
+            };
+        }
 
         internal static DisplaySetupResult ForAccessDenied(DisplayConfigAccessDeniedException failure, int physicalCount = 0)
         {
@@ -178,10 +194,12 @@ namespace ScreenOffTray
         internal bool SceneUntrusted { get { return ScenePaused && HasCurrentResult && !MatchesTrustedScene(Result); } }
         internal bool SceneSettling { get { return !disposed && sceneNotificationsAvailable &&
             (ScenePaused || (Result != null && (Result.DesktopReadOnly || Result.MultiScreenTrial) && !ready && nextSceneCheck >= 0)) &&
-            !Preparing && !recoveryUnresolved && !queryTimedOut && !SceneUntrusted && !DesktopAccessDenied &&
+            !Preparing && !recoveryUnresolved && !queryTimedOut && !SceneUntrusted && !DesktopSceneReadIncomplete &&
             (checking || nextSceneCheck >= 0); } }
         private bool HasCurrentResult { get { return !disposed && !Preparing && Result != null && settledGeneration == generation; } }
         internal bool HasSettledResult { get { return HasCurrentResult && !checking; } }
+        private bool DesktopSceneReadIncomplete { get { return HasSettledResult && settledTopologyVersion == TopologyVersion &&
+            Result.DesktopReadOnly && Result.SceneReadIncomplete; } }
         internal bool DesktopAccessDenied { get { return HasSettledResult && settledTopologyVersion == TopologyVersion && Result.DesktopAccessDenied; } }
         internal DisplaySetupResult SettledScene
         {
@@ -276,7 +294,7 @@ namespace ScreenOffTray
         {
             if (!sceneNotificationsAvailable || nextSceneCheck < 0) return;
             long now = autoClock.Milliseconds;
-            if (DesktopAccessDenied && now > transitionUntil) {
+            if (DesktopSceneReadIncomplete && now > transitionUntil) {
                 nextSceneCheck = -1;
                 return;
             }
@@ -433,8 +451,8 @@ namespace ScreenOffTray
         internal void RecheckRequested()
         {
             // A click is a fresh probe. It need not wait for the next scheduled
-            // retry after access was denied, even when no topology event fired.
-            if (DesktopAccessDenied && CanRecheck) nextSceneCheck = -1;
+            // retry when Windows could not report a complete display scene.
+            if (DesktopSceneReadIncomplete && CanRecheck) nextSceneCheck = -1;
             Recheck();
         }
 
@@ -456,7 +474,7 @@ namespace ScreenOffTray
                 if (!DisplayReadinessPolicy.CanCompleteDesktop(result)) {
                     matchingSince = -1;
                     readOnlyDesktopCandidate = "";
-                    if (result.DesktopAccessDenied && now + RetryMilliseconds <= transitionUntil)
+                    if (result.SceneReadIncomplete && now + RetryMilliseconds <= transitionUntil)
                         nextSceneCheck = now + RetryMilliseconds;
                     return;
                 }
@@ -482,7 +500,7 @@ namespace ScreenOffTray
             if (!MatchesTrustedScene(result)) {
                 ready = false;
                 matchingSince = -1;
-                if (!result.SceneObserved && String.IsNullOrEmpty(result.Profile) && now + RetryMilliseconds <= transitionUntil)
+                if (result.SceneReadIncomplete && now + RetryMilliseconds <= transitionUntil)
                     nextSceneCheck = now + RetryMilliseconds;
                 return;
             }
@@ -1946,7 +1964,7 @@ namespace ScreenOffTray
                 if (Topology(outputs) != Topology(final) ||
                     finalVirtuals.Count != 1 ||
                     ReadDesktopProfile(final.FindAll(o => o.Active && o.Physical), finalVirtuals[0]) != profile)
-                    throw new InvalidOperationException("只读核验期间显示配置变化 / Display changed during read-only validation.");
+                    throw new DisplayConfigNotReadyException("只读核验期间显示配置变化 / Display changed during read-only validation.");
                 return new DisplaySetupResult {
                     Profile = profile, DesktopReadOnly = true, PhysicalOnly = !vdd.Active,
                     ManagedDisplayActive = vdd.Active, Compatible = !vdd.Active, SceneObserved = true,
@@ -1956,14 +1974,8 @@ namespace ScreenOffTray
                         count + " physical display(s) passed strict read-only validation. The virtual display uses its current scale.",
                     Diagnostics = (vdd.Active ? "detach" : "screen_off_and_restore") + "_strict_validation=passed; profile=" + profile
                 };
-            } catch (DisplayConfigAccessDeniedException ex) {
-                return DisplaySetupResult.ForAccessDenied(ex, count);
             } catch (Exception ex) {
-                var result = UnusableScene("显示预检未通过，关屏已暂停。\r\n" + ex.GetBaseException().Message,
-                    "Display preflight failed. Screen-off is paused.\r\n" + ex.GetBaseException().Message);
-                result.DesktopReadOnly = true; result.MultiScreenTrial = count > 1; result.PhysicalCount = count;
-                result.Diagnostics = ex.ToString();
-                return result;
+                return DisplaySetupResult.ForDesktopProbeFailure(ex, count);
             } finally { SetThreadDpiAwarenessContext(prior); }
         }
 
@@ -2148,7 +2160,8 @@ namespace ScreenOffTray
             int error = 122;
             for (int i = 0; i < 3 && error == 122; i++) {
                 error = GetDisplayConfigBufferSizes(flags, out pc, out mc);
-                if (error != 0) continue;
+                if (error == 122) continue;
+                if (error != 0) throw VirtualModeNotReadyException.CcdError("GetDisplayConfigBufferSizes", error);
                 if (!DisplayBackend.IsQueryBufferWithinLimits(DisplayBackend.QueryAll, pc, mc))
                     throw new InvalidOperationException("显示配置规模超限 / Display topology is too large.");
                 if (buffers.Paths == null || buffers.Paths.Length != pc) buffers.Paths = new DisplayBackend.PathInfo[pc];
