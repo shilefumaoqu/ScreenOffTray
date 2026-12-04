@@ -7,7 +7,7 @@
 - **需要时才补分辨率。** 正常显示检查自动进行。单屏确实缺少所需虚拟分辨率时才显示「一键准备」。对可写配置补齐模式后，程序会自动复检。受保护的配置由配置所有者处理。
 - **可从 0.3.0 软件内升级。** 在「关于 → 检查更新」下载并校验安装包，再点击「保存并重启更新」。普通升级保留设置并复用现有可用驱动。
 
-实机验证覆盖单屏只读预检和虚拟模式读取。缺模式写入、驱动重载和新增的双屏回位场景通过隔离测试验证。详见 [PR #26](https://github.com/shilefumaoqu/ScreenOffTray/pull/26) 和 [验证记录](docs/版本验证.md)。
+实机验证覆盖单屏只读预检和虚拟模式读取。隔离测试覆盖缺模式写入、驱动重载和窗口回位的输入保护。本轮跳过了实机双屏窗口回位。详见 [PR #26](https://github.com/shilefumaoqu/ScreenOffTray/pull/26) 和 [验证记录](docs/版本验证.md)。
 
 ## English
 
@@ -16,7 +16,7 @@
 - **Add missing resolutions on demand.** Routine checks run automatically. A verified single-display setup shows Prepare only when the required virtual resolution is missing. The app rechecks after the resolution is added to a writable configuration. Protected configurations remain under their owner’s control.
 - **Update from 0.3.0 in the app.** Open About → Check for updates. Download and verify the installer, then choose Save and restart to update. Routine upgrades retain settings and reuse a working driver.
 
-Live checks covered single-display preflight and read-only virtual mode enumeration. Isolated fixtures covered missing-mode writes, device reload and the new dual-display return scenarios. See [PR #26](https://github.com/shilefumaoqu/ScreenOffTray/pull/26) and the [validation notes](docs/版本验证.md).
+Live checks covered single-display preflight and read-only virtual mode enumeration. Isolated fixtures covered missing-mode writes, device reload and cancellation of pending window moves. Live dual-display window restoration was skipped. See [PR #26](https://github.com/shilefumaoqu/ScreenOffTray/pull/26) and the [validation notes](docs/版本验证.md).
 
 ---
 
