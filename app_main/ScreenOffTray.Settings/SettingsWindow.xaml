@@ -132,7 +132,7 @@
                   <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                     <Button x:Name="CancelPrepareButton" Style="{StaticResource SecondaryButton}" Content="取消准备" Visibility="Collapsed" Margin="0,0,8,0" Click="OnCancelPrepare"/>
                     <Button x:Name="DisplaySettingsButton" Style="{StaticResource LinkButton}" Content="显示设置" Margin="0,0,10,0" Click="OnDisplaySettings"/>
-                    <Button x:Name="NoticeAction" Style="{StaticResource SecondaryButton}" Content="一键准备" Click="OnPrepareClick"/>
+                    <Button x:Name="NoticeAction" Style="{StaticResource SecondaryButton}" Content="重新检查" Click="OnPrepareClick"/>
                   </StackPanel>
                   <StackPanel Grid.Row="1" Grid.ColumnSpan="3" Margin="34,10,0,0">
                     <Expander Header="诊断详情">
@@ -150,8 +150,8 @@
                   <Grid>
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                     <StackPanel VerticalAlignment="Center">
-                      <TextBlock Text="一键准备" FontSize="14" Foreground="{DynamicResource Text1}"/>
-                      <TextBlock Text="每次重新识别实体屏与虚拟屏，并按需匹配缩放" FontSize="12" Foreground="{DynamicResource Text2}" Margin="0,3,0,0"/>
+                      <TextBlock Text="显示核验" FontSize="14" Foreground="{DynamicResource Text1}"/>
+                      <TextBlock Text="核验实体屏布局与关屏恢复计划" FontSize="12" Foreground="{DynamicResource Text2}" Margin="0,3,0,0"/>
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                       <TextBlock x:Name="PrepareStateText" Text="已就绪" FontSize="12" Foreground="{DynamicResource Success}" Margin="0,0,12,0" VerticalAlignment="Center"/>

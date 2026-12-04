@@ -17,7 +17,7 @@ namespace ScreenOffTray
     internal sealed class DisplaySetupResult
     {
         internal string Profile = "", Zh, En, Diagnostics = "";
-        internal bool MatchingLive, PhysicalOnly, Compatible;
+        internal bool MatchingLive, PhysicalOnly, Compatible, DesktopReadOnly, ManagedDisplayActive;
         internal bool MultiScreenTrial, MultiScreenReady;
         internal int PhysicalCount;
         internal bool SceneObserved, SceneUnusable;
@@ -99,9 +99,13 @@ namespace ScreenOffTray
             if(queryTimedOut && Result!=null)return Result.Detail(english);
             if (WaitingForPreviousQuery) return english ? "Preparation cancelled. Waiting for the previous query to return before retrying. You may exit normally." : "准备已取消，等待上一次查询返回后才能重试；现在可以正常退出。";
             if (recoveryUnresolved) return english ? "Display recovery is unverified. Display off stays disabled; retain the details." : "显示恢复尚未确认，关屏保持停用。请展开并保留详情。";
+            if (Result != null && Result.DesktopReadOnly && (IsReady || Result.ManagedDisplayActive || Result.SceneUnusable)) return Result.Detail(english);
+            if (LastAutoOutcome != null && LastAutoOutcome.Success && LastAutoOutcome.Detached && Result == null)
+                return english ? "Virtual display removed. Verifying the physical desktop." : "虚拟屏已摘除，正在核验实体屏布局。";
             if (MultiScreenReady) return Result.Detail(english);
             if (Result != null && Result.MultiScreenTrial && Result.SceneUnusable) return Result.Detail(english);
             if (IsReady) return english ? "Ready and enabled. Only the physical display is active." : "准备完成，已启用。当前仅实体屏输出。";
+            if (SceneSettling) return ScenePauseDetail(english);
             if (ScenePaused) return ScenePauseDetail(english);
             if (checking) return english ? "Checking your displays. Please wait." : "正在检查显示配置，请稍候。";
             if (!String.IsNullOrEmpty(modeFailure)) return (english ? "Display adaptation did not complete; display off stays disabled.\r\n" : "显示适配未完成，关屏保持停用。\r\n") + modeFailure;
@@ -136,8 +140,8 @@ namespace ScreenOffTray
         private long queryId, queryStarted;
         private bool queryTimedOut, queryAwaiting;
         private string observedProfile, completedProfile;
-        private string multiScreenProfile, multiScreenCandidate;
-        private bool multiScreenReady;
+        private string readOnlyDesktopProfile, readOnlyDesktopCandidate;
+        private bool readOnlyDesktopReady;
         private DateTime observedUtc;
         internal DisplaySetupResult Result { get; private set; }
         internal event Action Changed;
@@ -150,18 +154,18 @@ namespace ScreenOffTray
         internal bool IsReady { get { return HasVerifiedProfile && !checking; } }
         internal bool Checking { get { return checking; } }
         internal long TopologyVersion { get { return Volatile.Read(ref sceneEpoch) >> 1; } }
-        private bool HasDualPreparationForCurrentScene
+        private bool HasReadOnlyPreparationForCurrentScene
         {
             get {
-                if (String.IsNullOrEmpty(multiScreenProfile)) return false;
-                return Result == null || Result.MultiScreenTrial || Result.SceneUnusable || String.IsNullOrEmpty(Result.Profile);
+                if (String.IsNullOrEmpty(readOnlyDesktopProfile)) return false;
+                return Result == null || Result.DesktopReadOnly || Result.MultiScreenTrial || Result.SceneUnusable || String.IsNullOrEmpty(Result.Profile);
             }
         }
-        internal bool HasTrustedPreparation { get { return HasDualPreparationForCurrentScene || (!String.IsNullOrEmpty(completedProfile) && completedProfile == observedProfile); } }
+        internal bool HasTrustedPreparation { get { return HasReadOnlyPreparationForCurrentScene || (!String.IsNullOrEmpty(completedProfile) && completedProfile == observedProfile); } }
         internal bool ScenePaused { get { return !sceneNotificationsAvailable || (HasTrustedPreparation && !HasVerifiedProfile); } }
         internal bool SceneUntrusted { get { return ScenePaused && HasCurrentResult && !MatchesTrustedScene(Result); } }
         internal bool SceneSettling { get { return !disposed && sceneNotificationsAvailable &&
-            (ScenePaused || (Result != null && Result.MultiScreenTrial && !ready && nextSceneCheck >= 0)) &&
+            (ScenePaused || (Result != null && (Result.DesktopReadOnly || Result.MultiScreenTrial) && !ready && nextSceneCheck >= 0)) &&
             !Preparing && !recoveryUnresolved && !queryTimedOut && !SceneUntrusted && (checking || nextSceneCheck >= 0); } }
         private bool HasCurrentResult { get { return !disposed && !Preparing && Result != null && settledGeneration == generation; } }
         internal bool HasSettledResult { get { return HasCurrentResult && !checking; } }
@@ -170,7 +174,7 @@ namespace ScreenOffTray
             get { return HasSettledResult && !SceneSettling && settledTopologyVersion == TopologyVersion ? Result : null; }
         }
         internal bool MultiScreenTrialScene { get { lock (autoSync) return Result != null && Result.MultiScreenTrial; } }
-        internal bool MultiScreenReady { get { return multiScreenReady && HasVerifiedProfile; } }
+        internal bool MultiScreenReady { get { return readOnlyDesktopReady && Result != null && Result.MultiScreenTrial && HasVerifiedProfile; } }
         // A read in flight does not replace a known failure in the same scene.
         internal bool HasPresentableResult { get { return !SceneSettling && (HasSettledResult || SceneUntrusted); } }
         internal bool CanComplete { get; private set; }
@@ -261,24 +265,24 @@ namespace ScreenOffTray
 
         private bool MatchesTrustedScene(DisplaySetupResult result)
         {
-            if (result != null && result.MultiScreenTrial)
-                return DisplayReadinessPolicy.CanCompleteMulti(result);
+            if (result != null && (result.DesktopReadOnly || result.MultiScreenTrial))
+                return DisplayReadinessPolicy.CanCompleteDesktop(result);
             return HasTrustedPreparation && DisplayReadinessPolicy.CanComplete(result, completedProfile, observedUtc, DateTime.UtcNow);
         }
 
-        internal string TrustedOffProfile { get { return multiScreenReady ? multiScreenProfile : completedProfile; } }
+        internal string TrustedOffProfile { get { return readOnlyDesktopReady ? readOnlyDesktopProfile : completedProfile; } }
 
         internal static bool MatchesOffScene(string expected, DisplaySetupResult result)
         {
             if (String.IsNullOrEmpty(expected) || result == null || result.Profile != expected || !result.Compatible) return false;
-            if (DisplayReadinessPolicy.IsMultiProfile(expected))
-                return DisplayReadinessPolicy.CanCompleteMulti(result);
+            if (result.DesktopReadOnly || DisplayReadinessPolicy.IsMultiProfile(expected))
+                return DisplayReadinessPolicy.CanCompleteDesktop(result);
             return result.PhysicalOnly;
         }
 
         internal Func<DisplaySetupResult> CaptureOffSceneCheck()
         {
-            string expected = multiScreenReady ? multiScreenProfile : completedProfile;
+            string expected = readOnlyDesktopReady ? readOnlyDesktopProfile : completedProfile;
             return delegate {
                 long version = TopologyVersion;
                 try {
@@ -297,7 +301,7 @@ namespace ScreenOffTray
             long version = proof.TopologyVersion;
             if (disposed || !sceneNotificationsAvailable || Preparing || checking || queryWorker.Occupied ||
                 recoveryUnresolved || version != TopologyVersion ||
-                result == null || !MatchesOffScene(result.MultiScreenTrial ? multiScreenProfile : completedProfile, result) ||
+                result == null || !MatchesOffScene((result.DesktopReadOnly || result.MultiScreenTrial) ? readOnlyDesktopProfile : completedProfile, result) ||
                 !MatchesTrustedScene(result))
                 return false;
             // A setup recheck can finish while the recovery guard is stopping.
@@ -312,8 +316,8 @@ namespace ScreenOffTray
             // Publish the stable return now and audit it once after the settling interval.
             ScheduleSceneTransition();
             queryTimedOut = false;
-            multiScreenReady = result.MultiScreenTrial;
-            multiScreenCandidate = multiScreenReady ? result.Profile : "";
+            readOnlyDesktopReady = result.DesktopReadOnly || result.MultiScreenTrial;
+            readOnlyDesktopCandidate = readOnlyDesktopReady ? result.Profile : "";
             Volatile.Write(ref verifiedTopologyVersion, version);
             ready = true;
             if (Changed != null) Changed();
@@ -331,11 +335,11 @@ namespace ScreenOffTray
             if (Result == null)
                 return english ? "Screen-off paused while the display layout is being verified." : "正在核验显示布局，关屏保持暂停。";
             if (String.IsNullOrEmpty(Result.Profile) || Result.PreparationBlocked) return Result.Detail(english);
-            if (Result.MultiScreenTrial && String.IsNullOrEmpty(multiScreenProfile))
+            if (Result.MultiScreenTrial && String.IsNullOrEmpty(readOnlyDesktopProfile))
                 return String.Format(english ? "Verifying the layout of {0} physical displays." : "正在核验 {0} 块实体屏的布局。", Result.PhysicalCount);
             if (!Result.PhysicalOnly)
                 return english ? "A virtual or additional display is active. Screen-off is paused until the original physical layout returns." : "检测到活动的虚拟屏或其他输出。请恢复原来的仅实体屏布局，关屏已暂停。";
-            string trusted = Result.MultiScreenTrial ? multiScreenProfile : completedProfile;
+            string trusted = (Result.DesktopReadOnly || Result.MultiScreenTrial) ? readOnlyDesktopProfile : completedProfile;
             if (Result.Profile != trusted)
                 return DisplayReadinessPolicy.DescribeChange(trusted, Result.Profile, english);
             return english ? "Display compatibility could not be verified. Screen-off is paused." : "当前显示兼容性未通过只读复检，关屏已暂停。";
@@ -408,24 +412,24 @@ namespace ScreenOffTray
         {
             if (!sceneNotificationsAvailable) return;
             long now = autoClock.Milliseconds;
-            if (result != null && result.MultiScreenTrial) {
-                bool alreadyVerified = multiScreenReady && ready &&
+            if (result != null && (result.DesktopReadOnly || result.MultiScreenTrial)) {
+                bool alreadyVerified = readOnlyDesktopReady && ready &&
                     Volatile.Read(ref verifiedTopologyVersion) == version &&
-                    !String.IsNullOrEmpty(multiScreenProfile) && result.Profile == multiScreenProfile;
+                    result.Profile == readOnlyDesktopProfile && DisplayReadinessPolicy.CanCompleteDesktop(result);
                 if (alreadyVerified) {
-                    multiScreenCandidate = multiScreenProfile;
+                    readOnlyDesktopCandidate = readOnlyDesktopProfile;
                     matchingSince = -1;
                     return;
                 }
-                multiScreenReady = false;
+                readOnlyDesktopReady = false;
                 ready = false;
-                if (!DisplayReadinessPolicy.CanCompleteMulti(result)) {
+                if (!DisplayReadinessPolicy.CanCompleteDesktop(result)) {
                     matchingSince = -1;
-                    multiScreenCandidate = "";
+                    readOnlyDesktopCandidate = "";
                     return;
                 }
-                if (matchingSince < 0 || matchingTopologyVersion != version || multiScreenCandidate != result.Profile) {
-                    multiScreenCandidate = result.Profile;
+                if (matchingSince < 0 || matchingTopologyVersion != version || readOnlyDesktopCandidate != result.Profile) {
+                    readOnlyDesktopCandidate = result.Profile;
                     matchingSince = now;
                     matchingTopologyVersion = version;
                 }
@@ -433,16 +437,16 @@ namespace ScreenOffTray
                     nextSceneCheck = matchingSince + StableMilliseconds;
                     return;
                 }
-                multiScreenProfile = result.Profile;
-                multiScreenCandidate = result.Profile;
+                readOnlyDesktopProfile = result.Profile;
+                readOnlyDesktopCandidate = result.Profile;
                 matchingSince = -1;
                 Volatile.Write(ref verifiedTopologyVersion, version);
-                multiScreenReady = true;
+                readOnlyDesktopReady = true;
                 ready = true;
                 return;
             }
-            multiScreenReady = false;
-            multiScreenCandidate = "";
+            readOnlyDesktopReady = false;
+            readOnlyDesktopCandidate = "";
             if (!MatchesTrustedScene(result)) {
                 ready = false;
                 matchingSince = -1;
@@ -522,7 +526,7 @@ namespace ScreenOffTray
             int token;
             lock (autoSync) {
                 if (Result != null && Result.MultiScreenTrial) return false;
-                if (!CanPrepareDisplay) return false;
+                if (!CanPrepareDisplay || (Result != null && Result.DesktopReadOnly)) return false;
                 ready = false; CanComplete = false; modeFailure = "";
                 observedProfile = completedProfile = "";
                 token = ++generation; settledGeneration = -1;
@@ -574,6 +578,12 @@ namespace ScreenOffTray
             return true;
         }
         internal bool AutoPrepare() { return AutoPrepare(null, null); }
+        internal bool TryDetachManagedDisplay(DisplaySetupResult scene, Func<AutomaticPreparationAdmission> checkAdmission)
+        {
+            if (scene == null || !scene.ManagedDisplayActive || checkAdmission == null) return false;
+            return AutoPrepare(null, null, scene, checkAdmission);
+        }
+
         internal bool TryPrepareAutomatically(DisplaySetupResult scene, Func<AutomaticPreparationAdmission> checkAdmission)
         {
             if (scene == null || scene.MultiScreenTrial || checkAdmission == null) return false;
@@ -587,12 +597,14 @@ namespace ScreenOffTray
             DisplayEvidence previous;
             long expectedTopology;
             bool automatic = automaticScene != null;
+            bool detach = automatic && automaticScene.ManagedDisplayActive;
             lock (autoSync) {
-                if ((Result != null && Result.MultiScreenTrial) || !CanPrepare) return false;
+                if (detach ? (!sceneNotificationsAvailable || !CanRecheck || !ReferenceEquals(automaticScene, SettledScene)) : !CanPrepare) return false;
                 expectedTopology = TopologyVersion;
-                if (automatic && (automaticScene.MultiScreenTrial || !CanPrepareDisplay || HasVerifiedProfile || !ReferenceEquals(automaticScene, SettledScene) ||
+                if (!detach && Result != null && Result.DesktopReadOnly) return false;
+                if (automatic && !detach && (automaticScene.MultiScreenTrial || !CanPrepareDisplay || HasVerifiedProfile || !ReferenceEquals(automaticScene, SettledScene) ||
                     !AutomaticDisplayPreparation.CanUseScene(automaticScene))) return false;
-                try { previous = evidence.Load(); }
+                try { previous = detach ? null : evidence.Load(); }
                 catch (Exception ex) { LastPreparationError = ex.Message; Diagnostics = ex.ToString(); return false; }
                 current = new AutoSetupAttempt(generation, autoClock, autoScheduler);
                 current.PreflightCancelled += delegate { EndPreflight(current); };
@@ -622,14 +634,14 @@ namespace ScreenOffTray
                         };
                         beforeFirstApply();
                     }
-                    IAutoSetupPlatform native = autoPlatform();
+                    IAutoSetupPlatform native = detach ? new AutoSetupNative(true) : autoPlatform();
                     if (automatic) {
                         automaticOriginal = native.Capture();
                         var confirmed = readOnlyProbe();
-                        if (!AutomaticDisplayPreparation.CanUseScene(confirmed) ||
+                        if ((detach ? confirmed == null || !confirmed.ManagedDisplayActive : !AutomaticDisplayPreparation.CanUseScene(confirmed)) ||
                             !AutomaticDisplayPreparation.SameScene(automaticScene, confirmed))
                             throw new OperationCanceledException("Could not confirm the same display configuration for automatic preparation.");
-                        DisplayBackend.VerifySnapshot(automaticOriginal, native.Capture());
+                        DisplayBackend.VerifySwitchSnapshot(automaticOriginal, native.Capture(), true);
                         beforeFirstApply();
                     }
                     if (requirement != null) native = new ModeCheckedAutoSetup(native, requirement, verifyMode);
@@ -756,7 +768,10 @@ namespace ScreenOffTray
                     autoAttemptFailed = !finished.Success || !dispatched; unsupportedPreparation = finished.Unsupported;
                     Diagnostics = finished.Diagnostics; LastPreparationError = finished.Error ?? "";
                     ready = false; CanComplete = false;
-                    if (finished.Success && dispatched && current.Generation == generation) {
+                    if (finished.Success && finished.Detached) {
+                        Result = null;
+                        ScheduleSceneTransition();
+                    } else if (finished.Success && dispatched && current.Generation == generation) {
                         Result = finished.Final; observedProfile = finished.Live.Profile; observedUtc = finished.Live.CheckedUtc;
                         completedProfile = finished.Final.Profile;
                         nextSceneCheck = matchingSince = -1;
@@ -930,7 +945,7 @@ namespace ScreenOffTray
     }
     internal sealed class AutoSetupOutcome
     {
-        internal bool Success, RecoveryUnresolved, OriginalVerified, Unsupported;
+        internal bool Success, RecoveryUnresolved, OriginalVerified, Unsupported, Detached;
         internal bool DeferredByDesktopInput;
         internal DisplaySetupResult Live, Final;
         internal string Zh, En, Error, Diagnostics;
@@ -1031,6 +1046,20 @@ namespace ScreenOffTray
                 guardian.Arm(); // ready -> arm -> validate/recheck -> first APPLY.
                 attempt.Check();
                 RequireGuardian(guardian);
+                if (plan.Extended == null) {
+                    platform.Apply(plan.Original, plan.PhysicalOnly, delegate {
+                        attempt.Check(); RequireGuardian(guardian);
+                        if (beforeFirstApply != null) beforeFirstApply();
+                        guardian.MarkApply(true);
+                        applied = physicalApplyStarted = true;
+                    });
+                    DisplayBackend.VerifySwitchSnapshot(plan.PhysicalOnly, platform.Capture(), true);
+                    attempt.Check(); RequireGuardian(guardian);
+                    if (!commit()) throw new OperationCanceledException("Desktop transition was cancelled.");
+                    outcome.Success = outcome.Detached = true;
+                    outcome.Diagnostics = "managed_virtual_output_detached; physical_desktop_verified";
+                    return outcome;
+                }
                 platform.Apply(plan.Original, plan.Extended, delegate {
                     attempt.Check(); RequireGuardian(guardian);
                     if (!applied) {
@@ -1109,7 +1138,10 @@ namespace ScreenOffTray
                 }
                 if (!applied && beforeFirstApply != null) {
                     var unsupported = ex as AutoSetupUnsupportedException;
-                    if (unsupported != null && unsupported.ModeMissing) {
+                    if (plan != null && plan.Extended == null && !(ex is OperationCanceledException)) {
+                        outcome.Zh = "虚拟屏摘除未通过严格核验，关屏保持暂停。";
+                        outcome.En = "Virtual display removal failed strict validation. Screen-off stays paused.";
+                    } else if (unsupported != null && unsupported.ModeMissing) {
                         outcome.Zh = "虚拟屏缺少匹配分辨率。请点「一键准备」确认补充模式；关屏保持暂停。";
                         outcome.En = "The virtual display needs a matching resolution. Choose Prepare to confirm adding it. Display off stays paused.";
                     } else if (ex is OperationCanceledException && !attempt.Cancelled) {
@@ -1295,6 +1327,10 @@ namespace ScreenOffTray
         }
         internal static void CheckRecoveryScope(AutoSetupPlan plan, DisplayBackend.Snapshot current, bool physicalApplyStarted)
         {
+            if (plan.Extended == null) {
+                DisplayBackend.VerifyDesktopDetachRecoveryScope(plan.Original, plan.PhysicalOnly, current);
+                return;
+            }
             if (physicalApplyStarted) {
                 try { DisplayBackend.VerifySwitchSnapshot(plan.PhysicalOnly, current, true); return; } catch (InvalidOperationException) { }
             }
@@ -1316,7 +1352,8 @@ namespace ScreenOffTray
     internal sealed class AutoSetupGuardian : IAutoSetupGuardian
     {
         private readonly Guardian guardian;
-        internal AutoSetupGuardian(string path) { guardian = new Guardian(path, 45, preparation: true); }
+        internal AutoSetupGuardian(string path, bool detach)
+        { guardian = new Guardian(path, 45, preparation: !detach, desktopDetach: detach); }
         public bool IsAlive { get { return guardian.IsAlive; } }
         public void Arm() { guardian.Arm(); }
         public void MarkApply(bool physicalOnly) { guardian.MarkPreparationApply(physicalOnly); }
@@ -1328,11 +1365,59 @@ namespace ScreenOffTray
 
     internal sealed class AutoSetupNative : IAutoSetupPlatform, IAutoSetupRecoveryCompletion
     {
+        private readonly bool detach;
+        private AutoSetupPlan detachPlan;
         private RuntimeMaintenance maintenance;
         private RuntimeMaintenance.OwnedSnapshot ownedSnapshot;
+        internal AutoSetupNative(bool detach = false) { this.detach = detach; }
+
+        internal static AutoSetupPlan ValidateDesktopDetach()
+        { return new AutoSetupNative(true).PlanCheck(); }
+
+        internal static DisplayBackend.Snapshot BuildPhysicalDesktop(DisplayBackend.Snapshot original, Func<string, bool> ownsAdapter)
+        {
+            DisplayBackend.ValidateSnapshot(original, true);
+            int virtualIndex = -1, primaryCount = 0;
+            for (int i = 0; i < original.Paths.Length; i++) {
+                var path = original.Paths[i];
+                string adapter = original.AdapterPaths[i];
+                var source = DisplayAutoCcd.Source(original, path);
+                if (DisplaySetupProbe.IsHardwareDisplayAdapter(adapter) && DisplayBackend.IsPhysical(path.Target.Technology, adapter)) {
+                    if (source.X == 0 && source.Y == 0) primaryCount++;
+                } else {
+                    if (virtualIndex >= 0 || !ownsAdapter(adapter) ||
+                        !DisplayAutoCcd.SameLuid(path.Source.Adapter, path.Target.Adapter))
+                        throw new InvalidOperationException("Contains a remote, foreign, or ambiguous display output.");
+                    virtualIndex = i;
+                }
+            }
+            if (virtualIndex < 0 || primaryCount != 1)
+                throw new InvalidOperationException("An active owned virtual display and one physical primary at (0,0) are required.");
+            return DisplayBackend.RemoveDesktopOutput(original, virtualIndex);
+        }
+
+        internal AutoSetupNative(AutoSetupPlan desktopDetachPlan) : this(true)
+        { detachPlan = desktopDetachPlan; }
+
+        internal static AutoSetupPlan LoadDesktopDetachPlan(string path)
+        {
+            DisplayBackend.Snapshot original;
+            using (var file = File.OpenRead(path)) original = DisplayBackend.ReadSnapshot(file);
+            return new AutoSetupPlan { Original = original,
+                PhysicalOnly = BuildPhysicalDesktop(original, DisplaySetupProbe.IsOwnedMtt) };
+        }
+
         public AutoSetupPlan PlanCheck()
         {
             var original = Capture();
+            if (detach) {
+                var physicalDesktop = BuildPhysicalDesktop(original, DisplaySetupProbe.IsOwnedMtt);
+                Validate(original);
+                Validate(physicalDesktop);
+                DisplayBackend.VerifySwitchSnapshot(original, Capture(), true);
+                return detachPlan = new AutoSetupPlan { Original = original, PhysicalOnly = physicalDesktop,
+                    Summary = "strict original and physical-only CCD validation passed; no APPLY in preflight" };
+            }
             DisplayBackend.ValidateSnapshot(original);
             var all = Routes(Query(DisplayBackend.QueryAll));
             var physical = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1377,6 +1462,20 @@ namespace ScreenOffTray
             // Verify before AND after VALIDATE to avoid overwriting an intervening
             // unrelated change. CCD has no compare-and-swap; this is the final
             // immediately-adjacent readback before each explicit APPLY.
+            if (detach) {
+                bool recovering = ReferenceEquals(desired, detachPlan.Original);
+                if (!recovering && (!ReferenceEquals(desired, detachPlan.PhysicalOnly) || !ReferenceEquals(expected, detachPlan.Original)))
+                    throw new InvalidOperationException("Desktop detach transition does not match its verified plan.");
+                if (recovering) DisplayAutoCcd.CheckRecoveryScope(detachPlan, expected, true);
+                DisplayBackend.VerifySwitchSnapshot(expected, Capture(), true, recovering);
+                Validate(desired);
+                var physical = BuildPhysicalDesktop(detachPlan.Original, DisplaySetupProbe.IsOwnedMtt);
+                DisplayBackend.VerifySwitchSnapshot(detachPlan.PhysicalOnly, physical, true);
+                DisplayBackend.VerifySwitchSnapshot(expected, Capture(), true, recovering);
+                beforeApply();
+                StrictSet(desired.Paths, desired.Modes, true);
+                return;
+            }
             DisplayBackend.VerifySwitchSnapshot(expected, Capture(), true);
             RequirePhysical(desired);
             DisplayBackend.VerifySwitchSnapshot(Physical(expected), Physical(desired), true);
@@ -1462,8 +1561,9 @@ namespace ScreenOffTray
             ownedSnapshot = maintenance.CreateSnapshot(delegate(string destination) {
                 using (var stream = new FileStream(destination, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 4096, FileOptions.WriteThrough)) {
                     DisplayBackend.WriteSnapshot(stream, plan.Original); stream.Flush(true);
-                    stream.Position = 0; DisplayBackend.VerifySnapshot(plan.Original, DisplayBackend.ReadSnapshot(stream));
+                    stream.Position = 0; DisplayBackend.VerifySwitchSnapshot(plan.Original, DisplayBackend.ReadSnapshot(stream), true);
                 }
+                if (plan.Extended == null) return;
                 var route = plan.VirtualOnly;
                 var evidence = new DisplayBackend.Snapshot { Paths = route.Paths, Modes = route.Modes,
                     DevicePaths = new[] { route.DevicePath }, AdapterPaths = new[] { route.AdapterPath } };
@@ -1473,7 +1573,7 @@ namespace ScreenOffTray
         }
         public Task<bool> CompleteRecoveryAsync(Task<bool> guardianStopped, bool safeToArchive)
         { return maintenance == null ? Task.FromResult(false) : maintenance.ArchiveCompletedAsync(ownedSnapshot, guardianStopped, safeToArchive); }
-        public IAutoSetupGuardian StartGuardian(string path) { return new AutoSetupGuardian(path); }
+        public IAutoSetupGuardian StartGuardian(string path) { return new AutoSetupGuardian(path, detach); }
         public void Record(string path, string detail)
         {
             if (path == null) { OledPrototype.Program.Log("auto_setup_success: " + detail); return; }
@@ -1557,6 +1657,10 @@ namespace ScreenOffTray
     internal static class DisplayReadinessPolicy
     {
         internal const string MultiProfilePrefix = "multi-v1|";
+        private const string SingleDesktopProfilePrefix = "desktop-v1|";
+
+        internal static string DesktopPrefix(int physicalCount)
+        { return physicalCount > 1 ? MultiProfilePrefix : SingleDesktopProfilePrefix; }
 
         internal static bool IsMultiProfile(string profile)
         { return profile != null && profile.StartsWith(MultiProfilePrefix, StringComparison.Ordinal); }
@@ -1587,9 +1691,16 @@ namespace ScreenOffTray
                 measured != DateTime.MinValue && measured <= now;
         }
 
+        internal static bool CanCompleteDesktop(DisplaySetupResult result)
+        {
+            return CanCompleteMulti(result) || (result != null && result.DesktopReadOnly && result.PhysicalOnly && !result.ManagedDisplayActive &&
+                result.Compatible && result.SceneObserved && !result.SceneUnusable && result.PhysicalCount == 1 &&
+                result.Profile != null && result.Profile.StartsWith(SingleDesktopProfilePrefix, StringComparison.Ordinal));
+        }
+
         internal static bool CanCompleteMulti(DisplaySetupResult result)
         {
-            return result != null && result.MultiScreenTrial && result.MultiScreenReady && result.Compatible &&
+            return result != null && result.MultiScreenTrial && result.MultiScreenReady && result.PhysicalOnly && !result.ManagedDisplayActive && result.Compatible &&
                 result.SceneObserved && !result.SceneUnusable && result.PhysicalCount > 1 && IsMultiProfile(result.Profile);
         }
     }
@@ -1616,7 +1727,7 @@ namespace ScreenOffTray
             return String.Join("", fields.ToArray());
         }
 
-        private static string FormatMultiProfile(List<Output> physical, Output primary, Output vdd)
+        private static string FormatDesktopProfile(List<Output> physical, Output primary, Output vdd)
         {
             var records = new List<string>();
             foreach (Output output in physical) records.Add(MultiRecord(output.Device, output.Adapter,
@@ -1631,7 +1742,8 @@ namespace ScreenOffTray
                 output.Dpi.ToString(CultureInfo.InvariantCulture), output.Primary ? "primary" : "secondary"));
             records.Sort(StringComparer.Ordinal);
             string virtualRecord = MultiRecord(vdd.Device, vdd.Adapter,
-                DisplayBackend.RootInstancePath(vdd.Adapter) ?? "", DriverVersion(vdd.Adapter), vdd.Active ? "active" : "inactive",
+                DisplayBackend.RootInstancePath(vdd.Adapter) ?? "", DriverVersion(vdd.Adapter), vdd.Active ? "active" : "inactive");
+            if (vdd.Active) virtualRecord += MultiRecord(
                 vdd.SourceX.ToString(CultureInfo.InvariantCulture), vdd.SourceY.ToString(CultureInfo.InvariantCulture),
                 vdd.Width.ToString(CultureInfo.InvariantCulture), vdd.Height.ToString(CultureInfo.InvariantCulture),
                 vdd.Path.Target.Technology.ToString(CultureInfo.InvariantCulture),
@@ -1646,7 +1758,7 @@ namespace ScreenOffTray
             // The watchdog receives the profile on its command line. A digest
             // keeps the argument bounded as the display list grows.
             using (var sha256 = SHA256.Create())
-                return DisplayReadinessPolicy.MultiProfilePrefix +
+                return DisplayReadinessPolicy.DesktopPrefix(physical.Count) +
                     BitConverter.ToString(sha256.ComputeHash(Encoding.UTF8.GetBytes(fingerprint))).Replace("-", "");
         }
 
@@ -1676,7 +1788,7 @@ namespace ScreenOffTray
                     throw new InvalidOperationException("实体主屏不在 (0,0) / The physical primary display is not at (0,0).");
                 Output vdd = virtuals[0];
                 if (vdd.Active) ReadActiveMode(vdd);
-                string profile = FormatMultiProfile(physical, primary[0], vdd);
+                string profile = FormatDesktopProfile(physical, primary[0], vdd);
                 var backend = new DisplayBackend();
                 backend.Prepare(vdd.Device, true);
                 if (backend.ValidationAllowsChanges)
@@ -1690,7 +1802,7 @@ namespace ScreenOffTray
                 foreach (Output output in finalPhysical) ReadActiveMode(output);
                 if (finalVirtuals[0].Active) ReadActiveMode(finalVirtuals[0]);
                 var finalPrimary = finalPhysical.Find(delegate(Output output) { return output.Primary; });
-                if (finalPrimary == null || FormatMultiProfile(finalPhysical, finalPrimary, finalVirtuals[0]) != profile)
+                if (finalPrimary == null || FormatDesktopProfile(finalPhysical, finalPrimary, finalVirtuals[0]) != profile)
                     throw new InvalidOperationException("多屏预检前后的显示配置不一致 / The multi-display configuration changed during the read-only check.");
                 return new DisplaySetupResult {
                     Profile = profile, PhysicalOnly = !vdd.Active, Compatible = true,
@@ -1777,7 +1889,58 @@ namespace ScreenOffTray
             } finally { SetThreadDpiAwarenessContext(prior); }
         }
         internal static DisplaySetupResult Probe()
-        { return Probe(false); }
+        {
+            IntPtr prior = SetThreadDpiAwarenessContext(new IntPtr(-4));
+            if (prior == IntPtr.Zero) throw new InvalidOperationException("DPI-aware display probing is unavailable.");
+            int count = 0;
+            try {
+                var buffers = new OutputBuffers();
+                var outputs = ReadOutputsInto(buffers);
+                var physical = outputs.FindAll(o => o.Active && o.Physical);
+                count = physical.Count;
+                var virtuals = outputs.FindAll(o => o.Mtt && IsOwnedMtt(o.Adapter));
+                if (virtuals.Count != 1)
+                    throw new InvalidOperationException("需要唯一有 ScreenOffTray 安装标记的 MttVDD / A unique ScreenOffTray-marked MttVDD is required.");
+
+                var vdd = virtuals[0];
+                if (outputs.Exists(o => o.Active && !o.Physical && o != vdd))
+                    throw new InvalidOperationException("存在活动的远程或其他输出 / A remote or other output is active.");
+                string profile = ReadDesktopProfile(physical, vdd);
+                if (vdd.Active) AutoSetupNative.ValidateDesktopDetach();
+                else new DisplayBackend().Prepare(vdd.Device, count > 1);
+
+                var final = ReadOutputsInto(buffers);
+                var finalVirtuals = final.FindAll(o => o.Mtt && IsOwnedMtt(o.Adapter));
+                if (Topology(outputs) != Topology(final) ||
+                    finalVirtuals.Count != 1 ||
+                    ReadDesktopProfile(final.FindAll(o => o.Active && o.Physical), finalVirtuals[0]) != profile)
+                    throw new InvalidOperationException("只读核验期间显示配置变化 / Display changed during read-only validation.");
+                return new DisplaySetupResult {
+                    Profile = profile, DesktopReadOnly = true, PhysicalOnly = !vdd.Active,
+                    ManagedDisplayActive = vdd.Active, Compatible = !vdd.Active, SceneObserved = true,
+                    PhysicalCount = count, MultiScreenTrial = count > 1, MultiScreenReady = count > 1 && !vdd.Active,
+                    Zh = vdd.Active ? "自家虚拟屏仍在桌面中，等待安全摘除。" : count + " 块实体屏已通过严格只读核验，可以关屏。虚拟缩放使用驱动当前配置。",
+                    En = vdd.Active ? "The managed virtual output is active and waiting for safe removal." :
+                        count + " physical display(s) passed strict read-only validation. The virtual display uses its current scale.",
+                    Diagnostics = (vdd.Active ? "detach" : "screen_off_and_restore") + "_strict_validation=passed; profile=" + profile
+                };
+            } catch (Exception ex) {
+                var result = UnusableScene("显示预检未通过，关屏已暂停。\r\n" + ex.GetBaseException().Message,
+                    "Display preflight failed. Screen-off is paused.\r\n" + ex.GetBaseException().Message);
+                result.DesktopReadOnly = true; result.MultiScreenTrial = count > 1; result.PhysicalCount = count;
+                result.Diagnostics = ex.ToString();
+                return result;
+            } finally { SetThreadDpiAwarenessContext(prior); }
+        }
+
+        private static string ReadDesktopProfile(List<Output> physical, Output vdd)
+        {
+            foreach (var output in physical) ReadActiveMode(output);
+            var primary = physical.FindAll(o => o.Primary && o.SourceX == 0 && o.SourceY == 0);
+            if (primary.Count != 1 || vdd == null)
+                throw new InvalidOperationException("无法核实实体主屏或虚拟屏 / Cannot verify the physical primary or virtual display.");
+            return FormatDesktopProfile(physical, primary[0], vdd);
+        }
         internal static DisplaySetupResult Probe(bool strictCompatibility)
         {
             // Establish awareness only on this worker thread and restore it in finally.
@@ -1866,11 +2029,7 @@ namespace ScreenOffTray
         { return new DisplaySetupResult { Zh = zh, En = en, SceneObserved = observed, SceneUnusable = true }; }
 
         internal static bool IsHardwareDisplayAdapter(string path)
-        {
-            return path != null && (path.StartsWith(@"\\?\PCI#", StringComparison.OrdinalIgnoreCase) ||
-                path.StartsWith(@"\\?\ACPI#", StringComparison.OrdinalIgnoreCase) ||
-                path.StartsWith(@"\\?\USB#", StringComparison.OrdinalIgnoreCase));
-        }
+        { return DisplayBackend.IsHardwareDisplayAdapter(path); }
         // Pure classification shared with isolated checks. A listed-mode gap is
         // not permission to rewrite a reused driver's configuration or infer DPI.
         internal static DisplaySetupResult CreateVirtualGuidance(uint width, uint height, string[] modes, bool cloned, bool metricsUnavailable)
@@ -2058,6 +2217,21 @@ namespace ScreenOffTray
             }
             return modes;
         }
+        internal static bool IsOwnedMtt(string adapterPath)
+        {
+            string instance = DisplayBackend.RootInstancePath(adapterPath);
+            if (instance == null || !instance.StartsWith(@"ROOT\SCREENOFFTRAYVDD\", StringComparison.OrdinalIgnoreCase) ||
+                !IsExactMtt(adapterPath)) return false;
+            using (var key = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\" + instance)) {
+                string marker = key == null ? null : key.GetValue("LocationInformation") as string;
+                const string prefix = "ScreenOffTray:";
+                Guid token;
+                return marker != null && marker.StartsWith(prefix, StringComparison.Ordinal) &&
+                    Guid.TryParseExact(marker.Substring(prefix.Length), "N", out token) && token != Guid.Empty &&
+                    String.Equals(key.GetValue("ClassGUID") as string, "{4d36e968-e325-11ce-bfc1-08002be10318}", StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
         internal static bool IsExactMtt(string adapterPath)
         {
             string instance = DisplayBackend.RootInstancePath(adapterPath);

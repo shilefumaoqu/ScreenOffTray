@@ -90,7 +90,7 @@ namespace ScreenOffTray
                     _setupPrompts.AcknowledgeVisibleState(_setup.IsReady,SetupPromptPolicy.AttentionKey(_setup.Result,_setup.LastPreparationError));
                 SavePromptHistory();
             }
-            PollAutomaticPreparation();
+            PollDesktopDetach();
             UpdateMenuState();
         }
         private void UiExited(SettingsPipeHost host)
@@ -98,8 +98,6 @@ namespace ScreenOffTray
             if(!Object.ReferenceEquals(host,_settingsHost))return;
             _settingsHost=null;_uiShown=false;_session.SettingsKey-=ObserveSettingsKey;
             host.Dispose();
-            _automaticPreparation.CloseFirstInstallGuide();
-            if(_setup.Preparing){_explicitPreparation=false;_setup.CancelPreparation();}
             if(_exiting){ContinueExit();return;}
             if (_migrationDone && !_session.IsBusy) {
                 if(_setup.HasTrustedPreparation) {
@@ -130,6 +128,20 @@ namespace ScreenOffTray
                 !_savingWhitelist && !_updateApplying && _settingsFailure==null && !_setup.SceneSettling && _setup.CanRecheck;
         }
 
+        private bool CanRecheckFromNotice()
+        {
+            return CanRecheckDisplay() && !_setup.HasVerifiedProfile &&
+                (_setup.Result == null || !_setup.Result.SceneUnusable);
+        }
+
+        private bool TryRecheckDisplay(bool fromNotice)
+        {
+            if (!(fromNotice ? CanRecheckFromNotice() : CanRecheckDisplay())) return false;
+            _lastDetachProfile = null;
+            _setup.Recheck();
+            return true;
+        }
+
         private ViewState CreateUiState()
         {
             var panel=ReadPlaybackPanel();
@@ -156,7 +168,7 @@ namespace ScreenOffTray
             return new ViewState{
                 Version=_snapshotVersion,StatusZh=heading(false),StatusEn=heading(true),Ready=ready,Checking=_setup.Checking,Settling=settling,Preparing=_setup.Preparing,
                 SceneWarningId=SceneWarningForSettings(),
-                CanPrepare=_migrationDone && _session.CanStartSession && !_exiting && !_savingSettings && !_savingWhitelist && !_updateApplying && _settingsFailure==null && !_setup.HasVerifiedProfile && _setup.CanPrepareDisplay,
+                CanPrepare=CanRecheckFromNotice(),
                 CanRecheck=CanRecheckDisplay(),
                 CanClose=!_savingSettings && !_setup.Preparing && !_updateApplying,Saving=_savingSettings || _updateApplying,SavingWhitelist=_savingWhitelist,
                 DetailZh=detail(false),DetailEn=detail(true),Diagnostics=String.Join("\r\n",new[]{_setup.Diagnostics,panel.SettingsWarning,panel.Audio!=null && !panel.Audio.Known?panel.Audio.Error:null,_uiFailure}).Trim(),
@@ -208,9 +220,9 @@ namespace ScreenOffTray
                         _savingSettings=true;UpdateMenuState();
                         try{await Task.Run(delegate{SettingsMigration.Finish(request.Values.Minutes);});_migrationChoices=null;_timeoutMinutes=LoadTimeoutMinutes();_migrationDone=true;if(!_exiting)_setup.Recheck();}
                         finally{_savingSettings=false;if(_exiting)ContinueExit();}break;
-                    case "prepare":if(!StartManualPreparation())error="当前不能开始显示准备，请重新核对状态 / Display preparation could not start; check the current state";break;
-                    case "cancelPrepare":_explicitPreparation=false;_setup.CancelPreparation();break;
-                    case "recheck":if(CanRecheckDisplay())_setup.Recheck();else error="显示操作尚未完成，请稍后复检。 / Wait for display work to finish before checking again.";break;
+                    case "prepare":
+                    case "recheck":if(!TryRecheckDisplay(request.Kind=="prepare"))error="当前无法重新检查显示，请稍后再试。 / Displays cannot be checked right now. Try again shortly.";break;
+                    case "cancelPrepare":_setup.CancelPreparation();break;
                     case "refresh":_audioMonitor.RequestRefresh();break;
                     case "checkUpdate":if(_updateResult!=null && _updateResult.Status==UpdateCheckStatus.Available)DownloadUpdate();else CheckForUpdates(false);break;
                     case "cancelUpdate":CancelDownload();break;

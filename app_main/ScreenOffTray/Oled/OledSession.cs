@@ -5,7 +5,6 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-using Microsoft.Win32;
 using ScreenOffTray;
 using ScreenOffTray.Playback;
 
@@ -68,6 +67,8 @@ namespace OledPrototype
             return proof;
         }
         private PreparationAttempt preparation;
+        private WindowLayoutSnapshot windowLayout;
+        private int windowRestorePending;
         private long preparationId, displayVersion;
         private long endAttemptVersion = -1;
         private int endAttempts;
@@ -328,6 +329,10 @@ namespace OledPrototype
             }
             if (!flow.TryBegin(Supported && inputReady && !rescue, displayRequired, automatic)) return false;
             verifiedReturn = null;
+            System.Threading.Interlocked.Exchange(ref windowLayout, null);
+            // A window restore belongs to the preceding session even while this
+            // session is still preparing and has not submitted a display switch.
+            ++displayVersion;
             automaticRequest = automatic;
             endAttemptVersion = -1; endAttempts = 0; proofAfterApplyUntil = 0;
             restoreSubmitted = pendingFaultRecovery = normalWakeRequested = false;
@@ -351,9 +356,11 @@ namespace OledPrototype
                     if (!attempt.Pending) return;
                     List<DisplayTarget> targets = DisplayBackend.ListTargets();
                     List<DisplayTarget> accepted = targets.FindAll(delegate(DisplayTarget t) {
-                        return t.Available && DisplayBackend.IsKnownVirtual(t.Technology, t.AdapterPath) && IsMttTarget(t.AdapterPath);
+                        return t.Available && DisplayBackend.IsKnownVirtual(t.Technology, t.AdapterPath) &&
+                            DisplaySetupProbe.IsOwnedMtt(t.AdapterPath);
                     });
-                    if (accepted.Count != 1) throw new InvalidOperationException("需要唯一可用的独立 MttVDD 虚拟屏幕。不会改用其他驱动或系统关屏命令。");
+                    if (accepted.Count != 1)
+                        throw new InvalidOperationException("关屏需要一块可用的 ScreenOffTray 受管虚拟屏 / Screen-off requires one available ScreenOffTray-managed virtual display.");
                     DisplayTarget target = accepted[0];
                     DisplayBackend prepared = new DisplayBackend();
                     prepared.Prepare(target.DevicePath, multiScreen);
@@ -449,12 +456,19 @@ namespace OledPrototype
                     try {
                         // Keep cancellation open through native validation. Only the
                         // final APPLY gate transfers ownership to normal recovery.
-                        if (!prepared.TurnOff(apply => commitOff(delegate {
-                            if (!displayReady() || !attempt.Commit()) return false;
-                            committed = true;
-                            apply();
-                            return true;
-                        }), RuntimeMaintenance.OffProofPath(snapshot), sceneVersion)) {
+                        if (!prepared.TurnOff(apply => {
+                            if (!attempt.Pending) return false;
+                            WindowLayoutSnapshot layout = null;
+                            try { layout = WindowLayoutSnapshot.Capture(); }
+                            catch (Exception ex) { Program.Log("window_layout_capture_failed: " + ex.GetType().Name); }
+                            return commitOff(delegate {
+                                if (!displayReady() || !attempt.Commit()) return false;
+                                System.Threading.Interlocked.Exchange(ref windowLayout, layout);
+                                committed = true;
+                                apply();
+                                return true;
+                            });
+                        }, RuntimeMaintenance.OffProofPath(snapshot), sceneVersion)) {
                             Post(delegate { CancelPreparation(attempt, null); });
                             return;
                         }
@@ -689,10 +703,26 @@ namespace OledPrototype
 
         private void FinishVerifiedRestore(bool fullLayout)
         {
+            VerifiedDisplayReturn? restoredScene = fullLayout ? offOutput.VerifiedReturn : null;
             // Only a normal wake may reuse the observer's stable scene.
             if (fullLayout && restoreSubmitted && normalWakeRequested && !flow.EndRequested &&
                 !localRecoveryTried && !pendingFaultRecovery && !recoveryUnavailable && !replenishingGuardian)
-                verifiedReturn = offOutput.VerifiedReturn;
+                verifiedReturn = restoredScene;
+            var layout = System.Threading.Interlocked.Exchange(ref windowLayout, null);
+            if (restoredScene.HasValue && layout != null &&
+                System.Threading.Interlocked.CompareExchange(ref windowRestorePending, 1, 0) == 0) {
+                long topology = restoredScene.Value.TopologyVersion, operation = displayVersion;
+                Task.Run(delegate {
+                    try {
+                        Func<bool> current = () => topology == sceneVersion() && operation == System.Threading.Volatile.Read(ref displayVersion);
+                        if (!current()) return;
+                        int submitted = layout.Restore(current);
+                        Program.Log("window_layout_restore; captured=" + layout.Count + "; submitted=" + submitted);
+                    }
+                    catch (Exception ex) { Program.Log("window_layout_restore_failed: " + ex.GetType().Name); }
+                    finally { System.Threading.Interlocked.Exchange(ref windowRestorePending, 0); }
+                });
+            }
             offOutput.Disarm();
             if (backend != null) backend.CompleteManagedRestoreEvidence();
             deadline.Complete();
@@ -981,7 +1011,6 @@ namespace OledPrototype
             for (int k = 1; k <= 255; k++) if ((Native.GetAsyncKeyState(k) & 0x8000) != 0) return false;
             return true;
         }
-
         private bool WakeInputsAppearUp()
         {
             int shortcutKey = hotkeyInput.HeldShortcutKey;
@@ -1003,23 +1032,6 @@ namespace OledPrototype
                 if ((Native.GetAsyncKeyState(key) & 0x8000) != 0) return false;
             }
             return true;
-        }
-        internal static bool IsMttHardware(string[] ids)
-        {
-            if (ids == null) return false;
-            foreach (string id in ids)
-                if (String.Equals(id, @"Root\MttVDD", StringComparison.OrdinalIgnoreCase) ||
-                    String.Equals(id, "MttVDD", StringComparison.OrdinalIgnoreCase)) return true;
-            return false;
-        }
-        private static bool IsMttTarget(string adapterPath)
-        {
-            string instance = DisplayBackend.RootInstancePath(adapterPath);
-            if (instance == null) return false;
-            try {
-                using (RegistryKey key = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\" + instance))
-                    return key != null && IsMttHardware(key.GetValue("HardwareID") as string[]);
-            } catch { return false; }
         }
         private IntPtr Decide(InputKind kind, int id, bool injected, IntPtr hook, int code, IntPtr w, IntPtr l)
         {

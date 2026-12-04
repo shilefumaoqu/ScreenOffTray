@@ -112,7 +112,7 @@ namespace ScreenOffTray {
     else throw new InvalidOperationException("Another active display route exists.");
    }
    if(physical<0 || virtualIndex<0 || before.Paths.Length!=2)throw new InvalidOperationException("A single active physical display and active MttVDD are required; no changes made.");
-   var proof=DisplaySetupProbe.Probe();
+   var proof=DisplaySetupProbe.Probe(false);
    var v=before.Paths[virtualIndex];var packet=new GetPacket{Header=new DisplayBackend.DeviceHeader{Type=unchecked((uint)-3),Size=(uint)Marshal.SizeOf(typeof(GetPacket)),Adapter=v.Source.Adapter,Id=v.Source.Id}};
    int error=GetScale(ref packet);if(error!=0 && requireMetadata)throw new Win32Exception(error,"DPI metadata query is unavailable for this current source; Win32="+error+"; cloned="+proof.ClonedDisplay);
    var p=DisplayAutoCcd.Source(before,before.Paths[physical]);var vs=DisplayAutoCcd.Source(before,v);

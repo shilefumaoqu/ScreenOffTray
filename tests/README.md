@@ -8,6 +8,7 @@
 - `powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File tests/ReleaseVersionConsistencyTests.ps1`：核对程序、设置窗口、帮助、安装器、构建脚本和 README 的公开版本字段一致。
 - `tests/SettingsPipeTests.ps1`：隔离命名管道契约。
 - `tests/OptimizationChainTests.ps1`（可加 `-View`）：请求协调、设置事务与状态快照，使用假平台。
+- `pwsh -NoProfile -File tests/WindowLayoutTests.ps1`：在私有非输入桌面上创建测试窗口并验证位置、大小和窗口状态恢复。
 - `tests/StartupTests.ps1`：初始化确认协议，使用假启动器。
 - `tests/WpfSettingsProbe.ps1 -LayoutTests -Runs 1`：正式 WPF 控件、私有非输入桌面、假后台。
 - `tests/WpfSettingsProbe.ps1 -CompileOnly`：仅编译隔离 WPF 测试程序。

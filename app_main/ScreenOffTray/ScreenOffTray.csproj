@@ -90,6 +90,7 @@
     <Compile Include="Oled\SessionFlow.cs" />
     <Compile Include="Oled\SessionSafety.cs" />
     <Compile Include="Oled\OledSession.cs" />
+    <Compile Include="Oled\WindowLayoutSnapshot.cs" />
     <Compile Include="Oled\OffSafetyChecks.cs" />
     <Compile Include="Oled\RuntimeBridge.cs" />
     <Compile Include="Oled\ExitLifecycle.cs" />

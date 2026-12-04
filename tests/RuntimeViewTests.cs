@@ -38,8 +38,8 @@ namespace ScreenOffTray.Tests
             using (var setup = new DisplaySetupState(a => a(), new Evidence(),
                 () => { throw new Exception("No display writes"); }, () => display, time, new Scheduler())) {
                 Set(setup, "<Result>k__BackingField", display);
-                Set(setup, "multiScreenProfile", display.Profile);
-                Set(setup, "multiScreenReady", true);
+                Set(setup, "readOnlyDesktopProfile", display.Profile);
+                Set(setup, "readOnlyDesktopReady", true);
                 Set(setup, "ready", true);
                 var activity = new PhysicalActivityClock(() => time.Now);
                 Set(session, "physicalActivity", activity);
@@ -137,15 +137,14 @@ namespace ScreenOffTray.Tests
                     Set(root,"_session",session);Set(root,"_setup",setup);Set(root,"_updates",updates);Set(root,"_migrationDone",true);Set(root,"_text",new UiText("zh-CN"));Set(root,"_timeoutMinutes",3);Set(root,"_playbackOptions",options);Set(root,"_snapshotVersion",51L);
                     Set(root,"_startupEnabled",true);
                     Set(root,"_setupPrompts",new SetupPromptPolicy(true,"",true));
-                    Set(root,"_automaticPreparation",new AutomaticDisplayPreparation(false));
-                    var canApplyPreparation=typeof(TrayApplicationContext).GetMethod("ReadAutomaticPreparationAdmission",Fields);
-                    Set(root,"_paused",true);
-                    Check((AutomaticPreparationAdmission)canApplyPreparation.Invoke(root,new object[]{true})==AutomaticPreparationAdmission.Blocked,
-                        "manual pause takes priority even for automatic first-install preparation");
-                    Set(root,"_paused",false);Set(root,"_displaySessionLocked",true);
-                    Check((AutomaticPreparationAdmission)canApplyPreparation.Invoke(root,new object[]{true})==AutomaticPreparationAdmission.Blocked,
-                        "a locked session cannot start automatic first-install preparation");
-                    Set(root,"_displaySessionLocked",false);
+                    var canApplyPreparation=typeof(TrayApplicationContext).GetMethod("ReadDesktopDetachAdmission",Fields);
+                    Set(root,"_displaySessionLocked",true);
+                    foreach(bool paused in new[]{false,true}) {
+                        Set(root,"_paused",paused);
+                        Check((AutomaticPreparationAdmission)canApplyPreparation.Invoke(root,null)==AutomaticPreparationAdmission.Blocked,
+                            "a locked session blocks desktop detach regardless of the automatic screen-off pause");
+                    }
+                    Set(root,"_paused",false);Set(root,"_displaySessionLocked",false);
                     Set(setup,"preparing",true);
                     var generationBeforeStop=typeof(DisplaySetupState).GetField("generation",Fields).GetValue(setup);
                     typeof(TrayApplicationContext).GetMethod("SessionChanged",Fields).Invoke(root,null);
@@ -177,8 +176,15 @@ namespace ScreenOffTray.Tests
                     var wakeWait=(SessionFlow)typeof(OledSession).GetField("flow",Fields).GetValue(session);
                     wakeWait.Complete(0,true,displayRestored:true);
                     var waiting=(ViewState)export.Invoke(root,null);
-                    Check(!waiting.CanRecheck && waiting.StatusZh.Contains("等待键鼠松开"),
-                        "recheck permission is false while the session waits for wake input");
+                    Check(!waiting.CanRecheck && !waiting.CanPrepare && waiting.StatusZh.Contains("等待键鼠松开"),
+                        "both display check buttons are disabled while the session waits for wake input");
+                    var displayCommand=typeof(TrayApplicationContext).GetMethod("HandleUiCommand",Fields);
+                    foreach(string command in new[]{"prepare","recheck"}) {
+                        Packet reply=null;
+                        displayCommand.Invoke(root,new object[]{new Packet{Kind=command},new Action<Packet>(p=>reply=p)});
+                        Check(reply!=null && reply.Code=="operation_rejected" && !setup.Checking,
+                            "a stale display check command cannot start while the session waits for wake input: "+command);
+                    }
                     wakeWait.Drain(100,true,true);
                     wakeWait.Drain(1100,true,true);
                     Check(((ViewState)export.Invoke(root,null)).CanRecheck,
@@ -387,6 +393,21 @@ namespace ScreenOffTray.Tests
                         Check(Object.ReferenceEquals(hostField.GetValue(root),first),"late exit from another UI cannot release current editor gate");
                         exit.Invoke(root,new object[]{first});Check(hostField.GetValue(root)==null,"actual matching UI exit releases editor gate");
                     }
+                    var detachSuppressed=typeof(TrayApplicationContext).GetMethod("IsDesktopDetachSuppressed",Fields);
+                    var observeDetach=typeof(TrayApplicationContext).GetMethod("ObserveDesktopDetach",Fields);
+                    Set(root,"_lastDetachProfile","same desktop");
+                    Set(root,"_lastDetachVersion",setup.TopologyVersion);
+                    Check((bool)detachSuppressed.Invoke(root,new object[]{"same desktop"}),
+                        "an attempted desktop detach is suppressed within the same topology event");
+                    setup.SignalTopologyChange();
+                    Check(!(bool)detachSuppressed.Invoke(root,new object[]{"same desktop"}),
+                        "a subsequent topology event permits the same profile to be tried again");
+                    Set(root,"_lastDetachVersion",setup.TopologyVersion);
+                    Set(root,"_desktopDetachRunning",true);
+                    Set(setup,"<LastAutoOutcome>k__BackingField",new AutoSetupOutcome{Success=true,Detached=true});
+                    observeDetach.Invoke(root,null);
+                    Check(!(bool)detachSuppressed.Invoke(root,new object[]{"same desktop"}),
+                        "successful detach immediately clears suppression even before a physical-only recheck");
                     GC.SuppressFinalize(root);
                 }
                 Check(!TrayApplicationContext.NeedsShortcutReservation(HotkeyBinding.Default,HotkeyBinding.Default,false,true,false),"unrelated setting save does not retry occupied unchanged shortcut");

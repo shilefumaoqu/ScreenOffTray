@@ -40,6 +40,7 @@ namespace OledPrototype
         private Snapshot original;
         private Plan prepared;
         private bool offAttempted;
+        private bool desktopBaseline;
         private bool restoredVerified;
 
         public bool IsPrepared { get { lock (sync) { return prepared != null && !offAttempted; } } }
@@ -95,9 +96,12 @@ namespace OledPrototype
         }
 
         public void Prepare(string targetDevicePath)
-        { Prepare(targetDevicePath, false); }
+        { PrepareCore(targetDevicePath, false, false); }
 
         internal void Prepare(string targetDevicePath, bool allowMultiScreen)
+        { PrepareCore(targetDevicePath, allowMultiScreen, true); }
+
+        private void PrepareCore(string targetDevicePath, bool allowMultiScreen, bool desktopOnly)
         {
             lock (sync)
             {
@@ -110,12 +114,14 @@ namespace OledPrototype
                 Snapshot baseline = CaptureActive();
                 List<Route> routes = ReadRoutes(Query(QueryAll));
                 Plan plan = BuildPlan(baseline, routes, targetDevicePath, allowMultiScreen);
-                ValidatePlan(plan, !plan.MultiScreen);
-                if (plan.MultiScreen) ValidateRestore(baseline, routes);
-                VerifySwitchSnapshot(baseline, CaptureActive(), plan.MultiScreen);
+                if (desktopOnly) VerifyPhysicalDesktop(baseline);
+                ValidatePlan(plan, !desktopOnly && !plan.MultiScreen);
+                if (desktopOnly || plan.MultiScreen) ValidateRestore(baseline, routes);
+                VerifySwitchSnapshot(baseline, CaptureActive(), desktopOnly || plan.MultiScreen);
                 // No snapshot replacement until the complete read-only preparation
                 // and final topology recheck have succeeded.
                 original = baseline;
+                desktopBaseline = desktopOnly;
                 prepared = plan;
                 managedOff = null;
                 pendingOffPlan = null;
@@ -210,11 +216,14 @@ namespace OledPrototype
                 if (prepared == null || offAttempted)
                     throw new InvalidOperationException("本次准备已使用或不完整；先恢复并确认，不能重复切换。");
                 // Refresh availability and validation without replacing the original.
-                VerifySwitchSnapshot(original, CaptureActive(), prepared.MultiScreen);
+                VerifySwitchSnapshot(original, CaptureActive(), desktopBaseline || prepared.MultiScreen);
                 List<Route> routes = ReadRoutes(Query(QueryAll));
                 Plan current = BuildPlan(original, routes, prepared.DevicePath, prepared.MultiScreen);
+                if (desktopBaseline && (!SameText(current.AdapterPath, prepared.AdapterPath) ||
+                    !SameRoute(current.Paths[0], prepared.Paths[0])))
+                    throw new InvalidOperationException("The verified virtual output route changed before screen-off.");
                 ValidatePlan(current, false);
-                if (current.MultiScreen) ValidateRestore(original, routes);
+                if (desktopBaseline || current.MultiScreen) ValidateRestore(original, routes);
                 if (!current.MultiScreen) VerifySnapshot(original, CaptureActive());
                 Snapshot expected = new Snapshot { Paths = current.Paths, Modes = current.Modes,
                     DevicePaths = new[] { current.DevicePath }, AdapterPaths = new[] { current.AdapterPath } };
@@ -222,7 +231,7 @@ namespace OledPrototype
                     ValidateOffPlan(expected);
                 else if (!SaveOffPlan(proof + ".plan", expected))
                     throw new IOException("无法写入关屏恢复计划，未执行关屏。");
-                if (current.MultiScreen) VerifySwitchSnapshot(original, CaptureActive(), true);
+                if (desktopBaseline || current.MultiScreen) VerifySwitchSnapshot(original, CaptureActive(), true);
                 if (!submit(delegate {
                     offAttempted = true;
                     restoredVerified = false;
@@ -885,7 +894,8 @@ namespace OledPrototype
             }
             // The watchdog cannot safely claim a source mode Windows was allowed to change.
             if (!allowFlexibleValidation)
-                throw new InvalidOperationException("无法按原源模式安全切换，未提交关屏：" + Error(strict));
+                throw new InvalidOperationException("虚拟关屏计划未通过严格校验，所需源模式为 " +
+                    plan.Modes[0].Source.Width + "×" + plan.Modes[0].Source.Height + "。请核对驱动是否提供此模式。Windows 错误 " + Error(strict));
             int flexible = SetCode(plan.Paths, plan.Modes, BaseSetFlags | ValidateFlag | AllowChanges);
             if (flexible != 0)
                 throw new InvalidOperationException("virtual-only校验失败；严格校验：" + Error(strict) +
@@ -893,6 +903,87 @@ namespace OledPrototype
             plan.AllowModeChanges = true;
             plan.ValidationDescription = "严格VALIDATE失败(" + Error(strict) +
                 ")；ALLOW_CHANGES校验通过，应用后必须核尺寸/位置，不符即恢复";
+        }
+
+        internal static void VerifyPhysicalDesktop(Snapshot snapshot)
+        {
+            ValidateSnapshot(snapshot, true);
+            for (int i = 0; i < snapshot.Paths.Length; i++)
+                if (!IsHardwareDisplayAdapter(snapshot.AdapterPaths[i]) ||
+                    !IsPhysical(snapshot.Paths[i].Target.Technology, snapshot.AdapterPaths[i]))
+                    throw new InvalidOperationException("Only verified physical outputs can form the normal desktop.");
+        }
+
+        internal static bool IsHardwareDisplayAdapter(string path)
+        {
+            return path != null && (path.StartsWith(@"\\?\PCI#", StringComparison.OrdinalIgnoreCase) ||
+                path.StartsWith(@"\\?\ACPI#", StringComparison.OrdinalIgnoreCase) ||
+                path.StartsWith(@"\\?\USB#", StringComparison.OrdinalIgnoreCase));
+        }
+
+        internal static Snapshot RemoveDesktopOutput(Snapshot original, int remove, bool recovering = false)
+        {
+            if (recovering) ValidateArrayShapes(original);
+            else ValidateSnapshot(original, true);
+            var removedPath = original.Paths[remove];
+            var removedSource = GetSource(original, removedPath);
+            var paths = new List<PathInfo>();
+            var modes = new List<ModeInfo>();
+            var devices = new List<string>();
+            var adapters = new List<string>();
+            for (int i = 0; i < original.Paths.Length; i++) {
+                if (i == remove) continue;
+                PathInfo path = original.Paths[i];
+                if (SameSourceRoute(path, removedPath) || (!recovering && SourcesOverlap(GetSource(original, path), removedSource)))
+                    throw new InvalidOperationException("The virtual display shares or overlaps a physical display.");
+                bool aware = (path.Flags & VirtualMode) != 0;
+                uint desktop = DesktopIndex(path);
+                uint source = (uint)modes.Count;
+                modes.Add(original.Modes[SourceIndex(path)]);
+                uint target = (uint)modes.Count;
+                modes.Add(original.Modes[TargetIndex(path)]);
+                if (desktop != 0xffff) {
+                    modes.Add(original.Modes[desktop]);
+                    desktop = (uint)modes.Count - 1;
+                }
+                path.Source.ModeIndex = aware ? (source << 16) | 0xffffU : source;
+                path.Target.ModeIndex = aware ? (target << 16) | desktop : target;
+                paths.Add(path);
+                devices.Add(original.DevicePaths[i]);
+                adapters.Add(original.AdapterPaths[i]);
+            }
+            var physical = new Snapshot { Paths = paths.ToArray(), Modes = modes.ToArray(),
+                DevicePaths = devices.ToArray(), AdapterPaths = adapters.ToArray() };
+            VerifyPhysicalDesktop(physical);
+            if (!SourcesConnected(physical))
+                throw new InvalidOperationException("摘除虚拟屏会让实体屏区域断开。请先在 Windows 显示设置中让实体屏边缘相接。 / Removing the virtual display would leave disconnected physical screens. Align their edges in Windows Display Settings.");
+            return physical;
+        }
+
+        internal static void VerifyDesktopDetachRecoveryScope(Snapshot original, Snapshot physical, Snapshot current)
+        {
+            ValidateArrayShapes(current);
+            if (current.Paths.Length == physical.Paths.Length) {
+                VerifySwitchSnapshot(physical, current, true);
+                return;
+            }
+            if (current.Paths.Length != original.Paths.Length)
+                throw new InvalidOperationException("Active output count changed during desktop removal.");
+            int managed = 0;
+            while (managed < original.Paths.Length && IsPhysical(original.Paths[managed].Target.Technology, original.AdapterPaths[managed]))
+                managed++;
+            if (managed == original.Paths.Length)
+                throw new InvalidOperationException("The original snapshot has no managed output.");
+            for (int i = 0; i < current.Paths.Length; i++) {
+                PathInfo route = current.Paths[i];
+                if (route.Target.Available != 0 && route.Target.Technology == original.Paths[managed].Target.Technology &&
+                    SameRoute(route, original.Paths[managed]) && SameText(current.DevicePaths[i], original.DevicePaths[managed]) &&
+                    SameText(current.AdapterPaths[i], original.AdapterPaths[managed])) {
+                    VerifySwitchSnapshot(physical, RemoveDesktopOutput(current, i, recovering: true), true);
+                    return;
+                }
+            }
+            throw new InvalidOperationException("The original managed virtual route cannot be verified for recovery.");
         }
 
         internal static bool HasOriginalPhysicalOutput(Snapshot baseline, Plan expected, Snapshot current)
@@ -953,9 +1044,10 @@ namespace OledPrototype
         internal static void VerifySnapshot(Snapshot expected, Snapshot actual)
         { VerifySwitchSnapshot(expected, actual, false); }
 
-        internal static void VerifySwitchSnapshot(Snapshot expected, Snapshot actual, bool verifyDesktopImage)
+        internal static void VerifySwitchSnapshot(Snapshot expected, Snapshot actual, bool verifyDesktopImage, bool recoveringDetach = false)
         {
-            ValidateSnapshot(expected, true);
+            if (recoveringDetach) ValidateArrayShapes(expected);
+            else ValidateSnapshot(expected, true);
             ValidateArrayShapes(actual);
             if (expected.Paths.Length != actual.Paths.Length)
                 throw new InvalidOperationException("active路径数量与原快照不一致。");

@@ -10,7 +10,7 @@ namespace ScreenOffTray
     {
         private readonly UnexpectedDisplayRetry _displayRetry = new UnexpectedDisplayRetry();
         private DisplayOutputNotice _outputNotice;
-        private bool _retryOffSession, _explicitPreparation;
+        private bool _retryOffSession;
         private long _nextPreparationNotice;
         private bool _sceneWasPaused, _sceneTrayNoticeShown;
         private string _lastSceneTrayNotice;
@@ -231,15 +231,6 @@ namespace ScreenOffTray
         private void UpdateOutputNotice(string zh, string en)
         {
             if (_outputNotice != null) _outputNotice.Status = _text.Pick(zh, en);
-        }
-
-        private void ObserveExplicitPreparation()
-        {
-            if (_setup.IsReady) _nextPreparationNotice = 0;
-            if (!_explicitPreparation || _setup.Preparing) return;
-            _explicitPreparation = false;
-            if (!_setup.HasVerifiedProfile && (_setup.LastAutoOutcome == null || !_setup.LastAutoOutcome.Success))
-                NotifyPreparationRequired(true);
         }
 
         private void NotifyPreparationRequired(bool explicitAttempt)

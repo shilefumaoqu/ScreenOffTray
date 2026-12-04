@@ -158,7 +158,7 @@ namespace ScreenOffTray.SettingsUi
             {"通用","General"},{"播放保护","Playback protection"},{"关于","About"},
             {"启动方式、显示准备与关屏设置","Startup, display preparation and display-off settings"},
             {"显示准备","Display preparation"},{"一键准备","Prepare"},{"重新检查","Check again"},
-            {"每次重新识别实体屏与虚拟屏，并按需匹配缩放","Recheck physical and virtual displays and match scaling when needed"},
+            {"核验实体屏布局与关屏恢复计划","Verify the physical layout and screen-off recovery plan"},{"显示核验","Display check"},
             {"已就绪","Ready"},{"检查中…","Checking…"},{"需要准备","Needs preparation"},{"未启用","Disabled"},{"检查失败","Check failed"},
             {"检查","Check"},
             {"基础设置","Basic settings"},{"空闲关屏","Idle display off"},{"没有实体键鼠操作后自动关闭显示器","Turn off the display after no physical input"},
@@ -218,7 +218,7 @@ namespace ScreenOffTray.SettingsUi
             DiagnosticText.Text=diagnostics??"";
             RecheckButton.IsEnabled=canRecheck && !working;
             NoticeAction.IsEnabled=canPrepare && !working;
-            NoticeAction.Content=T("一键准备","Prepare");
+            NoticeAction.Content=T("重新检查","Check again");
             CancelPrepareButton.Visibility=preparing?Visibility.Visible:Visibility.Collapsed;
             if(ready){NoticeIconSurface.Background=(Brush)FindResource("Success");SetupNotice.Background=(Brush)FindResource("SuccessSurface");NoticeIcon.Text="✓";}
             else if(checking||preparing){NoticeIconSurface.Background=(Brush)FindResource("Warning");SetupNotice.Background=(Brush)FindResource("WarningSurface");NoticeIcon.Text="…";}
