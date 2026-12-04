@@ -192,21 +192,21 @@ namespace ScreenOffTray.Tests
                 Pump(callbacks, () => state.HasSettledResult);
                 clock.Value += 2000; state.CheckSettlingScene();
                 Pump(callbacks, () => state.IsReady);
-                Check(!state.CanPrepareDesktopMode && probeCalls == 2, "normal desktop becomes ready through two automatic read-only checks");
+                Check(state.ModePreparationId == 0 && probeCalls == 2, "normal desktop becomes ready through two automatic read-only checks");
                 Check(!state.PrepareDesktopMode(() => true, a => { throw new Exception("Unexpected repair"); }),
                     "ordinary compatible scenes cannot start mode repair");
 
                 observed = missing;
                 state.SignalTopologyChange();
-                Check(!state.IsReady && !state.CanPrepareDesktopMode, "a topology event revokes the old authorization immediately");
+                Check(!state.IsReady && state.ModePreparationId == 0, "a topology event revokes the old authorization immediately");
                 state.Invalidate();
                 clock.Value += 2000; state.CheckSettlingScene();
                 Pump(callbacks, () => state.HasSettledResult);
-                Check(!state.IsReady && state.HasTrustedPreparation && state.CanPrepareDesktopMode && state.Detail(true).Contains("2880 × 1800"),
+                Check(!state.IsReady && state.HasTrustedPreparation && state.ModePreparationId != 0 && state.Detail(true).Contains("2880 × 1800"),
                     "a missing mode enables only the explicit repair and retains trusted evidence");
                 state.RecheckRequested();
                 Pump(callbacks, () => state.HasSettledResult);
-                Check(state.CanPrepareDesktopMode && probeCalls == 4 &&
+                Check(state.ModePreparationId != 0 && probeCalls == 4 &&
                     !state.PrepareDesktopMode(() => false, a => { throw new Exception("Unexpected repair"); }),
                     "manual recheck is read-only and a blocked desktop cannot begin repair");
 
@@ -236,7 +236,7 @@ namespace ScreenOffTray.Tests
                 Pump(callbacks, () => !state.Preparing);
                 clock.Value += 2000; state.CheckSettlingScene();
                 Pump(callbacks, () => state.HasSettledResult);
-                Check(state.CanPrepareDesktopMode && !state.IsReady && protectedFile.Restarts == 0 && state.Detail(true).Contains("Configuration is protected"),
+                Check(state.ModePreparationId != 0 && !state.IsReady && protectedFile.Restarts == 0 && state.Detail(true).Contains("Configuration is protected"),
                     "failed mutation remains visible after automatic recheck without reloading the device");
 
                 using (var entered = new ManualResetEvent(false))
@@ -256,11 +256,11 @@ namespace ScreenOffTray.Tests
                     try {
                         Check(entered.WaitOne(3000), "the simulated device emits a topology notification while restarting");
                         state.RecheckRequested();
-                        Check(state.Preparing && !state.CanPrepareDesktopMode && !state.CanRecheck && !state.IsReady,
+                        Check(state.Preparing && state.ModePreparationId == 0 && !state.CanRecheck && !state.IsReady,
                             "device restart prevents overlapping preparation, checks and screen-off");
                     } finally { released.Set(); }
                     Pump(callbacks, () => !state.Preparing);
-                    Check(repaired.Writes == 1 && repaired.Restarts == 1 && !state.IsReady && !state.CanPrepareDesktopMode &&
+                    Check(repaired.Writes == 1 && repaired.Restarts == 1 && !state.IsReady && state.ModePreparationId == 0 &&
                         evidence.Value.Completed == "old-profile" && state.HasTrustedPreparation,
                         "repair appends once, leaves evidence unchanged, and grants no unverified readiness");
 
@@ -269,7 +269,7 @@ namespace ScreenOffTray.Tests
                     Check(!state.IsReady, "a single successful post-reload probe still leaves screen-off paused");
                     clock.Value += 2000; state.CheckSettlingScene();
                     Pump(callbacks, () => state.IsReady);
-                    Check(!state.CanPrepareDesktopMode && state.CanRecheck && state.LastPreparationError.Length == 0,
+                    Check(state.ModePreparationId == 0 && state.CanRecheck && state.LastPreparationError.Length == 0,
                         "stable read-only verification restores readiness and removes the preparation prompt");
                 }
             }

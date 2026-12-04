@@ -88,7 +88,7 @@ namespace ScreenOffTray
         // obtains its own live requirement before any mode or CCD operation.
         internal bool CanPrepareDisplay { get { lock (autoSync) return !MultiScreenTrialScene && sceneNotificationsAvailable && !disposed && !checking && !SceneSettling && !Preparing && !workerOccupied && !queryWorker.Occupied && !recoveryUnresolved &&
             (!HasTrustedPreparation || !HasSettledResult || !Result.SceneUnusable); } }
-        internal bool CanPrepareDesktopMode { get { return DesktopModeToPrepare != null; } }
+        internal long ModePreparationId { get { return DesktopModeToPrepare == null ? 0 : queryId; } }
         private VirtualModeRequirement DesktopModeToPrepare
         {
             get {

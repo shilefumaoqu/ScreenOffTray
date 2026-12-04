@@ -183,22 +183,34 @@ namespace ScreenOffTray.Tests
                         "access denied retains the two read-only rechecks without offering mode repair");
                     var missingMode = new VirtualModeRequirement { Width = 2880, Height = 1800, Rotation = 1,
                         PhysicalKey = "physical|fixture|192", VirtualDevice = "virtual", Instance = "fixture", DriverKey = "driver" };
+                    Set(setup,"queryId",41L);
                     Set(setup,"<Result>k__BackingField",DisplaySetupProbe.MissingDesktopResolution("p", missingMode, "mode absent"));
                     var repairable=(ViewState)export.Invoke(root,null);
-                    Check(repairable.CanPrepare && repairable.CanRecheck && !repairable.Ready &&
+                    Check(repairable.CanPrepare && repairable.ModePreparationId==41 && repairable.CanRecheck && !repairable.Ready &&
                         repairable.DetailZh.Contains("一键准备") && repairable.DetailEn.Contains("2880 × 1800"),
                         "a settled exact missing mode exposes the independent preparation action in both languages");
                     setup.SignalTopologyChange();
                     Check(!((ViewState)export.Invoke(root,null)).CanPrepare,
                         "the stale display result cannot offer repair after the first topology signal");
                     Set(setup,"settledTopologyVersion",setup.TopologyVersion);
+                    Set(setup,"queryId",42L);
+                    var currentMode = new VirtualModeRequirement { Width = 2560, Height = 1600, Rotation = 1,
+                        PhysicalKey = "physical|fixture|192", VirtualDevice = "virtual", Instance = "fixture", DriverKey = "driver" };
+                    Set(setup,"<Result>k__BackingField",DisplaySetupProbe.MissingDesktopResolution("new-scene", currentMode, "mode absent"));
+                    var latestRepair=(ViewState)export.Invoke(root,null);
+                    var displayCommand=typeof(TrayApplicationContext).GetMethod("HandleUiCommand",Fields);
+                    Packet staleReply=null;
+                    displayCommand.Invoke(root,new object[]{new Packet{Kind="prepare",State=new ViewState{ModePreparationId=repairable.ModePreparationId}},
+                        new Action<Packet>(p=>staleReply=p)});
+                    Check(latestRepair.CanPrepare && latestRepair.ModePreparationId==42 && staleReply!=null &&
+                        staleReply.Code=="operation_rejected" && !setup.Preparing,
+                        "a delayed Settings command cannot apply its approval to a different missing resolution");
                     Set(setup,"<Result>k__BackingField",new DisplaySetupResult{SceneUnusable=true,En="Virtual endpoint unavailable",Zh="虚拟屏暂不可用"});
                     var wakeWait=(SessionFlow)typeof(OledSession).GetField("flow",Fields).GetValue(session);
                     wakeWait.Complete(0,true,displayRestored:true);
                     var waiting=(ViewState)export.Invoke(root,null);
                     Check(!waiting.CanRecheck && !waiting.CanPrepare && waiting.StatusZh.Contains("等待键鼠松开"),
                         "both display check buttons are disabled while the session waits for wake input");
-                    var displayCommand=typeof(TrayApplicationContext).GetMethod("HandleUiCommand",Fields);
                     foreach(string command in new[]{"prepare","recheck"}) {
                         Packet reply=null;
                         displayCommand.Invoke(root,new object[]{new Packet{Kind=command},new Action<Packet>(p=>reply=p)});
