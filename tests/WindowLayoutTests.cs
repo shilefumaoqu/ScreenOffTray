@@ -103,6 +103,22 @@ internal static class WindowLayoutTests
             "input during the second probe leaves the current window maximized");
 
         window.WindowState = FormWindowState.Normal;
+        Move(handle, new Rectangle(desktop.Right + 40, desktop.Bottom + 40, original.Width, original.Height));
+        deliveredInput = false;
+        var newerPosition = new Rectangle(userPosition.X + 92, userPosition.Y + 36,
+            userPosition.Width + 33, userPosition.Height + 15);
+        window.OnProbe = () => {
+            window.OnPositionChanged = () => {
+                deliveredInput = true;
+                Move(handle, newerPosition);
+            };
+        };
+        maximized.Restore(() => true, () => !deliveredInput);
+        Pump();
+        Check(deliveredInput && window.WindowState == FormWindowState.Normal && GetBounds(handle) == newerPosition,
+            "a user move during the first placement survives the attempted maximization");
+
+        window.WindowState = FormWindowState.Normal;
         PumpUntil(delegate { return window.WindowState == FormWindowState.Normal; }, "window did not return to normal state");
         WindowLayoutSnapshot normal = WindowLayoutSnapshot.Capture();
         window.WindowState = FormWindowState.Minimized;
@@ -187,7 +203,7 @@ internal static class WindowLayoutTests
 
     private sealed class MoveOnProbeForm : Form
     {
-        internal Action OnProbe;
+        internal Action OnProbe, OnPositionChanged;
         protected override void WndProc(ref Message message)
         {
             if (message.Msg == 0 && OnProbe != null) {
@@ -196,6 +212,11 @@ internal static class WindowLayoutTests
                 move();
             }
             base.WndProc(ref message);
+            if (message.Msg == 0x0047 && OnPositionChanged != null && MonitorFromWindow(Handle, 0) != IntPtr.Zero) {
+                Action move = OnPositionChanged;
+                OnPositionChanged = null;
+                move();
+            }
         }
     }
 

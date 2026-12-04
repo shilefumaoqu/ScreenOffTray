@@ -107,6 +107,7 @@ namespace OledPrototype
                     var relocated = Placement.Create();
                     Rect relocatedBounds;
                     if (!GetWindowPlacement(saved.Handle, ref relocated) || !GetWindowRect(saved.Handle, out relocatedBounds) ||
+                        relocated.Show != ShowNormal || !relocated.Normal.Matches(normal.Normal) ||
                         !CanMoveUnchanged(saved, relocated, relocatedBounds, layoutIsCurrent)) return false;
                 }
             }
