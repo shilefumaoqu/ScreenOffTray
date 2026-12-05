@@ -386,7 +386,7 @@ namespace ScreenOffTray.SettingsUi
             if (SidebarColumn == null) return;
             double width = ActualWidth > 0 ? ActualWidth : Width;
             bool compact = width < 600;
-            SidebarColumn.Width = new GridLength(compact ? 64 : 160);
+            SidebarColumn.Width = new GridLength(compact ? 64 : 170);
             Visibility labels = compact ? Visibility.Collapsed : Visibility.Visible;
             BrandText.Visibility = labels;
             GeneralNavText.Visibility = labels;
@@ -395,7 +395,7 @@ namespace ScreenOffTray.SettingsUi
             AboutNavText.Visibility = labels;
             SidebarStatusText.Visibility = labels;
             SidebarStatusButton.Visibility = labels;
-            SidebarVersionText.Visibility = labels;
+            SidebarVersionBadge.Visibility = labels;
         }
 
         public void SetStatus(string ready, string source, string caption, string protection)
