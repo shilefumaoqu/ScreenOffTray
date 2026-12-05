@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
@@ -65,6 +65,7 @@ namespace ScreenOffTray.SettingsUi
             var next=new SettingsWindow(language=="en");rendered=false;window=next;application.MainWindow=next;
             next.SaveRequested+=Save;
             next.AddPathRequested+=Add;
+            next.RemovePathRequested+=RemovePath;
             next.WhitelistRemoveRequested+=Remove;
             next.RecheckRequested+=delegate {Send("recheck");};
             next.RefreshRequested+=delegate {Send("refresh");};
@@ -81,8 +82,8 @@ namespace ScreenOffTray.SettingsUi
             next.CaptureChanged+=focus=>client.Notify(new Packet{Kind="capture",Flag=focus});
             next.LanguageRequested+=delegate {
                 if(changingLanguage || window!=next)return;
-                var values=Draft();language=values.Language;changingLanguage=true;
-                try {Build(values);}finally{changingLanguage=false;}
+                language=next.UiLanguage;
+                if(state!=null)Present();
             };
             next.Closing+=Closing;
             next.Closed+=delegate {if(window==next && !changingLanguage){client.Notify(new Packet{Kind="capture",Flag=false});window=null;application.Shutdown();}};
@@ -155,6 +156,8 @@ namespace ScreenOffTray.SettingsUi
         {if(state==null || state.Sources==null || state.Sources.Length==0)return;ChangeList("whitelistAdd",path);}
         private static void Remove()
         {if(state==null || window.SelectedPath==null)return;ChangeList("whitelistRemove",window.SelectedPath);}
+        private static void RemovePath(string path)
+        {if(state==null || String.IsNullOrEmpty(path))return;ChangeList("whitelistRemove",path);}
         private static async void ChangeList(string kind,string path)
         {if(listChanging || disconnected)return;listChanging=true;window.SetListBusy(true);
             try{var result=await client.Command(new Packet{Kind=kind,Paths=new[]{path}});if(window!=null && !String.IsNullOrEmpty(result.Error))window.SetError(result.Error);}
