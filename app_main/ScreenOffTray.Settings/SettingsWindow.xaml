@@ -25,7 +25,7 @@
             BorderBrush="{DynamicResource WindowShellBorder}" BorderThickness="1" ClipToBounds="True">
       <Grid>
         <Grid.ColumnDefinitions>
-          <ColumnDefinition x:Name="SidebarColumn" Width="170"/>
+          <ColumnDefinition x:Name="SidebarColumn" Width="164"/>
           <ColumnDefinition Width="*"/>
         </Grid.ColumnDefinitions>
 
@@ -39,17 +39,10 @@
               <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
 
-            <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="6,2,6,20" Background="Transparent" MouseLeftButtonDown="OnHeaderMouseDown">
-              <Image Source="Assets/app-icon.png" Width="32" Height="32" Margin="0,0,10,0" Stretch="Uniform"/>
-              <StackPanel VerticalAlignment="Center">
-                <TextBlock x:Name="BrandText" Text="ScreenOffTray" FontSize="13.5" FontWeight="SemiBold"
-                           Foreground="{DynamicResource Text1}"/>
-                <Border x:Name="SidebarVersionBadge" HorizontalAlignment="Left" Margin="0,3,0,0" Padding="6,1" CornerRadius="7"
-                        Background="{DynamicResource FillControl}" BorderBrush="{DynamicResource Stroke}" BorderThickness="1">
-                  <TextBlock x:Name="SidebarVersionText" Text="{DynamicResource Str_VersionTag}" FontFamily="{StaticResource MonoFont}"
-                             Foreground="{DynamicResource Text2}" FontSize="9.5" FontWeight="Medium"/>
-                </Border>
-              </StackPanel>
+            <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="6,4,6,20" Background="Transparent" MouseLeftButtonDown="OnHeaderMouseDown">
+              <Image Source="Assets/app-icon.png" Width="28" Height="28" Margin="0,0,9,0" Stretch="Uniform"/>
+              <TextBlock x:Name="BrandText" Text="ScreenOffTray" FontSize="13.5" FontWeight="SemiBold"
+                         Foreground="{DynamicResource Text1}" VerticalAlignment="Center"/>
             </StackPanel>
 
             <StackPanel Grid.Row="1">
