@@ -210,6 +210,7 @@ namespace ScreenOffTray.SettingsUi
             bool working = checking || settling || preparing;
             bool showNotice = migrationNeeded || preparing || (!ready && !settling);
             SetupNotice.Visibility = showNotice ? Visibility.Visible : Visibility.Collapsed;
+            ReadyStatusStrip.Visibility = showNotice ? Visibility.Collapsed : Visibility.Visible;
             NoticeTitle.Text = T("需要重新匹配屏幕", "Screen setup needs a quick sync");
             NoticeBody.Text = migrationNeeded
                 ? T("发现不同的旧关闭时间，请选择要保留的值。", "Previous timeouts differ. Choose the value to keep.")
@@ -401,10 +402,14 @@ namespace ScreenOffTray.SettingsUi
         {
             string status = (ready ?? "").Replace("✓ ", "");
             SidebarStatusText.Text = status;
+            TopStatusTitle.Text = String.IsNullOrEmpty(status) ? T("屏幕已就绪", "Screen ready") : status;
+            TopStatusSub.Text = T("超过 " + Minutes + " 分钟没动键鼠会自动关屏，唤醒后窗口回到原位", "Turns off after " + Minutes + " min idle; windows stay in place on wake");
             bool success = status.IndexOf("已就绪", StringComparison.Ordinal) >= 0 || status.IndexOf("ready", StringComparison.OrdinalIgnoreCase) >= 0;
             bool warning = status.IndexOf("检查", StringComparison.Ordinal) >= 0 || status.IndexOf("check", StringComparison.OrdinalIgnoreCase) >= 0 ||
                            status.IndexOf("需要", StringComparison.Ordinal) >= 0 || status.IndexOf("need", StringComparison.OrdinalIgnoreCase) >= 0;
-            SidebarStatusDot.Fill = (Brush)FindResource(success ? "Success" : warning ? "Warning" : "Text3");
+            Brush dotBrush = (Brush)FindResource(success ? "Success" : warning ? "Warning" : "Text3");
+            SidebarStatusDot.Fill = dotBrush;
+            TopStatusDot.Fill = dotBrush;
         }
 
         public void SetUpdate(string value, bool available, string phase = "", int percent = 0, bool canDownload = true)

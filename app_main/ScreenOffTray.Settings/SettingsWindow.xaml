@@ -40,9 +40,13 @@
             </Grid.RowDefinitions>
 
             <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="6,2,6,18" Background="Transparent" MouseLeftButtonDown="OnHeaderMouseDown">
-              <Image Source="Assets/app-icon.png" Width="26" Height="26" Margin="0,0,9,0" Stretch="Uniform"/>
-              <TextBlock x:Name="BrandText" Text="ScreenOffTray" FontSize="13.5" FontWeight="SemiBold"
-                         Foreground="{DynamicResource Text1}" VerticalAlignment="Center"/>
+              <Image Source="Assets/app-icon.png" Width="28" Height="28" Margin="0,0,9,0" Stretch="Uniform"/>
+              <StackPanel VerticalAlignment="Center">
+                <TextBlock x:Name="BrandText" Text="ScreenOffTray" FontSize="13.5" FontWeight="SemiBold"
+                           Foreground="{DynamicResource Text1}"/>
+                <TextBlock x:Name="SidebarVersionText" Text="{DynamicResource Str_VersionTag}" Foreground="{DynamicResource Text3}"
+                           FontSize="10.5" Margin="0,1,0,0"/>
+              </StackPanel>
             </StackPanel>
 
             <StackPanel Grid.Row="1">
@@ -83,7 +87,7 @@
               </RadioButton>
             </StackPanel>
 
-            <!-- Persistent Bottom Status Capsule + Subtle Version Tag -->
+            <!-- Persistent Bottom Status Capsule -->
             <StackPanel Grid.Row="2">
               <Border Background="{DynamicResource CardBackground}" BorderBrush="{DynamicResource Stroke}" BorderThickness="1" CornerRadius="10" Padding="9,8">
                 <Grid>
@@ -102,8 +106,6 @@
                   </Button>
                 </Grid>
               </Border>
-              <TextBlock x:Name="SidebarVersionText" Text="{DynamicResource Str_VersionTag}" Foreground="{DynamicResource Text3}"
-                         FontSize="11" Margin="4,7,0,0"/>
             </StackPanel>
           </Grid>
         </Border>
@@ -148,6 +150,22 @@
                       <ComboBox x:Name="MigrationChoices" Style="{StaticResource ThemedComboBox}" Width="96" Margin="0,0,8,0"/>
                       <Button x:Name="MigrationApply" Style="{StaticResource PrimaryButton}" Content="{DynamicResource Str_BtnApply}" Click="OnMigrationApply"/>
                     </StackPanel>
+                  </Grid>
+                </Border>
+
+                <!-- Normal Status Summary Strip (shown when ready; replaced by SetupNotice on alert) -->
+                <Border x:Name="ReadyStatusStrip" Style="{StaticResource SettingCard}" Padding="14,11">
+                  <Grid>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,10,0">
+                      <Ellipse x:Name="TopStatusDot" Width="9" Height="9" Fill="{DynamicResource Success}" Margin="0,0,10,0" VerticalAlignment="Center"/>
+                      <StackPanel>
+                        <TextBlock x:Name="TopStatusTitle" Text="屏幕已就绪" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource Text1}"/>
+                        <TextBlock x:Name="TopStatusSub" Text="超过设定时间没动键鼠会自动关屏，唤醒后窗口回到原位" FontSize="12" Foreground="{DynamicResource Text2}" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                      </StackPanel>
+                    </StackPanel>
+                    <Button x:Name="TopRecheckButton" Grid.Column="1" Style="{StaticResource SecondaryButton}" Content="{DynamicResource Str_BtnCheck}"
+                            IsEnabled="{Binding IsEnabled, ElementName=SidebarStatusButton, FallbackValue=False}" VerticalAlignment="Center" Click="OnCheckClick"/>
                   </Grid>
                 </Border>
 
