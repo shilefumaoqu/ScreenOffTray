@@ -89,9 +89,9 @@ namespace ScreenOffTray.SettingsUi
             r["Text1"] = Brush("#FF0D0F12");
             r["Text2"] = Brush("#FF555B66");
             r["Text3"] = Brush("#FF8B92A0");
-            r["Accent"] = Brush("#FF111318");
-            r["AccentHover"] = Brush("#FF272B35");
-            r["AccentSoft"] = Brush("#12111318");
+            r["Accent"] = Brush("#FF3B66D4");
+            r["AccentHover"] = Brush("#FF2F55BA");
+            r["AccentSoft"] = Brush("#1C3B66D4");
             r["AccentForeground"] = Brush("#FFFFFFFF");
             r["Success"] = Brush("#FF1F9D55");
             r["SuccessSurface"] = Brush("#FFEEF9F2");
@@ -118,10 +118,10 @@ namespace ScreenOffTray.SettingsUi
             r["Text1"] = Brush("#FFF5F6F8");
             r["Text2"] = Brush("#FF9CA3AF");
             r["Text3"] = Brush("#FF646B7A");
-            r["Accent"] = Brush("#FFF5F6F8");
-            r["AccentHover"] = Brush("#FFDCDFE6");
-            r["AccentSoft"] = Brush("#1CF5F6F8");
-            r["AccentForeground"] = Brush("#FF0A0B0E");
+            r["Accent"] = Brush("#FF6B93FF");
+            r["AccentHover"] = Brush("#FF82A4FF");
+            r["AccentSoft"] = Brush("#296B93FF");
+            r["AccentForeground"] = Brush("#FF0B1020");
             r["Success"] = Brush("#FF34D399");
             r["SuccessSurface"] = Brush("#2234D399");
             r["Warning"] = Brush("#FFFBBF24");
