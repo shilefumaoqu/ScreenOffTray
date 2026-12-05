@@ -402,7 +402,8 @@ namespace ScreenOffTray.SettingsUi
             string status = (ready ?? "").Replace("✓ ", "");
             SidebarStatusText.Text = status;
             TopStatusTitle.Text = String.IsNullOrEmpty(status) ? T("屏幕已就绪", "Screen ready") : status;
-            TopStatusSub.Text = T("超过 " + Minutes + " 分钟没动键鼠会自动关屏，唤醒后窗口回到原位", "Turns off after " + Minutes + " min idle; windows stay in place on wake");
+            TopStatusBadgeText.Text = T(Minutes + " 分钟自动关屏", "Auto off · " + Minutes + " min");
+            TopStatusSub.Text = T("显示器已匹配 · 唤醒后窗口不乱", "Display matched · Windows stay in place on wake");
             bool success = status.IndexOf("已就绪", StringComparison.Ordinal) >= 0 || status.IndexOf("ready", StringComparison.OrdinalIgnoreCase) >= 0;
             bool warning = status.IndexOf("检查", StringComparison.Ordinal) >= 0 || status.IndexOf("check", StringComparison.OrdinalIgnoreCase) >= 0 ||
                            status.IndexOf("需要", StringComparison.Ordinal) >= 0 || status.IndexOf("need", StringComparison.OrdinalIgnoreCase) >= 0;

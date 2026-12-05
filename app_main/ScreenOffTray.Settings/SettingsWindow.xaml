@@ -156,8 +156,13 @@
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,10,0">
                       <Ellipse x:Name="TopStatusDot" Width="9" Height="9" Fill="{DynamicResource Success}" Margin="0,0,10,0" VerticalAlignment="Center"/>
                       <StackPanel>
-                        <TextBlock x:Name="TopStatusTitle" Text="屏幕已就绪" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource Text1}"/>
-                        <TextBlock x:Name="TopStatusSub" Text="超过设定时间没动键鼠会自动关屏，唤醒后窗口回到原位" FontSize="12" Foreground="{DynamicResource Text2}" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                          <TextBlock x:Name="TopStatusTitle" Text="屏幕已就绪" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource Text1}" VerticalAlignment="Center"/>
+                          <Border x:Name="TopStatusBadge" Margin="8,0,0,0" Padding="7,2" CornerRadius="9" Background="{DynamicResource SuccessSurface}" VerticalAlignment="Center">
+                            <TextBlock x:Name="TopStatusBadgeText" Text="3 分钟自动关屏" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource Success}"/>
+                          </Border>
+                        </StackPanel>
+                        <TextBlock x:Name="TopStatusSub" Text="显示器已匹配 · 唤醒后窗口不乱" FontSize="12" Foreground="{DynamicResource Text2}" Margin="0,3,0,0" TextWrapping="Wrap"/>
                       </StackPanel>
                     </StackPanel>
                     <Button x:Name="TopRecheckButton" Grid.Column="1" Style="{StaticResource SecondaryButton}" Content="{DynamicResource Str_BtnCheck}"
