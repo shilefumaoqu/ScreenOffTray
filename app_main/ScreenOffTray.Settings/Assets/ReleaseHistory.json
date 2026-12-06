@@ -1,5 +1,11 @@
 [
   {
+    "Version": "0.3.3", "Date": "", "Candidate": true,
+    "Sections": [
+      { "Kind": "improved", "Zh": ["常规页的空闲更新选项更紧凑，说明文字更清楚。", "外观页预览跟随当前主题与材质，便于切换前查看。", "关于页更新日志保留清晰的键盘焦点，并尊重系统减弱动画设置。"], "En": ["The idle update option on General is more compact, with clearer supporting text.", "Appearance previews follow the current theme and material so changes are easier to compare.", "The About changelog keeps keyboard focus visible and respects the system reduced-motion setting."] }
+    ]
+  },
+  {
     "Version": "0.3.2", "Date": "", "Candidate": false,
     "Sections": [
       { "Kind": "added", "Zh": ["关于页提供离线更新日志，可逐个展开版本查看。", "可选择在空闲时自动下载已校验的新版本，安装仍需确认。"], "En": ["About includes an offline changelog with expandable version entries.", "Optionally download verified updates while idle, then confirm installation."] },

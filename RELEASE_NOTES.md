@@ -1,3 +1,19 @@
+# ScreenOffTray 0.3.3
+
+## 简体中文
+
+- 「常规」页在关闭自动检查更新后收起空闲下载选项，重新开启时保留原来的选择。
+- 「外观」页用窗口缩略图展示四种风格，并标出跟随系统时正在使用的风格。
+- 修复「关于」页检查更新时卡片跳动、部分键盘焦点框被裁切的问题。系统启用减弱动画时，按钮和主题卡片保持原位。
+
+## English
+
+- General folds away idle downloads when automatic checks are off and remembers the selection when checks are turned back on.
+- Appearance shows four window previews and marks the theme currently in use when following the system.
+- About keeps the cards steady during update checks. Keyboard focus rings stay visible, and buttons and theme previews stay in place when reduced motion is enabled.
+
+---
+
 # ScreenOffTray 0.3.2
 
 ## 简体中文

@@ -153,7 +153,10 @@
             $(id).setAttribute("aria-checked", value);
           }
           $("limitStepper").style.opacity = draft.LimitEnabled ? "1" : "0.45";
-          if (idleUpdatesRow) idleUpdatesRow.classList.toggle("collapsed", !draft.AutomaticUpdates);
+          if (idleUpdatesRow) {
+            idleUpdatesRow.classList.toggle("collapsed", !draft.AutomaticUpdates);
+            idleUpdatesRow.inert = !draft.AutomaticUpdates;
+          }
           $("swIdleUpdates").disabled = blocked || !draft.AutomaticUpdates;
           $("minutePresets").querySelectorAll("button").forEach(b => b.classList.toggle("active", Number(b.dataset.min) === draft.Minutes));
         }
@@ -208,7 +211,7 @@
         $("updateStatusLine").textContent = updateStatus || "";
         $("updateStatusLine").classList.toggle("is-current", !!live.UpdateUpToDate);
         display("updateStatusLine", !!updateStatus, live.UpdateUpToDate ? "flex" : "");
-        if (aboutTagline) display("aboutTagline", !updateStatus);
+        if (aboutTagline) aboutTagline.style.visibility = updateStatus ? "hidden" : "";
         display("updateProgressTrack", phase === "downloading" || phase === "verifying");
         $("updateProgressFill").style.width = Math.max(0, Math.min(100, live.UpdatePercent)) + "%";
         $("btnCheckUpdate").textContent = phase === "ready" ? label("保存并重启更新", "Save and restart to update") :

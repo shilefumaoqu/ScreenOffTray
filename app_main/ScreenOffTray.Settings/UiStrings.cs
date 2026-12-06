@@ -44,7 +44,7 @@ namespace ScreenOffTray.SettingsUi
                 }
             }
             catch { }
-            return "0.3.2";
+            return "0.3.3";
         }
 
         private static readonly Dictionary<string, string> Chinese = new Dictionary<string, string>

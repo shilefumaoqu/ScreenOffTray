@@ -3,8 +3,8 @@
   <h1>ScreenOffTray</h1>
   <p><strong>Turn off your display while your work continues.</strong></p>
   <p>A Windows tray utility that turns off the display by shortcut or idle timer while downloads and other work keep running.</p>
-  <p><a href="https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.2">v0.3.2</a> · Windows 10 22H2 / Windows 11 x64 · .NET Framework 4.8 · <a href="LICENSE">MIT</a></p>
-  <p><a href="https://github.com/shilefumaoqu/ScreenOffTray/releases/download/v0.3.2/ScreenOffTray-0.3.2-Setup-x64.exe"><strong>Download ScreenOffTray v0.3.2 for Windows x64</strong></a></p>
+  <p><a href="https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.3">v0.3.3</a> · Windows 10 22H2 / Windows 11 x64 · .NET Framework 4.8 · <a href="LICENSE">MIT</a></p>
+  <p><a href="https://github.com/shilefumaoqu/ScreenOffTray/releases/download/v0.3.3/ScreenOffTray-0.3.3-Setup-x64.exe"><strong>Download ScreenOffTray v0.3.3 for Windows x64</strong></a></p>
   <p><a href="README.md">简体中文</a> · English</p>
   <p><a href="#features">Screenshots</a> · <a href="#quick-start">Install and upgrade</a> · <a href="#settings">Settings</a> · <a href="#version-notes">Changelog</a></p>
 </div>
@@ -42,7 +42,7 @@
   </tr>
 </table>
 
-These screenshots show the actual v0.3.2 Settings window with isolated demonstration data. The current four-page screenshots show the Simplified Chinese interface. The wake image is an explanation from About, not evidence of a physical display turning off. The pages are General, Playback protection, Appearance and About. See [actual colors, desktop Acrylic photographs and validation limits](support/docs/原生玻璃验证.md).
+These screenshots show the actual v0.3.2 Settings window with isolated demonstration data. The four-page screenshots show the Simplified Chinese interface. The wake image is an explanation from About, not evidence of a physical display turning off. The pages are General, Playback protection, Appearance and About. See [actual colors, desktop Acrylic photographs and validation limits](support/docs/原生玻璃验证.md).
 
 <a id="quick-start"></a>
 
@@ -50,7 +50,7 @@ These screenshots show the actual v0.3.2 Settings window with isolated demonstra
 
 Supports one physical display and multiple independent extended displays that pass read-only display validation. The original layout is restored when available. See [display configurations and known limits](support/docs/验证与限制.md). The app does not lock, sleep, hibernate or shut down the computer.
 
-1. [Download the v0.3.2 Windows x64 installer](https://github.com/shilefumaoqu/ScreenOffTray/releases/download/v0.3.2/ScreenOffTray-0.3.2-Setup-x64.exe), run it and approve the administrator prompt. Setup works offline and does not download .NET Framework 4.8; first-time setup allows choosing a folder.
+1. [Download the v0.3.3 Windows x64 installer](https://github.com/shilefumaoqu/ScreenOffTray/releases/download/v0.3.3/ScreenOffTray-0.3.3-Setup-x64.exe), run it and approve the administrator prompt. Setup works offline and does not download .NET Framework 4.8; first-time setup allows choosing a folder.
 2. At the end of first installation, select “完成并配置” (Finish and configure). The app checks the display-off and recovery layouts. Only when a single display is confirmed to need a virtual resolution does Settings offer Prepare; the app checks again after preparation. If verification fails, the reason is shown and display-off stays paused.
 3. Open Settings from the tray and select Save after making changes. Press `Ctrl+Alt+F10` or choose Turn off now in the tray menu. Closing Settings leaves the app running; select Exit from the tray menu to quit.
 
@@ -85,6 +85,14 @@ A virtual display driver keeps the desktop running. Effects on automatic discret
 <a id="version-notes"></a>
 
 ## Changelog
+
+### v0.3.3
+
+- The idle download option on General is more compact, with clearer supporting text. Appearance previews follow the selected theme and material.
+- The About changelog keeps keyboard focus visible and respects the system reduced-motion setting.
+- Based on merged PR #33. Screenshots remain actual v0.3.2 Settings captures.
+
+[Full release notes](https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.3) · [Earlier releases](https://github.com/shilefumaoqu/ScreenOffTray/releases) · [Report an issue](https://github.com/shilefumaoqu/ScreenOffTray/issues)
 
 ### v0.3.2
 
