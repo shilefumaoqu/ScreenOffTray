@@ -61,6 +61,8 @@ After a display is connected or removed, or its resolution, orientation or scale
 
 Upgrades reuse the installation folder and preserve settings; Setup refuses to overwrite a running app. Everyday use needs no administrator rights. The installer and application are unsigned; the virtual display driver retains its upstream signature.
 
+**User data.** The idle timeout, shortcut, appearance and playback allowlist are saved in `user.config` in a subfolder of `%LOCALAPPDATA%\ScreenOffTray`. Logs and display recovery snapshots are in `%LOCALAPPDATA%\ScreenOffTray\运行记录`. Keep `user.config` and its containing folder when upgrading manually.
+
 <a id="settings"></a>
 
 ## Settings
