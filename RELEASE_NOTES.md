@@ -25,7 +25,7 @@
 - **需要时才补分辨率。** 正常显示检查自动进行。单屏确实缺少所需虚拟分辨率时才显示「一键准备」。对可写配置补齐模式后，程序会自动复检。受保护的配置由配置所有者处理。
 - **可从 0.3.0 软件内升级。** 在「关于 → 检查更新」下载并校验安装包，再点击「保存并重启更新」。普通升级保留设置并复用现有可用驱动。
 
-实机验证覆盖单屏只读预检和虚拟模式读取。隔离测试覆盖缺模式写入、驱动重载和窗口回位的输入保护。本轮跳过了实机双屏窗口回位。详见 [PR #26](https://github.com/shilefumaoqu/ScreenOffTray/pull/26) 和 [验证记录](docs/版本验证.md)。
+实机验证覆盖单屏只读预检和虚拟模式读取。隔离测试覆盖缺模式写入、驱动重载和窗口回位的输入保护。本轮跳过了实机双屏窗口回位。详见 [PR #26](https://github.com/shilefumaoqu/ScreenOffTray/pull/26) 和 [验证记录](support/docs/版本验证.md)。
 
 ## English
 
@@ -34,7 +34,7 @@
 - **Add missing resolutions on demand.** Routine checks run automatically. A verified single-display setup shows Prepare only when the required virtual resolution is missing. The app rechecks after the resolution is added to a writable configuration. Protected configurations remain under their owner’s control.
 - **Update from 0.3.0 in the app.** Open About → Check for updates. Download and verify the installer, then choose Save and restart to update. Routine upgrades retain settings and reuse a working driver.
 
-Live checks covered single-display preflight and read-only virtual mode enumeration. Isolated fixtures covered missing-mode writes, device reload and cancellation of pending window moves. Live dual-display window restoration was skipped. See [PR #26](https://github.com/shilefumaoqu/ScreenOffTray/pull/26) and the [validation notes](docs/版本验证.md).
+Live checks covered single-display preflight and read-only virtual mode enumeration. Isolated fixtures covered missing-mode writes, device reload and cancellation of pending window moves. Live dual-display window restoration was skipped. See [PR #26](https://github.com/shilefumaoqu/ScreenOffTray/pull/26) and the [validation notes](support/docs/版本验证.md).
 
 ---
 
@@ -45,7 +45,7 @@ Live checks covered single-display preflight and read-only virtual mode enumerat
 - 原屏恢复后，即使漏收唤醒键的松开事件，设置也能解除等待。首次实体输入仍只亮屏。左下和右侧的显示检查入口同步启用。
 - 支持较大的 Windows 显示查询，减少重复查询和分配。可键入空闲分钟数，双击托盘图标打开设置。普通升级保留设置并复用已有驱动。
 
-Validated extended displays can turn off together and return to their original layout on wake. When a display is unplugged, the recovery guard confirms the same surviving original displays for at least two seconds and retains the full snapshot. Supported single-display setups can prepare automatically. The first input still wakes the display, and both Settings check buttons share the same availability. See the [validation notes](docs/版本验证.md) for the tested configurations.
+Validated extended displays can turn off together and return to their original layout on wake. When a display is unplugged, the recovery guard confirms the same surviving original displays for at least two seconds and retains the full snapshot. Supported single-display setups can prepare automatically. The first input still wakes the display, and both Settings check buttons share the same availability. See the [validation notes](support/docs/版本验证.md) for the tested configurations.
 
 ---
 
@@ -84,7 +84,7 @@ If a screen-off health check fails, ScreenOffTray performs a bounded recheck so 
 - 改进快捷键稳定性。设置窗口留在后台时仍可用，关屏请求被拦下时提示原因。
 - 托盘设置可在关屏和恢复期间打开。关屏后定期只读复查，确认实体屏意外恢复输出时保留提示窗。安全恢复后满 30 秒无人操作，且通过安全检查，才尝试重新关屏一次。
 - Improved hotkey reliability and access to Settings during screen-off and recovery. An unexpected display output notice stays open, and a safe retry can follow 30 seconds without physical input.
-- 单实体屏实机候选通过实体快捷键、关屏状态下设置窗口呈现、意外亮屏提示及自动重关验证。见[验证记录](docs/版本验证.md)。
+- 单实体屏实机候选通过实体快捷键、关屏状态下设置窗口呈现、意外亮屏提示及自动重关验证。见[验证记录](support/docs/版本验证.md)。
 
 # ScreenOffTray 0.2.7
 
@@ -102,7 +102,7 @@ Rust now reads Windows media session states. The five-second poll interval, play
 
 **从 0.2.5 及更早版本升级到 0.2.6，仍需手动下载安装一次；应用内更新用于之后的新版本。** 保留原生玻璃、主题、设置路径、AppId、AssemblyVersion、关屏与恢复规则。旧版本继续独立保留。
 
-已完成隔离下载与控制器用例、中英文 UI 协议检查、实际 GitHub 下载与哈希校验及代码审查。未覆盖安装本机正式程序，真实 UAC、文件替换与安装后完整运行未计作通过；见 [版本验证](docs/版本验证.md)。
+已完成隔离下载与控制器用例、中英文 UI 协议检查、实际 GitHub 下载与哈希校验及代码审查。未覆盖安装本机正式程序，真实 UAC、文件替换与安装后完整运行未计作通过；见 [版本验证](support/docs/版本验证.md)。
 
 Adds in-app updates with download progress, cancellation, retry and manual fallback. Official Release asset names, HTTPS URLs, size and SHA256 are verified. “Save and restart to update” explicitly saves the current settings draft, exits normally and asks Windows for installation approval. No resident update service is added.
 
@@ -128,11 +128,11 @@ The reviewed and photographed Desktop Acrylic implementation is unchanged. AppId
 
 设置窗口接入真正的 Windows Desktop Acrylic 背景模糊，替代接近实色的表面。保持同一浅色窗口，在外部蓝、橙背景上完成真实桌面实拍：色调随背景变化，背后的文字和黑白纹理明显柔化，窗口自己的文字保持清楚。保留跟随系统／浅色／深色、Pane 风格控件与高光，不包含参考壁纸。系统不支持原生材质、关闭透明效果或高对比度时明确回退实色，不将其算作玻璃通过。
 
-79 项隔离检查通过，并补齐 DPI 裁切时序与窗口关闭处理。驱动、显示准备、关屏、输入恢复、播放保护、快捷键和设置格式未改。应用更新仍是打开可信 Setup 下载，不自动覆盖安装。本机未安装该候选。实拍和验证边界见 [原生玻璃验证](docs/原生玻璃验证.md)。原生 Acrylic 参数由 Windows 决定，与 Pane 自定义合成并非逐像素一致；深色双背景、跨 DPI 实机与 Windows 10 回退呈现尚未实机复验。历史版本保持独立。
+79 项隔离检查通过，并补齐 DPI 裁切时序与窗口关闭处理。驱动、显示准备、关屏、输入恢复、播放保护、快捷键和设置格式未改。应用更新仍是打开可信 Setup 下载，不自动覆盖安装。本机未安装该候选。实拍和验证边界见 [原生玻璃验证](support/docs/原生玻璃验证.md)。原生 Acrylic 参数由 Windows 决定，与 Pane 自定义合成并非逐像素一致；深色双背景、跨 DPI 实机与 Windows 10 回退呈现尚未实机复验。历史版本保持独立。
 
 Settings now uses real Windows Desktop Acrylic blur instead of a near-opaque surface. The same Light window was moved across separate blue and orange desktop backgrounds: tint changes, underlying text and black/white edges soften, and foreground text remains clear. System / Light / Dark, Pane-inspired controls and highlights remain; no reference wallpaper is included. Unsupported systems, disabled transparency and high contrast use an explicitly solid fallback, which is not counted as glass acceptance.
 
-Seventy-nine isolated checks passed, including deferred DPI clipping. Drivers, display preparation, display-off, input recovery, playback protection, hotkeys and settings formats are unchanged. Updating opens a trusted Setup download and never installs automatically. This candidate was not installed on the build machine. See [validation scope](docs/原生玻璃验证.md) for actual photographs and limitations. Windows controls the Acrylic parameters; this is not pixel-identical to Pane's custom compositor. Dark dual-background, real cross-DPI and Windows 10 fallback presentation remain unverified. Previous releases stay independent.
+Seventy-nine isolated checks passed, including deferred DPI clipping. Drivers, display preparation, display-off, input recovery, playback protection, hotkeys and settings formats are unchanged. Updating opens a trusted Setup download and never installs automatically. This candidate was not installed on the build machine. See [validation scope](support/docs/原生玻璃验证.md) for actual photographs and limitations. Windows controls the Acrylic parameters; this is not pixel-identical to Pane's custom compositor. Dark dual-background, real cross-DPI and Windows 10 fallback presentation remain unverified. Previous releases stay independent.
 
 ---
 # ScreenOffTray 0.2.3
@@ -206,7 +206,7 @@ Settings now uses the existing neutral-pose preview as a static cat. The layout 
 
 相对0.1.8，安装包5.22 MiB，展开产品文件3.35 MiB；体积增长来自内嵌猫动作素材。
 
-定向原生UI和动画检查、专门代码审查、干净构建及最终解包核验已执行。可见设置关闭曾偶发超时，后续旧二进制及当前源码复验正常，**根因仍未定位，不能宣称已消除**。本版未做干净系统安装或长期运行验证；未重跑已验收关屏矩阵。实体多屏、远程虚拟屏准备及混合显卡自动独显直连仍有限制。详见[验证说明](docs/版本验证.md)。
+定向原生UI和动画检查、专门代码审查、干净构建及最终解包核验已执行。可见设置关闭曾偶发超时，后续旧二进制及当前源码复验正常，**根因仍未定位，不能宣称已消除**。本版未做干净系统安装或长期运行验证；未重跑已验收关屏矩阵。实体多屏、远程虚拟屏准备及混合显卡自动独显直连仍有限制。详见[验证说明](support/docs/版本验证.md)。
 
 Compared with public 0.1.4, this pre-release adds audio allowlist playback protection, compact list management, a separate mint Settings window, first-run display preparation and an interactive cat. C-layout columns stack on narrow workspaces. The cat varies click responses and occasional idle actions; hidden/minimized windows stop animation.
 

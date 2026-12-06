@@ -19,7 +19,7 @@ function Invoke-WebRequest {
 }
 $tokens = $null
 $errors = $null
-$ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'Installer/build.ps1'), [ref]$tokens, [ref]$errors)
+$ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'support/packaging/build.ps1'), [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw 'Build script parse failed.' }
 $helper = $ast.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-PinnedZip'}, $true)
 if (!$helper) { throw 'Actual dependency loader not found.' }

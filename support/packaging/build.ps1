@@ -1,7 +1,8 @@
 ﻿param([string]$ToolsRoot = (Join-Path $env:LOCALAPPDATA 'ScreenOffTray-Build\Tools'), [string]$RollbackSetup = '', [string]$OutputDirectory = '')
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
-$productRoot = Split-Path -Parent $PSScriptRoot
+$productRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+$supportRoot = Join-Path $productRoot 'support'
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
@@ -16,8 +17,8 @@ function Get-PinnedZip([string]$Name, [string]$Url, [string]$Hash, [string]$Fold
 }
 
 $mediaRoot = 'app_main/ScreenOffTray/Playback/NativeMedia/'
-$mediaDll = 'vendor/ScreenOffTray.Media/screenoff_media.dll'
-$mediaReceipt = Get-Content -LiteralPath (Join-Path $productRoot 'vendor/ScreenOffTray.Media/构建记录.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$mediaDll = 'support/vendor/ScreenOffTray.Media/screenoff_media.dll'
+$mediaReceipt = Get-Content -LiteralPath (Join-Path $productRoot 'support/vendor/ScreenOffTray.Media/构建记录.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 foreach ($item in @('Cargo.toml','Cargo.lock','src/lib.rs' | ForEach-Object { $mediaRoot + $_ }) + @($mediaDll)) {
     $pin = $mediaReceipt.Files.PSObject.Properties[$item].Value
     if ((Get-FileHash -LiteralPath (Join-Path $productRoot $item)).Hash -ne $pin) { throw "Rust source or DLL differs: $item" }
@@ -37,12 +38,12 @@ foreach ($name in @('ISCC.exe','ISCmplr.dll','ISPP.dll')) {
 $engineVersion = (& $iscc --version | Out-String).Trim()
 if ($engineVersion -ne '7.1.0') { throw "Expected Inno Setup 7.1.0, got $engineVersion" }
 
-$stageParent = Join-Path $productRoot '打包暂存'
+$stageParent = Join-Path $PSScriptRoot '暂存'
 $stage = Join-Path $stageParent ('build-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N').Substring(0,8))
 $source = Join-Path $stage 'source'
 $payload = Join-Path $stage 'payload'
 $checks = Join-Path $stage 'checks'
-$output = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path $productRoot '安装包' }
+$output = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path $PSScriptRoot '产物' }
 foreach ($directory in @($source,$payload,$checks,$output)) { New-Item -ItemType Directory -Path $directory -Force | Out-Null }
 # Use the verified archive, never a previous build's extracted executable.
 $unpackerRoot = Get-PinnedZip 'innounp-2.71.3-695694723.zip' 'https://raw.githubusercontent.com/jrathlev/InnoUnpacker-Windows-GUI/75ded58da3a81c029db4f73ab803b9b4154400e9/innounp-2/bin/innounp-2.zip' 'F8E45C9676BEBC7D7570108AB572673B541FCF7A7D3D24A04319AC6B5315B4E8' 'innounp-2.71.3-695694723' -Destination (Join-Path $checks 'innounp')
@@ -95,14 +96,14 @@ foreach ($name in @('MttVDD.inf','MttVDD.dll','mttvdd.cat')) {
         'MttVDD.dll'='C9CA837F57A98FBD43BC416A7F535A95843626E7759EAF85CF0CD7CE334DBB05'
         'mttvdd.cat'='08A0093FC9B2E32B287A6F8A77CA4DE0A31830D29FC33D2B13A918DC859468F6'
     }
-    if ((Get-FileHash -LiteralPath (Join-Path $productRoot ('vendor\VirtualDisplayDriver\' + $name))).Hash -ne $driverPins[$name]) { throw "Pinned driver differs: $name" }
-    Copy-Item -LiteralPath (Join-Path $productRoot ('vendor\VirtualDisplayDriver\' + $name)) -Destination (Join-Path $payload 'Driver')
+    if ((Get-FileHash -LiteralPath (Join-Path $supportRoot ('vendor\VirtualDisplayDriver\' + $name))).Hash -ne $driverPins[$name]) { throw "Pinned driver differs: $name" }
+    Copy-Item -LiteralPath (Join-Path $supportRoot ('vendor\VirtualDisplayDriver\' + $name)) -Destination (Join-Path $payload 'Driver')
 }
-foreach ($file in @(Get-ChildItem -LiteralPath (Join-Path $productRoot 'vendor\Licenses') -File | Where-Object { $_.Extension -in @('.txt','.md') })) {
+foreach ($file in @(Get-ChildItem -LiteralPath (Join-Path $supportRoot 'vendor\Licenses') -File | Where-Object { $_.Extension -in @('.txt','.md') })) {
     Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $payload 'Licenses')
 }
-Copy-Item -LiteralPath (Join-Path $productRoot 'resources\配置模板\默认设置说明.json') -Destination (Join-Path $payload '配置模板')
-Copy-Item -LiteralPath (Join-Path $productRoot 'resources\帮助.html') -Destination $payload
+Copy-Item -LiteralPath (Join-Path $supportRoot 'resources\配置模板\默认设置说明.json') -Destination (Join-Path $payload '配置模板')
+Copy-Item -LiteralPath (Join-Path $supportRoot 'resources\帮助.html') -Destination $payload
 Copy-Item -LiteralPath (Join-Path $webviewSdk 'LICENSE.txt') -Destination (Join-Path $payload 'Licenses\WebView2-SDK-License.txt')
 Copy-Item -LiteralPath (Join-Path $innoPackage 'tools\license.txt') -Destination (Join-Path $payload 'Licenses\Inno-Setup-License.txt')
 
@@ -158,6 +159,6 @@ if ($RollbackSetup) {
     Verify-TemporaryHelper $oldExtract $oldVerifier
     $oldManifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $output '回退内容清单.json') -Encoding UTF8
 }
-$receipt = [ordered]@{ BuiltAt=(Get-Date -Format o); Compiler=$engineVersion; Setup=$setup; SetupSHA256=(Get-FileHash -LiteralPath $setup).Hash; FileCount=$manifest.Count; ContentVerified=$true; Stage=$stage; InstalledOnHost=$false }
+$receipt = [ordered]@{ BuiltAt=(Get-Date -Format o); Compiler=$engineVersion; PowerShell=$PSVersionTable.PSVersion.ToString(); Setup=$setup; SetupSHA256=(Get-FileHash -LiteralPath $setup).Hash; FileCount=$manifest.Count; ContentVerified=$true; Stage=$stage; InstalledOnHost=$false }
 [IO.File]::WriteAllText((Join-Path $output '打包验证.json'), ($receipt | ConvertTo-Json -Depth 4), $utf8)
 Write-Output "Installer built and extracted contents verified: $setup"

@@ -15,7 +15,7 @@
     <DebugType>pdbonly</DebugType>
     <OutputPath>bin\$(Configuration)\</OutputPath>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <ApplicationIcon>..\..\resources\图标\ScreenOffTray.ico</ApplicationIcon>
+    <ApplicationIcon>..\..\support\resources\图标\ScreenOffTray.ico</ApplicationIcon>
     <TargetFrameworkMonikerAssemblyAttributesPath>$(MSBuildProjectDirectory)\obj\$(Configuration)\FrameworkAssemblyAttributes.cs</TargetFrameworkMonikerAssemblyAttributesPath>
   </PropertyGroup>
   <ItemGroup>

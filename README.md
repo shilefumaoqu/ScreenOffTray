@@ -1,15 +1,15 @@
 <div align="center">
-  <img src="docs/images/guide/v0.3.2/logo.png" width="72" height="72" alt="ScreenOffTray 标志">
+  <img src="support/docs/images/guide/v0.3.2/logo.png" width="72" height="72" alt="ScreenOffTray 标志">
   <h1>ScreenOffTray</h1>
   <p><strong>关掉显示器，让后台任务继续。</strong></p>
   <p>Windows 托盘关屏工具：用快捷键或空闲计时关屏，让下载、计算等任务继续运行。</p>
   <p><a href="https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.2">v0.3.2</a> · Windows 10 22H2 / Windows 11 x64 · .NET Framework 4.8 · <a href="LICENSE">MIT</a></p>
-  <p><a href="https://github.com/shilefumaoqu/ScreenOffTray/releases/download/v0.3.2/ScreenOffTray-0.3.2-Setup-x64.exe"><img src="docs/images/guide/v0.3.2/download.png" width="219" height="44" alt="下载 ScreenOffTray v0.3.2 Windows x64 安装包"></a></p>
+  <p><a href="https://github.com/shilefumaoqu/ScreenOffTray/releases/download/v0.3.2/ScreenOffTray-0.3.2-Setup-x64.exe"><img src="support/docs/images/guide/v0.3.2/download.png" width="219" height="44" alt="下载 ScreenOffTray v0.3.2 Windows x64 安装包"></a></p>
   <p>简体中文 · <a href="README_EN.md">English</a></p>
   <p><a href="#features">界面预览</a> · <a href="#quick-start">安装与升级</a> · <a href="#settings">配置说明</a> · <a href="#version-notes">更新日志</a></p>
 </div>
 
-<p align="center"><a href="docs/images/guide/v0.3.2/general-full-v032.png"><img src="docs/images/guide/v0.3.2/hero.png" width="1070" alt="ScreenOffTray 常规设置界面"></a></p>
+<p align="center"><a href="support/docs/images/guide/v0.3.2/general-full-v032.png"><img src="support/docs/images/guide/v0.3.2/hero.png" width="1070" alt="ScreenOffTray 常规设置界面"></a></p>
 
 <a id="features"></a>
 
@@ -19,36 +19,36 @@
   <tr>
     <td width="50%" valign="top">
       <p><strong>空闲关屏</strong></p>
-      <a href="docs/images/guide/v0.3.2/general-full-v032.png"><img src="docs/images/guide/v0.3.2/idle.png" alt="常规设置中的空闲关屏时间"></a>
+      <a href="support/docs/images/guide/v0.3.2/general-full-v032.png"><img src="support/docs/images/guide/v0.3.2/idle.png" alt="常规设置中的空闲关屏时间"></a>
       <p>默认空闲 10 分钟关屏；图中调整为 11 分钟。</p>
     </td>
     <td width="50%" valign="top">
       <p><strong>播放保护</strong></p>
-      <a href="docs/images/guide/v0.3.2/playback-full-v032.png"><img src="docs/images/guide/v0.3.2/playback.png" alt="播放保护的 60 分钟上限"></a>
+      <a href="support/docs/images/guide/v0.3.2/playback-full-v032.png"><img src="support/docs/images/guide/v0.3.2/playback.png" alt="播放保护的 60 分钟上限"></a>
       <p>名单里的程序播放音频时暂缓自动关屏，默认保护上限 60 分钟。</p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <p><strong>快捷键关屏</strong></p>
-      <a href="docs/images/guide/v0.3.2/general-full-v032.png"><img src="docs/images/guide/v0.3.2/shortcut.png" alt="常规设置中的关屏快捷键 Ctrl+Alt+F10"></a>
+      <a href="support/docs/images/guide/v0.3.2/general-full-v032.png"><img src="support/docs/images/guide/v0.3.2/shortcut.png" alt="常规设置中的关屏快捷键 Ctrl+Alt+F10"></a>
       <p>按 Ctrl+Alt+F10 立即关屏；快捷键可修改。</p>
     </td>
     <td width="50%" valign="top">
       <p><strong>按键亮屏</strong></p>
-      <a href="docs/images/guide/v0.3.2/about-full-v032.png"><img src="docs/images/guide/v0.3.2/wake.png" alt="关于页的防误触和按键亮屏说明"></a>
+      <a href="support/docs/images/guide/v0.3.2/about-full-v032.png"><img src="support/docs/images/guide/v0.3.2/wake.png" alt="关于页的防误触和按键亮屏说明"></a>
       <p>保护期后，第一次实体按键或鼠标点击只负责亮屏。<a href="#wake-up">了解限制</a></p>
     </td>
   </tr>
 </table>
 
-截图来自 v0.3.2 的实际设置窗口，使用隔离演示数据；「按键亮屏」图是关于页的说明，不是实机关屏证据。设置共有常规、播放保护、外观、关于四页。[实际色彩与桌面毛玻璃实拍及验证边界](docs/原生玻璃验证.md)。
+截图来自 v0.3.2 的实际设置窗口，使用隔离演示数据；「按键亮屏」图是关于页的说明，不是实机关屏证据。设置共有常规、播放保护、外观、关于四页。[实际色彩与桌面毛玻璃实拍及验证边界](support/docs/原生玻璃验证.md)。
 
 <a id="quick-start"></a>
 
 ## 安装与升级
 
-支持单块实体屏，以及通过只读显示检查的多块独立扩展屏，唤醒时优先恢复原布局。[显示配置与已知限制](docs/验证与限制.md)。程序不会锁屏、睡眠、休眠或关闭电脑。
+支持单块实体屏，以及通过只读显示检查的多块独立扩展屏，唤醒时优先恢复原布局。[显示配置与已知限制](support/docs/验证与限制.md)。程序不会锁屏、睡眠、休眠或关闭电脑。
 
 1. [下载 v0.3.2 Windows x64 安装包](https://github.com/shilefumaoqu/ScreenOffTray/releases/download/v0.3.2/ScreenOffTray-0.3.2-Setup-x64.exe)，运行并确认管理员权限。安装包可离线使用，不下载 .NET Framework 4.8；首次安装可选择目录。
 2. 首次安装结束时选「完成并配置」。程序自动检查关屏和恢复布局；仅在单屏确认缺少所需虚拟分辨率时提示「一键准备」，准备后自动复检。无法核验时会说明原因，关屏保持暂停。
@@ -80,7 +80,7 @@
 
 关屏后等待 3 秒保护期，先松开仍按住的键或鼠标按钮，再按一次实体键盘或鼠标按钮。第一次按下与松开只负责亮屏，下一次输入才正常传给软件。鼠标移动、滚轮和 Windows 标记为注入的模拟输入不会唤醒；未标记的内核虚拟 HID 不在识别保证内。需要保护桌面隐私时，请使用 Windows 锁屏。
 
-程序使用虚拟显示驱动维持桌面运行；部分混合显卡电脑的独显直连自动切换影响仍未验证。详见[验证与限制](docs/验证与限制.md)，隔离截图不代表实机长期稳定性。
+程序使用虚拟显示驱动维持桌面运行；部分混合显卡电脑的独显直连自动切换影响仍未验证。详见[验证与限制](support/docs/验证与限制.md)，隔离截图不代表实机长期稳定性。
 
 <a id="version-notes"></a>
 
@@ -96,6 +96,6 @@
 
 [本版完整说明](https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.2) · [历史版本](https://github.com/shilefumaoqu/ScreenOffTray/releases) · [反馈问题](https://github.com/shilefumaoqu/ScreenOffTray/issues)
 
-项目使用 .NET Framework 4.8 / C# 5，后台为 WinForms，设置窗口为独立 WPF 进程。[构建与验证](docs/构建与验证.md) · [版本验证](docs/版本验证.md) · [目录结构](docs/目录结构.md)。
+项目使用 .NET Framework 4.8 / C# 5，后台为 WinForms，设置窗口为独立 WPF 进程。[构建与验证](support/docs/构建与验证.md) · [版本验证](support/docs/版本验证.md) · [目录结构](support/docs/目录结构.md)。源码打包需要 PowerShell 7，入口是 [打包安装版.cmd](support/packaging/打包安装版.cmd)。
 
-源码及自有资源采用 [MIT 许可](LICENSE)。虚拟显示驱动来自 [Virtual Display Driver 25.7.23](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/tag/25.7.23)，保留原始签名及其 [MIT 许可](vendor/Licenses/Virtual-Display-Driver-MIT.txt)；安装包不含 VDD Control、DevCon 或音频驱动。反馈时请附系统版本、实体屏数量和错误原因，并先遮去日志中的个人路径及设备信息。
+源码及自有资源采用 [MIT 许可](LICENSE)。虚拟显示驱动来自 [Virtual Display Driver 25.7.23](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/tag/25.7.23)，保留原始签名及其 [MIT 许可](support/vendor/Licenses/Virtual-Display-Driver-MIT.txt)；安装包不含 VDD Control、DevCon 或音频驱动。反馈时请附系统版本、实体屏数量和错误原因，并先遮去日志中的个人路径及设备信息。

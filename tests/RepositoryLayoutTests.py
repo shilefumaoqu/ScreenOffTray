@@ -6,6 +6,33 @@ import xml.etree.ElementTree as ET
 root = Path(__file__).resolve().parents[1]
 layers = ('app_main', 'app_request', 'app_tools')
 assert all((root / name).is_dir() for name in layers)
+support = root / 'support'
+for name in ('docs', 'resources', 'vendor', 'packaging'):
+    assert (support / name).is_dir(), 'Missing support/%s' % name
+for name in ('docs', 'resources', 'vendor', 'Installer', '打包安装版.cmd'):
+    assert not (root / name).exists(), 'Relocated path still exists: %s' % name
+packaging = support / 'packaging'
+assert (packaging / '打包安装版.cmd').is_file()
+build = (packaging / 'build.ps1').read_text(encoding='utf-8')
+assert "Join-Path $PSScriptRoot '暂存'" in build
+assert "Join-Path $PSScriptRoot '产物'" in build
+installer = (packaging / 'ScreenOffTray.iss').read_text(encoding='utf-8')
+assert '暂存\\payload' in installer
+assert 'OutputDir=产物' in installer
+assert 'SetupIconFile=..\\resources\\图标\\ScreenOffTray.ico' in installer
+assert (support / 'resources/图标/ScreenOffTray.ico').is_file()
+launcher = (packaging / '打包安装版.cmd').read_text(encoding='utf-8')
+assert 'pwsh.exe -NoLogo -NoProfile -ExecutionPolicy RemoteSigned -File "%~dp0build.ps1"' in launcher
+wizard = (packaging / 'generate-wizard-assets.ps1').read_text(encoding='utf-8')
+assert "..\\..\\app_main\\ScreenOffTray.Settings\\Assets\\app-icon.png" in wizard
+ignored = (root / '.gitignore').read_text(encoding='utf-8')
+assert 'support/packaging/暂存/' in ignored
+assert 'support/packaging/产物/' in ignored
+assert '\n打包暂存/\n' in ignored
+assert '\n安装包/\n' in ignored
+assert 'checks/' in ignored
+receipt = (support / 'vendor/ScreenOffTray.Media/构建记录.json').read_text(encoding='utf-8')
+assert 'support/vendor/ScreenOffTray.Media/screenoff_media.dll' in receipt
 legacy = root / 'src'
 assert not any(
     path.is_file() and {'bin', 'obj'}.isdisjoint(path.relative_to(legacy).parts)

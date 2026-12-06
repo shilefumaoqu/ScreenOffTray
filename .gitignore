@@ -5,6 +5,8 @@ checks/
 检查记录/
 打包暂存/
 安装包/
+support/packaging/暂存/
+support/packaging/产物/
 .vs/
 *.pdb
 *.log

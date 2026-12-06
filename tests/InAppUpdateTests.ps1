@@ -15,7 +15,7 @@ Copy-Item -LiteralPath (Join-Path $projectDirectory 'App.config') -Destination (
 $arguments=@((Join-Path $output 'temporary-files'));if($Live){$arguments+='--live'}
 & $binary $arguments 2>&1 | Tee-Object (Join-Path $output 'results.txt')
 if($LASTEXITCODE){throw 'In-app update tests failed'}
-$installer=Get-Content -LiteralPath (Join-Path $root 'Installer/ScreenOffTray.iss') -Raw
+$installer=Get-Content -LiteralPath (Join-Path $root 'support/packaging/ScreenOffTray.iss') -Raw
 if($installer -notmatch "(?s)param:UPDATEONLY\|0.*?not IsUpgrade.*?ResumeFirstInstall.*?RollbackOnly.*?Result := False.*?Exit;"){throw 'Missing update-only installation guard'}
 'PASS installer update-only guard rejects fresh install, pending driver continuation and rollback (source check; not a real installation)'
 if(!$Live){

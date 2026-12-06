@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="docs/images/guide/v0.3.2/logo.png" width="72" height="72" alt="ScreenOffTray logo">
+  <img src="support/docs/images/guide/v0.3.2/logo.png" width="72" height="72" alt="ScreenOffTray logo">
   <h1>ScreenOffTray</h1>
   <p><strong>Turn off your display while your work continues.</strong></p>
   <p>A Windows tray utility that turns off the display by shortcut or idle timer while downloads and other work keep running.</p>
@@ -9,7 +9,7 @@
   <p><a href="#features">Screenshots</a> · <a href="#quick-start">Install and upgrade</a> · <a href="#settings">Settings</a> · <a href="#version-notes">Changelog</a></p>
 </div>
 
-<p align="center"><a href="docs/images/guide/v0.3.2/general-full-v032.png"><img src="docs/images/guide/v0.3.2/hero.png" width="1070" alt="ScreenOffTray General settings"></a></p>
+<p align="center"><a href="support/docs/images/guide/v0.3.2/general-full-v032.png"><img src="support/docs/images/guide/v0.3.2/hero.png" width="1070" alt="ScreenOffTray General settings"></a></p>
 
 <a id="features"></a>
 
@@ -19,36 +19,36 @@
   <tr>
     <td width="50%" valign="top">
       <p><strong>Idle display-off</strong></p>
-      <a href="docs/images/guide/v0.3.2/general-full-v032.png"><img src="docs/images/guide/v0.3.2/idle.png" alt="Idle timeout in General settings"></a>
+      <a href="support/docs/images/guide/v0.3.2/general-full-v032.png"><img src="support/docs/images/guide/v0.3.2/idle.png" alt="Idle timeout in General settings"></a>
       <p>The default is 10 minutes; the image shows 11.</p>
     </td>
     <td width="50%" valign="top">
       <p><strong>Playback protection</strong></p>
-      <a href="docs/images/guide/v0.3.2/playback-full-v032.png"><img src="docs/images/guide/v0.3.2/playback.png" alt="Playback protection's 60-minute cap"></a>
+      <a href="support/docs/images/guide/v0.3.2/playback-full-v032.png"><img src="support/docs/images/guide/v0.3.2/playback.png" alt="Playback protection's 60-minute cap"></a>
       <p>Listed apps playing audio delay automatic display-off, up to 60 minutes by default.</p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <p><strong>Shortcut</strong></p>
-      <a href="docs/images/guide/v0.3.2/general-full-v032.png"><img src="docs/images/guide/v0.3.2/shortcut.png" alt="Display-off shortcut Ctrl+Alt+F10 in General settings"></a>
+      <a href="support/docs/images/guide/v0.3.2/general-full-v032.png"><img src="support/docs/images/guide/v0.3.2/shortcut.png" alt="Display-off shortcut Ctrl+Alt+F10 in General settings"></a>
       <p>Press Ctrl+Alt+F10 to turn off now; the shortcut can be changed.</p>
     </td>
     <td width="50%" valign="top">
       <p><strong>Wake by input</strong></p>
-      <a href="docs/images/guide/v0.3.2/about-full-v032.png"><img src="docs/images/guide/v0.3.2/wake.png" alt="About page explanation of wake input protection"></a>
+      <a href="support/docs/images/guide/v0.3.2/about-full-v032.png"><img src="support/docs/images/guide/v0.3.2/wake.png" alt="About page explanation of wake input protection"></a>
       <p>After the guard period, the first physical key or mouse click only wakes the screen. <a href="#wake-up">See limits</a></p>
     </td>
   </tr>
 </table>
 
-These screenshots show the actual v0.3.2 Settings window with isolated demonstration data. The current four-page screenshots show the Simplified Chinese interface. The wake image is an explanation from About, not evidence of a physical display turning off. The pages are General, Playback protection, Appearance and About. See [actual colors, desktop Acrylic photographs and validation limits](docs/原生玻璃验证.md).
+These screenshots show the actual v0.3.2 Settings window with isolated demonstration data. The current four-page screenshots show the Simplified Chinese interface. The wake image is an explanation from About, not evidence of a physical display turning off. The pages are General, Playback protection, Appearance and About. See [actual colors, desktop Acrylic photographs and validation limits](support/docs/原生玻璃验证.md).
 
 <a id="quick-start"></a>
 
 ## Install and upgrade
 
-Supports one physical display and multiple independent extended displays that pass read-only display validation. The original layout is restored when available. See [display configurations and known limits](docs/验证与限制.md). The app does not lock, sleep, hibernate or shut down the computer.
+Supports one physical display and multiple independent extended displays that pass read-only display validation. The original layout is restored when available. See [display configurations and known limits](support/docs/验证与限制.md). The app does not lock, sleep, hibernate or shut down the computer.
 
 1. [Download the v0.3.2 Windows x64 installer](https://github.com/shilefumaoqu/ScreenOffTray/releases/download/v0.3.2/ScreenOffTray-0.3.2-Setup-x64.exe), run it and approve the administrator prompt. Setup works offline and does not download .NET Framework 4.8; first-time setup allows choosing a folder.
 2. At the end of first installation, select “完成并配置” (Finish and configure). The app checks the display-off and recovery layouts. Only when a single display is confirmed to need a virtual resolution does Settings offer Prepare; the app checks again after preparation. If verification fails, the reason is shown and display-off stays paused.
@@ -80,7 +80,7 @@ When playback protection ends, the full idle timeout starts again. Automatic dis
 
 Wait for the 3-second guard after display-off, release any held key or mouse button, then press a physical key or mouse button. The first press and release only wake the display; the next input reaches the app normally. Mouse movement, scrolling and input marked as injected by Windows do not wake it. Unmarked kernel-level virtual HID is outside the identification guarantee. Use Windows Lock when you need to protect desktop privacy.
 
-A virtual display driver keeps the desktop running. Effects on automatic discrete-GPU direct-display switching on some hybrid-GPU computers remain unverified. See [validation and limitations](docs/验证与限制.md); isolated screenshots do not establish real-hardware or long-term stability.
+A virtual display driver keeps the desktop running. Effects on automatic discrete-GPU direct-display switching on some hybrid-GPU computers remain unverified. See [validation and limitations](support/docs/验证与限制.md); isolated screenshots do not establish real-hardware or long-term stability.
 
 <a id="version-notes"></a>
 
@@ -96,6 +96,6 @@ Automatic update checks are enabled by default. In-app downloads require the exa
 
 [Full release notes](https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.2) · [Earlier releases](https://github.com/shilefumaoqu/ScreenOffTray/releases) · [Report an issue](https://github.com/shilefumaoqu/ScreenOffTray/issues)
 
-Built with .NET Framework 4.8 / C# 5, with a WinForms background app and a separate WPF Settings process. [Build and verification](docs/构建与验证.md) · [Version validation](docs/版本验证.md) · [Repository layout](docs/目录结构.md).
+Built with .NET Framework 4.8 / C# 5, with a WinForms background app and a separate WPF Settings process. [Build and verification](support/docs/构建与验证.md) · [Version validation](support/docs/版本验证.md) · [Repository layout](support/docs/目录结构.md). To build the installer from source, use PowerShell 7 and run [打包安装版.cmd](support/packaging/打包安装版.cmd).
 
-Project source and original assets use the [MIT License](LICENSE). The virtual display driver is [Virtual Display Driver 25.7.23](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/tag/25.7.23), retaining its original signature and [MIT license](vendor/Licenses/Virtual-Display-Driver-MIT.txt). VDD Control, DevCon and audio drivers are not bundled. When reporting an issue, include the Windows version, number of physical displays and error reason; remove personal paths and device information from logs first.
+Project source and original assets use the [MIT License](LICENSE). The virtual display driver is [Virtual Display Driver 25.7.23](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/tag/25.7.23), retaining its original signature and [MIT license](support/vendor/Licenses/Virtual-Display-Driver-MIT.txt). VDD Control, DevCon and audio drivers are not bundled. When reporting an issue, include the Windows version, number of physical displays and error reason; remove personal paths and device information from logs first.
