@@ -872,10 +872,10 @@ namespace ScreenOffTray
                 _updatePackage == null && !Object.ReferenceEquals(_idleDownloadAttempt, _updateResult);
         }
 
-        private bool CanStartIdleUpdateDownload(uint idle)
+        private bool CanUseIdleUpdateWindow(uint idle)
         {
             return idle >= IdleUpdateDelayMilliseconds && !_exiting && !_updateChecking && !_updateApplying &&
-                !_displaySessionLocked && _session.CanStartSession &&
+                !_displaySessionLocked && (_downloadingWhileIdle || _session.CanStartSession) &&
                 !_setup.Preparing && !_manualOff.Pending && !_savingSettings && !_savingWhitelist &&
                 _autoTimingState.PauseReason != AutoOffPauseReason.Playback &&
                 _autoTimingState.PauseReason != AutoOffPauseReason.DisplayRequired;
@@ -884,7 +884,7 @@ namespace ScreenOffTray
         private bool HasIdleUpdateWindow()
         {
             uint idle, lastInput;
-            return NativeMethods.TryGetLastInput(out idle, out lastInput) && CanStartIdleUpdateDownload(idle);
+            return NativeMethods.TryGetLastInput(out idle, out lastInput) && CanUseIdleUpdateWindow(idle);
         }
 
         private void TryIdleUpdateDownload()

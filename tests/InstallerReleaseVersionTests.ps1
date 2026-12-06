@@ -33,4 +33,9 @@ if($text -notmatch '(?s)if IsUpgrade then begin\s*if CompareText\(RemoveBackslas
 }
 if($text -notmatch '(?s)if \(CurPageID = wpSelectDir\) and IsUpgrade then begin\s*WizardForm.DirEdit.ReadOnly := True;\s*WizardForm.DirBrowseButton.Enabled := False;'){throw 'The existing installation directory must be read-only on the destination page'}
 'PASS destination page and registered-directory gate'
+$collisionGate=[regex]::Match($text,"(?s)if \(Result = ''\) and \(not IsUpgrade\) and\s*\(FileExists.*?Exit;\s*end;").Value
+foreach($file in 'Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.Wpf.dll','WebView2Loader.dll'){
+ if(-not $collisionGate.Contains("FileExists(AddBackslash(WizardDirValue)+'$file')")){throw "First installation can overwrite an existing $file"}
+}
+'PASS WebView2 destination collision checks are limited to first installation'
 '12 numeric upgrade cases plus installer static branch assertions; reads actual Inno code/version; not an installation run.'

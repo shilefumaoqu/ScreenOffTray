@@ -199,7 +199,7 @@ namespace ScreenOffTray.Tests
                     Check(again.Ready && again.UpdateEn.Contains("not configured"),"display readiness and blank update source are explicit");
                     Set(root,"_autoUpdatesEnabled",true);
                     var queueIdleDownload=typeof(TrayApplicationContext).GetMethod("HasQueuedIdleUpdate",Fields);
-                    var startIdleDownload=typeof(TrayApplicationContext).GetMethod("CanStartIdleUpdateDownload",Fields);
+                    var startIdleDownload=typeof(TrayApplicationContext).GetMethod("CanUseIdleUpdateWindow",Fields);
                     Set(root,"_manualOff",new ManualOffRequest(() => sceneClock.Now));
                     var verifiedRelease=new UpdateCheckResult(UpdateCheckStatus.Available,new Version("0.3.2"),null,null,
                         new Uri("https://github.com/shilefumaoqu/ScreenOffTray/releases/download/v0.3.2/ScreenOffTray-0.3.2-Setup-x64.exe"),12000,new string('a',64));
@@ -213,6 +213,21 @@ namespace ScreenOffTray.Tests
                     var beforeIdleDownload=autoState.GetValue(root);
                     Set(root,"_autoTimingState",new AutoOffTimingResult(30000,AutoOffPauseReason.None));
                     Check((bool)startIdleDownload.Invoke(root,new object[]{30000u}),"an idle, settled desktop can start a download");
+
+                    var downloadFlow = new SessionFlow();
+                    downloadFlow.TryBegin(true, false);
+                    downloadFlow.BeginSwitch();
+                    downloadFlow.MarkOff();
+                    var sessionFlow = typeof(OledSession).GetField("flow", Fields);
+                    var priorFlow = sessionFlow.GetValue(session);
+                    sessionFlow.SetValue(session, downloadFlow);
+                    Check(!(bool)startIdleDownload.Invoke(root,new object[]{60000u}),"a new idle download waits for an awake desktop");
+                    Set(root,"_downloadingWhileIdle",true);
+                    Check((bool)startIdleDownload.Invoke(root,new object[]{60000u}),"automatic screen-off preserves a running idle download");
+                    Check(!(bool)startIdleDownload.Invoke(root,new object[]{0u}),"activity still interrupts an idle download during screen-off");
+                    Set(root,"_downloadingWhileIdle",false);
+                    sessionFlow.SetValue(session, priorFlow);
+
                     Set(root,"_displaySessionLocked",true);
                     Check(!(bool)startIdleDownload.Invoke(root,new object[]{30000u}),"a locked desktop defers a download");
                     Set(root,"_displaySessionLocked",false);

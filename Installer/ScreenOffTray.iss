@@ -215,6 +215,13 @@ begin
     (FileExists(AddBackslash(WizardDirValue)+'ScreenOffTray.exe') or FileExists(AddBackslash(WizardDirValue)+'ScreenOffTray.DriverSetup.exe')) then
     Result := '发现未登记的旧程序。已停止，避免误入首次驱动安装。';
 #if RollbackOnly == "0"
+  if (Result = '') and (not IsUpgrade) and
+    (FileExists(AddBackslash(WizardDirValue)+'Microsoft.Web.WebView2.Core.dll') or
+     FileExists(AddBackslash(WizardDirValue)+'Microsoft.Web.WebView2.Wpf.dll') or
+     FileExists(AddBackslash(WizardDirValue)+'WebView2Loader.dll')) then begin
+    Result := '所选目录已有 WebView2 程序组件。请选择 ScreenOffTray 的专用安装目录。';
+    Exit;
+  end;
   if Result = '' then begin
     try
       ExtractTemporaryFile('screenoff_media.dll');

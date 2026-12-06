@@ -222,6 +222,8 @@ namespace ScreenOffTray.SettingsUi
                         if (tray) { CloseNow(); break; }
                         warningAcknowledged = 0;
                         Post(packet);
+                        // A display-return notification may have been dropped with the old pipe.
+                        RecoverSettingsSurface();
                         break;
                     case "close":
                         if (!tray || !busy) CloseNow();
