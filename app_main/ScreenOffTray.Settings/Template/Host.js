@@ -20,6 +20,20 @@
       const display = (id, visible, mode = "") => { $(id).style.display = visible ? mode : "none"; };
       const displayHotkey = key => (key || "").split("+").join(" + ");
       const bounded = value => Math.max(1, Math.min(1440, Number(value) || 1));
+      i18n["zh-CN"].sub_updates = "启动后及每 24 小时检查，有新版时提醒";
+      i18n["zh-CN"].sub_idle_updates = "空闲时后台下载并校验，安装前仍需确认";
+      i18n["zh-CN"].about_tagline = "屏幕熄屏与防烧屏，后台任务照常运行";
+      i18n["en"].about_tagline = "Monitor off & OLED guard, background tasks keep running";
+      const idleUpdatesRow = !tray && $("swIdleUpdates") ? $("swIdleUpdates").closest(".row") : null;
+      if (idleUpdatesRow) idleUpdatesRow.classList.add("sub-row");
+      let aboutTagline = $("aboutTagline");
+      if (!tray && !aboutTagline && $("updateStatusLine")) {
+        aboutTagline = document.createElement("div");
+        aboutTagline.id = "aboutTagline";
+        aboutTagline.className = "about-tagline";
+        aboutTagline.dataset.i18n = "about_tagline";
+        $("updateStatusLine").parentNode.insertBefore(aboutTagline, $("updateStatusLine"));
+      }
 
       function renderTheme(value) {
         const [pref, material] = theme(value);
@@ -31,7 +45,12 @@
         }
         for (const [id, choice] of [["colorSeg", pref], ["materialSeg", material], ["langSeg", language]])
           $(id).querySelectorAll("button").forEach(b => b.classList.toggle("active", b.dataset.val === choice));
-        document.querySelectorAll(".swatch-card").forEach(b => b.classList.toggle("active", b.dataset.preset === color + "-" + material));
+        document.querySelectorAll(".swatch-card").forEach(b => {
+          const active = b.dataset.preset === color + "-" + material;
+          b.classList.toggle("active", active);
+          b.classList.toggle("is-system", active && pref === "system");
+          if (active && pref === "system") b.dataset.autoLabel = label("自动", "Auto");
+        });
       }
 
       function navigate(next) {
@@ -134,6 +153,8 @@
             $(id).setAttribute("aria-checked", value);
           }
           $("limitStepper").style.opacity = draft.LimitEnabled ? "1" : "0.45";
+          if (idleUpdatesRow) idleUpdatesRow.classList.toggle("collapsed", !draft.AutomaticUpdates);
+          $("swIdleUpdates").disabled = blocked || !draft.AutomaticUpdates;
           $("minutePresets").querySelectorAll("button").forEach(b => b.classList.toggle("active", Number(b.dataset.min) === draft.Minutes));
         }
       }
@@ -164,7 +185,7 @@
           idle ? label(draft.Minutes + " 分钟自动关屏", "Auto off · " + draft.Minutes + " min") : "";
         display("stripBadge", paused || idle);
         $("statusStrip").classList.toggle("alert", alert);
-        for (const id of ["stripDot", "sidebarDot"]) $(id).className = "status-dot" + (alert ? " warning" : working || paused ? " muted" : "");
+        for (const id of ["stripDot", "sidebarDot"]) $(id).className = "status-dot" + (alert ? " warning" : working || paused ? " muted" : " pulse");
         display("btnDisplaySettings", alert, "inline-flex");
         display("btnOneClickFix", live.CanPrepare, "inline-flex");
         $("btnOneClickFix").disabled = !connected || busy || live.Saving;
@@ -187,6 +208,7 @@
         $("updateStatusLine").textContent = updateStatus || "";
         $("updateStatusLine").classList.toggle("is-current", !!live.UpdateUpToDate);
         display("updateStatusLine", !!updateStatus, live.UpdateUpToDate ? "flex" : "");
+        if (aboutTagline) display("aboutTagline", !updateStatus);
         display("updateProgressTrack", phase === "downloading" || phase === "verifying");
         $("updateProgressFill").style.width = Math.max(0, Math.min(100, live.UpdatePercent)) + "%";
         $("btnCheckUpdate").textContent = phase === "ready" ? label("保存并重启更新", "Save and restart to update") :
