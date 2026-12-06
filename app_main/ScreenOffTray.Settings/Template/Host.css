@@ -70,16 +70,11 @@ html[data-surface] #desktop { width: 100%; height: 100%; margin: 0; padding: 0; 
   70%, 100% { transform: scale(1.65); opacity: 0; }
 }
 
-/* Dependent sub-row (IdleUpdateDownloads under AutomaticUpdates) */
+/* Collapsible dependent row (IdleUpdateDownloads under AutomaticUpdates) */
 [data-surface="settings"] .row.sub-row {
-  position: relative; padding-left: 26px; background: rgba(128, 128, 128, 0.025);
   max-height: 76px; overflow: hidden;
   transition: max-height 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease,
               padding 0.22s ease, min-height 0.22s ease, border-color 0.18s ease;
-}
-[data-surface="settings"] .row.sub-row::before {
-  content: ""; position: absolute; left: 14px; top: 11px; bottom: 11px;
-  width: 2px; border-radius: 1px; background: var(--stroke-strong); opacity: 0.65;
 }
 [data-surface="settings"] .row.sub-row.collapsed {
   max-height: 0; min-height: 0; padding-top: 0; padding-bottom: 0;
