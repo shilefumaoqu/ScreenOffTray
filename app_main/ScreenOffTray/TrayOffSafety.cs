@@ -133,7 +133,7 @@ namespace ScreenOffTray
 
         private void ScheduleDisplayRetry(uint activity)
         {
-            if (_paused || SettingsOpen) {
+            if (_paused) {
                 _displayRetry.Cancel();
                 UpdateOutputNotice("已确认原显示布局。当前自动关屏已暂停。",
                     "The original display layout is verified. Automatic screen-off is paused.");

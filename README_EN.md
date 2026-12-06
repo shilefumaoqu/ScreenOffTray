@@ -2,7 +2,7 @@
 
 # ScreenOffTray
 
-[简体中文](README.md) · [Download 0.3.1](https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.1) · [Report an issue](https://github.com/shilefumaoqu/ScreenOffTray/issues)
+[简体中文](README.md) · [Download 0.3.2](https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.2) · [Report an issue](https://github.com/shilefumaoqu/ScreenOffTray/issues)
 
 **Turn off the display while your applications keep running.**
 
@@ -54,7 +54,7 @@ The theme choices use Pane's System / Light / Dark naming. Reference-manual test
 
 ## Install and get started
 
-1. Download `ScreenOffTray-0.3.1-Setup-x64.exe` from [v0.3.1 Release](https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.1), run it and approve the Windows administrator prompt. Setup works offline and does not download the .NET runtime.
+1. Download `ScreenOffTray-0.3.2-Setup-x64.exe` from [v0.3.2 Release](https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.2), run it and approve the Windows administrator prompt. Setup works offline and does not download the .NET runtime.
 2. At the end of the first installation, choose “完成并配置” (Finish and configure). The app automatically verifies the screen-off and recovery layouts. Settings offers Prepare when a single-display setup is confirmed to need a virtual resolution. The app checks again automatically after adding it. If the layout cannot be verified, Settings explains why screen-off is paused.
 3. Open Settings from the tray menu to adjust the timeout, shortcut and language. Save applies ordinary drafts; Cancel or closing the window discards them. Display-off is deferred while Settings is open.
 4. Press `Ctrl+Alt+F10` or choose “Turn off now” in the tray menu. Closing Settings leaves the background app running; use “Exit” in the tray menu to quit it.

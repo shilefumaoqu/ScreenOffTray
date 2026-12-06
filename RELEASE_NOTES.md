@@ -1,3 +1,21 @@
+# ScreenOffTray 0.3.2
+
+## 简体中文
+
+- **设置与托盘。** 四页设置保留 Windows 原生磨砂玻璃。右键托盘打开菜单，点击外部收起。状态会同步，长文字可换行，加入白名单时显示对应应用图标。
+- **关于与更新日志。** 左边是「更新日志」，最右边是「检查更新」。展开或收起版本历史时，顶部卡片和按钮保持原位。更新日志可离线查看。
+- **可选的空闲下载。** 保留自动检查和新版本通知。空闲自动下载默认关闭，可在设置中开启；下载并校验后，由用户确认安装。
+- **关屏与安装。** 设置窗口在前台也可关屏。修复了显示恢复后设置只剩毛玻璃背景的问题。首次安装可选目录，升级沿用已安装目录。
+
+## English
+
+- **Settings and tray.** Four settings pages retain the native Windows frosted backdrop. Right-click the tray icon to open the menu, and click outside to dismiss it. The menu tracks runtime status, wraps long text and shows the app icon for the allowlist action.
+- **About and changelog.** Changelog is to the left of Check for updates. The header and its buttons stay in place when the offline version history expands or collapses.
+- **Optional idle downloads.** Automatic checks and new-version notices are available. Idle downloads are off by default. After download and verification, users confirm installation.
+- **Screen-off and setup.** Settings can stay in the foreground during screen-off. Settings refreshes its web view after display recovery to address blank content. First-time setup offers an installation location, and upgrades reuse it.
+
+---
+
 # ScreenOffTray 0.3.1
 
 ## 简体中文

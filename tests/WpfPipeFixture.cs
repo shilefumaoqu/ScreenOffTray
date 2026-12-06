@@ -55,8 +55,8 @@ internal static class WpfPipeFixture
                         state.Version++;host.Publish(state);result(new Packet());return;
                     }
                     if(packet.Kind=="save") {
-                        if(packet.Values.Minutes!=4 || packet.Values.LimitMinutes!=87 || packet.Values.InterfaceTheme!="system")failed=1;
-                        saved++;state.Applied=packet.Values;state.Version++;host.Publish(state);result(new Packet());
+                        if(packet.Values.Minutes!=4 || packet.Values.LimitMinutes!=87 || packet.Values.InterfaceTheme!="dark-solid")failed=1;
+                        saved++;state.Applied=packet.Values;state.Applied.Minutes=6;state.Version++;host.Publish(state);result(new Packet{Values=state.Applied});
                     }else result(new Packet{Error="Unexpected fixture command"});
                 },delegate{Interlocked.Increment(ref shown);File.WriteAllText(Path.Combine(output,"ready-ms.txt"),clock.Elapsed.TotalMilliseconds.ToString(System.Globalization.CultureInfo.InvariantCulture));if(!String.IsNullOrEmpty(external))System.Threading.Tasks.Task.Delay(250).ContinueWith(_=>host.Close());},()=>ended.Set(),delegate{})) {
                     if(update){state.UpdateAvailable=true;state.UpdateCanDownload=true;state.UpdateZh="发现新版本，准备下载";state.UpdateEn="New release available";}
@@ -68,12 +68,13 @@ internal static class WpfPipeFixture
                     host.Start(String.IsNullOrEmpty(external)?typeof(WpfPipeFixture).Assembly.Location:external,args[1]);host.Publish(state);
                     if(!ended.WaitOne(12000))throw new Exception("UI fixture did not exit normally");
                     int expectedSaves=!update && !PrepareFixture && String.IsNullOrEmpty(external)?1:0;
+                    if(expectedSaves==1 && !File.Exists(Path.Combine(output,"save-stayed-open.txt")))throw new Exception("Save did not leave an editable window open");
                     if(saved!=expectedSaves || shown!=1 || failed!=0 || (update && (downloads!=2 || cancels!=1 || updates!=1)) ||
                         (PrepareFixture && prepares!=1))throw new Exception("Unexpected saves/shown/result/update/prepare commands: "+saved+"/"+shown+"/"+failed+"/"+downloads+"/"+cancels+"/"+updates+"/"+prepares);
                 }
             }
             commands.CompleteAdding();owner.Join(1000);commands.Dispose();
-            string scenario=PrepareFixture?"clicking Prepare sends the displayed probe ID":update?"download/cancel/retry/save-draft-and-apply command exchange":"normal save/exit";
+            string scenario=PrepareFixture?"clicking Prepare sends the displayed probe ID":update?"download/cancel/retry/save-draft-and-apply command exchange":"successful save leaves the window open and clears the draft";
             File.WriteAllText(Path.Combine(output,"fixture-result.txt"),"PASS real UI Program, fake owner and ten-entry state; "+scenario+"; private non-input desktop; no product Main, hooks, display, installer or formal writes");return 0;
         }catch(Exception ex){File.WriteAllText(Path.Combine(output,"failure.txt"),ex.ToString());return 1;}
     }
@@ -92,6 +93,17 @@ internal static class WpfPipeFixture
                     var window=app.MainWindow as ScreenOffTray.SettingsUi.SettingsWindow;
                     if(state==null || window==null){if(attempts++>200){timer.Stop();app.Shutdown(8);}return;}
                     try {
+                        if (!PrepareFixture && Environment.GetEnvironmentVariable("SCREENOFF_UPDATE_FIXTURE") != "1" && updateStep == 1) {
+                            if (window.HasUnsavedChanges) {
+                                if (attempts++ > 200) throw new Exception("Saved draft did not become clean");
+                                return;
+                            }
+                            if (!window.IsVisible || window.Minutes != 6) throw new Exception("Saved window or backend-confirmed value was lost");
+                            File.WriteAllText(Path.Combine(Environment.GetEnvironmentVariable("SCREENOFF_WPF_FIXTURE_OUTPUT"),"save-stayed-open.txt"),"PASS save cleared draft and kept the real Settings window open");
+                            timer.Stop();
+                            window.Close();
+                            return;
+                        }
                         if(PrepareFixture) {
                             timer.Stop();
                             Click(window,"NoticeAction");
@@ -120,10 +132,16 @@ internal static class WpfPipeFixture
                         window.SetValues(4,"Ctrl+Alt+F10",state.Applied.Language,false,true,true,87,"dark");
                         if(window.InterfaceTheme!="dark")throw new Exception("Dark appearance was not applied");
                         Capture(content,"settings-dark.png");
-                        window.SetValues(4,"Ctrl+Alt+F10",state.Applied.Language,false,true,true,87,"system");
-                        if(window.InterfaceTheme!="system")throw new Exception("Saved system appearance did not survive draft update");
-                        Capture(content,"settings-system.png");
+                        window.SetValues(4,"Ctrl+Alt+F10",state.Applied.Language,false,true,true,87,"dark-solid");
+                        if(window.InterfaceTheme!="dark-solid")throw new Exception("Solid appearance did not survive draft update");
+                        Capture(content,"settings-dark-solid.png");
+                        window.SetValues(3,"Ctrl+Alt+F10",state.Applied.Language,false,true,true,87,"dark-solid");
+                        ((TextBox)window.FindName("MinutesInput")).Text = "4";
+                        if (!window.HasUnsavedChanges) throw new Exception("Test edit did not set the draft");
+                        updateStep = 1;
+                        attempts = 0;
                         type.GetMethod("Save",flags).Invoke(null,null);
+                        timer.Start();
                     }catch(Exception ex){timer.Stop();File.WriteAllText(Path.Combine(Environment.GetEnvironmentVariable("SCREENOFF_WPF_FIXTURE_OUTPUT"),"peer-failure.txt"),ex.ToString());app.Shutdown(7);}
                 };timer.Start();
             }),DispatcherPriority.Background);

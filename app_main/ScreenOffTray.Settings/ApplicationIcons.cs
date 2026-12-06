@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows;
@@ -42,6 +43,17 @@ namespace ScreenOffTray.SettingsUi
                 var source=Imaging.CreateBitmapSourceFromHBitmap(handle,IntPtr.Zero,Int32Rect.Empty,BitmapSizeOptions.FromEmptyOptions());
                 source.Freeze();copies.Add(path,source);return source;
             }finally{if(handle!=IntPtr.Zero)DeleteObject(handle);}
+        }
+        internal string ReadPngDataUrl(string path)
+        {
+            var image = Read(path) as BitmapSource;
+            if (image == null) return null;
+            using (var stream = new MemoryStream()) {
+                var encoder = new PngBitmapEncoder();
+                encoder.Frames.Add(BitmapFrame.Create(image));
+                encoder.Save(stream);
+                return "data:image/png;base64," + Convert.ToBase64String(stream.ToArray());
+            }
         }
         public void Dispose()
         {if(disposed)return;disposed=true;Changed=null;cache.Changed-=OnChanged;copies.Clear();cache.Dispose();}

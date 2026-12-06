@@ -1,0 +1,83 @@
+[
+  {
+    "Version": "0.3.2", "Date": "", "Candidate": false,
+    "Sections": [
+      { "Kind": "added", "Zh": ["关于页提供离线更新日志，可逐个展开版本查看。", "可选择在空闲时自动下载已校验的新版本，安装仍需确认。"], "En": ["About includes an offline changelog with expandable version entries.", "Optionally download verified updates while idle, then confirm installation."] },
+      { "Kind": "improved", "Zh": ["设置界面更新为四页布局，保留 Windows 原生磨砂玻璃和圆角。", "右键托盘直接打开原生菜单，可查看状态、调整时长、暂停或恢复自动关屏，以及打开设置。", "打开或关闭设置不再暂停空闲关屏，也不再取消等待中的意外亮屏重关。", "首次安装可选择安装路径；升级和回退显示并沿用已有安装目录。", "自动检查更新开关控制启动检查、每日检查和新版提醒；关闭后仍可手动检查。"], "En": ["Settings has a four-page layout with native Windows frosted glass and rounded corners.", "Right-click the tray icon for the native menu, with status, duration, pause or resume, and Settings controls.", "Opening or closing Settings no longer pauses idle screen-off or cancels a pending retry after an unexpected screen wake.", "Choose an install location on first installation; upgrades and rollbacks show and reuse the existing location.", "The automatic update switch controls startup and daily checks and update notices; manual checks remain available when it is off."] },
+      { "Kind": "fixed", "Zh": ["托盘长状态文字会换行，「加入白名单」显示对应应用的图标。", "显示恢复后，设置会重建可能显示为空白的网页界面。"], "En": ["Long tray status text wraps, and the allowlist action shows the corresponding app icon.", "Settings rebuilds its web view after display recovery to address blank content."] }
+    ]
+  },
+  {
+    "Version": "0.3.1", "Date": "2026-12-04", "Candidate": false,
+    "Sections": [
+      { "Kind": "added", "Zh": ["唤醒并核验原屏布局后，将仍在运行的窗口放回原屏幕、位置和大小。开始操作会取消尚未执行的回位。"], "En": ["After wake and verification of the original display layout, running windows return to their original displays, positions and sizes. New input cancels pending moves."] },
+      { "Kind": "improved", "Zh": ["远程或虚拟屏接管后，原实体屏通过复检即可重新开始空闲计时；手动暂停继续生效。", "单屏缺少所需虚拟分辨率时，可通过「一键准备」补齐可写配置并自动复检。"], "En": ["After a remote or virtual display takes over, idle timing resumes once the original physical display passes rechecking; manual pause remains in effect.", "When a required virtual resolution is missing on a single-display setup, Prepare can update a writable configuration and recheck it."] }
+    ]
+  },
+  {
+    "Version": "0.3.0", "Date": "2026-12-02", "Candidate": false,
+    "Sections": [
+      { "Kind": "added", "Zh": ["支持通过核验的多块独立扩展屏一起定时或手动关屏，唤醒后恢复原布局。", "符合条件的单屏配置可在空闲时自动准备。"], "En": ["Verified independent extended displays can turn off together automatically or manually and return to their original layout on wake.", "Eligible single-display setups can prepare automatically while idle."] },
+      { "Kind": "improved", "Zh": ["可直接输入空闲分钟数，双击托盘图标打开设置。", "唤醒后漏收按键松开时可解除等待，设置页的检查入口同步可用。"], "En": ["Type the idle timeout directly and double-click the tray icon to open Settings.", "Wake recovery can leave the waiting state if a key-release event is missed, and the Settings check controls become available together."] }
+    ]
+  },
+  { "Version": "0.2.12", "Date": "2026-12-01", "Candidate": false, "Sections": [
+    { "Kind": "fixed", "Zh": ["修复 0.2.11 在显示模式尚未补齐时错误取消关屏的问题。", "普通升级保留设置和驱动，并分别提示安装、启动和关屏可用状态。"], "En": ["Fixed a 0.2.11 regression that could cancel screen-off before Windows completed the display mode.", "Routine upgrades retain settings and drivers, and report installation, startup and screen-off availability separately."] }
+  ] },
+  { "Version": "0.2.11", "Date": "2026-11-29", "Candidate": false, "Sections": [
+    { "Kind": "fixed", "Zh": ["关屏巡检读取异常后补查，重新核实布局后恢复实体键鼠唤醒。", "远程场景结束后，原实体屏稳定并通过复检才提示恢复和重新计时。"], "En": ["A follow-up check restores physical input wake after a transient screen-off check failure once the layout is verified.", "After a remote session, the recovery notice and idle timer wait for the original physical display to be stable and verified."] }
+  ] },
+  { "Version": "0.2.10", "Date": "2026-11-29", "Candidate": false, "Sections": [
+    { "Kind": "improved", "Zh": ["完成显示准备后，关屏、唤醒和远程切换通过托盘提示，不再自动打开完整设置窗口。原场景通过复检后自动重新计时。"], "En": ["After display preparation, screen-off, wake and remote display changes report through the tray without automatically opening Settings. Idle timing restarts after the original scene is verified."] }
+  ] },
+  { "Version": "0.2.9", "Date": "", "Candidate": true, "Sections": [
+    { "Kind": "improved", "Zh": ["显示场景变化或无法确认时暂停关屏；原场景稳定并通过复检后重新计时，保留手动暂停。"], "En": ["Screen-off pauses when the prepared display scene changes or cannot be verified. Idle timing restarts after the original scene is stable and verified; manual pause remains in effect."] }
+  ] },
+  { "Version": "0.2.8", "Date": "2026-11-23", "Candidate": false, "Sections": [
+    { "Kind": "improved", "Zh": ["提高快捷键稳定性，并在关屏请求被拦下时提示原因。", "关屏和恢复期间可以打开设置；意外亮屏时保留提醒，安全恢复后可在无人操作 30 秒后尝试重关。"], "En": ["Improved shortcut reliability and explanations when a screen-off request is blocked.", "Settings remains available during screen-off and recovery. An unexpected wake notice stays visible, with a safe retry after 30 seconds without input."] }
+  ] },
+  { "Version": "0.2.7", "Date": "2026-11-22", "Candidate": false, "Sections": [
+    { "Kind": "improved", "Zh": ["更新 Windows 播放器状态读取方式，保留播放保护及读取失败时的音频判断。"], "En": ["Updated Windows media session reading while retaining playback protection and the audio fallback when reading fails."] }
+  ] },
+  { "Version": "0.2.6", "Date": "2026-11-17", "Candidate": false, "Sections": [
+    { "Kind": "added", "Zh": ["新增应用内更新，支持下载进度、取消、重试和手动下载；用户确认后保存设置并重启更新。", "从 0.2.5 或更早版本升级到本版仍需手动下载安装一次。"], "En": ["Added in-app updates with download progress, cancellation, retry and manual download; settings are saved and the update starts after user confirmation.", "Version 0.2.5 and earlier require one manual installation to upgrade to this version."] }
+  ] },
+  { "Version": "0.2.5", "Date": "2026-11-17", "Candidate": false, "Sections": [
+    { "Kind": "fixed", "Zh": ["修复本地 0.2.4 用户无法发现同版本号玻璃修复的问题，现在可发现并下载 0.2.5。"], "En": ["Users of a local 0.2.4 build can now discover and download the glass fix as version 0.2.5."] }
+  ] },
+  { "Version": "0.2.4", "Date": "2026-11-17", "Candidate": false, "Sections": [
+    { "Kind": "improved", "Zh": ["设置窗口使用 Windows 原生磨砂玻璃；系统不支持透明效果或启用高对比度时使用实色背景。"], "En": ["Settings uses native Windows frosted glass, with a solid background when transparency is unavailable or high contrast is enabled."] }
+  ] },
+  { "Version": "0.2.3", "Date": "2026-11-15", "Candidate": false, "Sections": [
+    { "Kind": "fixed", "Zh": ["发现新版本后，更新按钮可打开对应安装包下载。"], "En": ["After finding a new version, the update button opens the matching installer download."] },
+    { "Kind": "improved", "Zh": ["外观改为跟随系统、浅色和深色，并迁移旧主题设置。"], "En": ["Appearance now offers system, light and dark themes and migrates previous theme settings."] }
+  ] },
+  { "Version": "0.2.2", "Date": "2026-11-15", "Candidate": false, "Sections": [
+    { "Kind": "fixed", "Zh": ["修复 Windows PowerShell 5.1 下从源码打包时中文路径读取和依赖下载的问题。"], "En": ["Fixed Chinese path reading and dependency downloads when building from source with Windows PowerShell 5.1."] }
+  ] },
+  { "Version": "0.2.1", "Date": "2026-11-11", "Candidate": false, "Sections": [
+    { "Kind": "improved", "Zh": ["调整设置窗口背景和浅色、暖白、黑色外观，并更新安装向导样式。"], "En": ["Refined the Settings background and light, warm white and black appearances, and refreshed the installer design."] },
+    { "Kind": "fixed", "Zh": ["修复部分显卡上设置窗口内容重影。"], "En": ["Fixed ghosting in Settings on some graphics hardware."] }
+  ] },
+  { "Version": "0.2.0", "Date": "2026-11-11", "Candidate": false, "Sections": [
+    { "Kind": "improved", "Zh": ["设置界面改为独立窗口，提供三页布局和可保存的外观设置。", "播放状态提示区分白名单、保护、手动暂停和保护上限。"], "En": ["Settings now runs in a separate window with three pages and a saved appearance choice.", "Playback status distinguishes allowlist, protection, manual pause and protection time limits."] }
+  ] },
+  { "Version": "0.1.9.13", "Date": "", "Candidate": true, "Sections": [
+    { "Kind": "improved", "Zh": ["每次手动准备时重新识别屏幕，并按需匹配已核实虚拟屏的缩放。"], "En": ["Manual preparation rechecks the displays and matches the verified virtual display scale when needed."] }
+  ] },
+  { "Version": "0.1.9.10", "Date": "", "Candidate": true, "Sections": [
+    { "Kind": "improved", "Zh": ["改进音频会话读取，升级时只读核验并复用已有驱动。"], "En": ["Improved audio session tracking; upgrades verify and reuse the existing driver."] }
+  ] },
+  { "Version": "0.1.9.5", "Date": "", "Candidate": true, "Sections": [
+    { "Kind": "improved", "Zh": ["设置窗口采用薄荷色、小猫插画和分组卡片，并保留原有设置操作。"], "En": ["Settings uses a mint theme, cat illustrations and grouped cards while retaining its existing controls."] }
+  ] },
+  { "Version": "0.1.9.4", "Date": "", "Candidate": true, "Sections": [
+    { "Kind": "improved", "Zh": ["设置页小猫改为静态插画，保留薄荷色布局。"], "En": ["The Settings cat became a static illustration while retaining the mint layout."] }
+  ] },
+  { "Version": "0.1.9", "Date": "2026-10-28", "Candidate": false, "Sections": [
+    { "Kind": "added", "Zh": ["新增音频白名单播放保护、首次显示准备引导和独立薄荷色设置窗口。", "设置窗口加入可互动的小猫，窄屏时布局自动变为单列。"], "En": ["Added audio allowlist playback protection, first-run display preparation and a separate mint Settings window.", "Added an interactive cat and a single-column layout for narrow screens."] }
+  ] },
+  { "Version": "0.1.4", "Date": "2026-10-25", "Candidate": false, "Sections": [
+    { "Kind": "improved", "Zh": ["自动关屏计时识别实体键鼠活动，模拟输入不再重置计时。", "应用请求保持亮屏时暂停自动关屏，托盘显示暂停原因。"], "En": ["Idle timing recognizes physical keyboard and mouse activity; injected input no longer resets the timer.", "Automatic screen-off pauses while an app requests the display to stay on, with the reason shown in the tray."] }
+  ] }
+]

@@ -7,17 +7,27 @@ namespace ScreenOffTray
 {
     internal sealed partial class TrayApplicationContext
     {
+        private const int UpdateActionCheck=0;
+        private const int UpdateActionDownload=1;
+        private const int UpdateActionManual=2;
         private UpdatePackage _updatePackage;
         private CancellationTokenSource _downloadCancellation;
         private string _updatePhase="",_downloadError;
         private int _downloadPercent;
         private bool _updateApplying,_updateHandedOff;
+        private bool _downloadingWhileIdle;
+        private bool _idleDownloadInterrupted;
+        private UpdateCheckResult _idleDownloadAttempt;
 
-        private async void DownloadUpdate()
+        private async void DownloadUpdate(Func<bool> idlePermission = null)
         {
             if(_exiting || _updateApplying || _downloadCancellation!=null || _updatePackage!=null)return;
-            if(_updateResult==null || !_updateResult.CanDownload){OpenUpdateRelease();return;}
-            var cancellation=new CancellationTokenSource();_downloadCancellation=cancellation;
+            if(_updateResult==null || !_updateResult.CanDownload){
+                string error=OpenManualUpdateError();
+                if(error!=null){_updatePhase="failed";_downloadError=error;RefreshUpdatePanel();}
+                return;
+            }
+            var cancellation=new CancellationTokenSource();_downloadCancellation=cancellation;_downloadingWhileIdle=idlePermission!=null;
             _downloadError=null;_downloadPercent=0;_updatePhase="downloading";RefreshUpdatePanel();
             // One queued progress callback at a time; the UI never retains the download history.
             DownloadProgress pending=null;int queued=0;
@@ -31,17 +41,39 @@ namespace ScreenOffTray
                         _updatePhase=latest.Stage;_downloadPercent=(int)(100*latest.Received/Math.Max(1,latest.Total));RefreshUpdatePanel();
                     });
                 },cancellation.Token);
+                if (idlePermission != null && !cancellation.IsCancellationRequested && !idlePermission()) {
+                    _idleDownloadInterrupted = true;
+                    cancellation.Cancel();
+                }
                 if(_exiting || cancellation.IsCancellationRequested){package.Cleanup();return;}
                 _updatePackage=package;_updatePhase="ready";_downloadPercent=100;
             }catch(Exception ex) {
-                _updatePhase=cancellation.IsCancellationRequested?"cancelled":"failed";
-                _downloadError=cancellation.IsCancellationRequested?null:ex.Message;
+                if (!cancellation.IsCancellationRequested) {
+                    _updatePhase="failed";
+                    _downloadError=ex.Message;
+                }
             }finally {
-                _downloadCancellation=null;cancellation.Dispose();if(!_exiting)RefreshUpdatePanel();
+                if (cancellation.IsCancellationRequested && _updatePackage == null) {
+                    _updatePhase = _idleDownloadInterrupted ? "" : "cancelled";
+                    if (_idleDownloadInterrupted) _idleDownloadAttempt = null;
+                }
+                _idleDownloadInterrupted=false;
+                _downloadCancellation=null;_downloadingWhileIdle=false;cancellation.Dispose();if(!_exiting)RefreshUpdatePanel();
             }
         }
         private void CancelDownload()
         {if(_downloadCancellation!=null)_downloadCancellation.Cancel();}
+
+        private int SettingsUpdateAction()
+        {
+            if(_updateResult==null || _updateResult.Status!=UpdateCheckStatus.Available)return UpdateActionCheck;
+            return _updateResult.CanDownload?UpdateActionDownload:UpdateActionManual;
+        }
+
+        private string OpenManualUpdateError()
+        {
+            return OpenUpdateRelease()?null:"无法打开下载页面 / Could not open the download page";
+        }
 
         private string UpdateBlockReason(bool english)
         {

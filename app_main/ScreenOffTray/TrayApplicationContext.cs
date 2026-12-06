@@ -1,11 +1,14 @@
-﻿using System;
+using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Win32;
 using ScreenOffTray.Properties;
+using ScreenOffTray.Shared;
+using ScreenOffTray.SettingsTransport;
 using ScreenOffTray.Ui;
 using OledPrototype;
 using ScreenOffTray.Playback;
@@ -17,6 +20,8 @@ namespace ScreenOffTray
         private const int DefaultTimeoutMinutes = 10, MinimumTimeoutMinutes = 1, MaximumTimeoutMinutes = 1440;
         private const uint KeepAwakeLeadMilliseconds = 30000U;
         private readonly NotifyIcon _trayIcon;
+        private readonly TrayStatusIcons _trayIcons;
+        private string _trayAllowPath;
         private readonly OledSession _session;
         private readonly DisplaySetupState _setup;
         private TrayMenu _view;
@@ -59,6 +64,12 @@ namespace ScreenOffTray
         private System.Threading.CancellationTokenSource _updateCancellation;
         private UpdateCheckResult _updateResult;
         private bool _autoUpdatesEnabled = true, _updateChecking, _automaticUpdateCheck, _pendingUpdateNotice;
+        private bool _idleUpdateDownloads;
+        internal const uint IdleUpdateDelayMilliseconds = 30000;
+        private long _nextAutomaticUpdateCheck;
+        private Version _lastUpdateNotice;
+        private Form _updateNotice;
+        private const long AutomaticUpdateInterval = 24L * 60 * 60 * 1000;
 
         internal TrayApplicationContext(bool initialSetupRequested = false,Action<bool,bool> startupConfirmation=null)
         {
@@ -69,7 +80,10 @@ namespace ScreenOffTray
             try { language = Settings.Default.Language; } catch (Exception ex) { _settingsFailure = ex.Message; }
             _text = new UiText(language);
             _updates = UpdateChecker.FromConfiguration();
-            try { _autoUpdatesEnabled = Settings.Default.AutomaticUpdateChecks; } catch { _autoUpdatesEnabled = false; }
+            try {
+                _autoUpdatesEnabled = Settings.Default.AutomaticUpdateChecks;
+                _idleUpdateDownloads = Settings.Default.IdleUpdateDownloads;
+            } catch { _autoUpdatesEnabled = false; }
             _timeoutMinutes = LoadTimeoutMinutes();
             _playbackOptions = LoadPlaybackOptions();
             _audioMonitor = new AudioMonitor();
@@ -92,8 +106,7 @@ namespace ScreenOffTray
                 (version, apply) => _setup != null && _setup.TryUseScene(version, apply));
             _setup = new DisplaySetupState(Post, PostSetupCompletion);
             _setup.RecoveryStopConfirmationAvailable += _session.TrackRecoveryStop;
-            _session.ManualRequested = TurnOffDisplaysNow;
-            _session.ShortcutInSettings = IsSettingsForeground;
+            _session.PrepareShortcutRequest = PrepareShortcutRequest;
             _session.PulseObserved = delegate {
                 if (_session.VerifiedOff) CheckOffOutput();
                 if (_exiting) TryFinishExit();
@@ -106,8 +119,8 @@ namespace ScreenOffTray
                 if(_manualOff.Observe(kind,id,injected)) Post(delegate { CompleteManualRequest(OffRequestResult.Cancelled); });
             };
             ((AudioMonitor)_audioMonitor).Changed += AudioChanged;
-            _trayIcon = new NotifyIcon { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application, Visible = true };
-            _trayIcon.MouseDoubleClick += TrayIconDoubleClick;
+            _trayIcons = new TrayStatusIcons();
+            _trayIcon = TrayMenu.CreateNotifyIcon(_trayIcons.Get(TrayStatus.Warning, false, false));
             RebuildMenu();
             _session.Changed += SessionChanged;
             _session.AutomaticProtectionObserved += AutomaticProtectionObserved;
@@ -126,7 +139,7 @@ namespace ScreenOffTray
                 CheckIdleState();
                 UpdateMenuState();
             };
-            _timer.Tick += delegate { NotifyAvailableUpdate(); };
+            _timer.Tick += delegate { PollAutomaticUpdates(); TryIdleUpdateDownload(); NotifyAvailableUpdate(); };
             RefreshAutomaticTiming(); _timer.Start(); UpdateMenuState();
             if (_hotkeyLoadWarning != null) Post(delegate { _trayIcon.ShowBalloonTip(5000, _text.Title, _hotkeyLoadWarning, ToolTipIcon.Warning); });
             Task.Run(delegate {
@@ -138,11 +151,6 @@ namespace ScreenOffTray
                 OledPrototype.Program.Log("tray_started; timeout_minutes=" + _timeoutMinutes + "; input_hooks_registered=" + _session.Supported);
             });
         }
-        private void TrayIconDoubleClick(object sender, MouseEventArgs e)
-        {
-            if (e.Button == MouseButtons.Left) ShowSettings();
-        }
-
         private void Post(Action action)
         {
             if ((_exiting && (_setup == null || !_setup.Preparing)) || _session.IsDisposed || !_session.IsHandleCreated) return;
@@ -165,17 +173,59 @@ namespace ScreenOffTray
         private void RebuildMenu()
         {
             var previous = _view;
-            _view = new TrayMenu(_text, delegate { TurnOffDisplaysNow(false); }, TogglePause, ShowSettings, ExitApplication, 1F);
-            _view.Menu.Opening += delegate(object sender, System.ComponentModel.CancelEventArgs args) {
+            _view = TrayMenu.Create(_text, TurnOffDisplaysNow, TogglePause, ShowSettings, ExitApplication,
+                SetTrayMinutes, AddTrayPlayingApp);
+            if (previous != null) previous.Dispose();
+            _view.Attach(_trayIcon, ShowSettings, delegate {
                 if (!_session.IsBusy) RefreshAutomaticTiming();
-                UpdateMenuState();
-                // Opening the tray only exposes quick actions. The Settings item
-                // opens the independent Settings window only when requested.
-            };
-            _trayIcon.ContextMenuStrip = _view.Menu;
-            // Dispose after the active language submenu click has unwound.
-            if (previous != null) Post(delegate { previous.Dispose(); });
+                UpdateMenuState(true);
+            });
         }
+        private bool CanEditFromTray
+        {
+            get { return _migrationDone && !_exiting && !_savingSettings && !_savingWhitelist && !_updateApplying &&
+                !_session.IsBusy && !_setup.Preparing && _settingsFailure == null && !SettingsOpen; }
+        }
+
+        private async void SetTrayMinutes(int value)
+        {
+            if (!CanEditFromTray || value == _timeoutMinutes) return;
+            _savingSettings = true;
+            try {
+                UpdateMenuState();
+                await SerializedSettingsWriter.Default.UpdateAsync(delegate { Settings.Default.TimeoutMinutes = value; });
+                _timeoutMinutes = value;
+                _autoTiming.ResetCountdown();
+                _triggeredForIdlePeriod = false;
+                RefreshAutomaticTiming();
+            } catch (Exception ex) {
+                if (ex is AggregateException) _settingsFailure = ex.Message;
+                if (!_exiting) ShowTraySaveError(ex.Message);
+            } finally {
+                _savingSettings = false;
+                if (!_finishingExit) UpdateMenuState();
+                if (_exiting) ContinueExit();
+            }
+        }
+
+        private void AddTrayPlayingApp() { AddTrayPlayingApp(_trayAllowPath); }
+
+        private async void AddTrayPlayingApp(string path)
+        {
+            if (!CanEditFromTray || path == null || !_playbackOptions.WhitelistKnown) return;
+            AudioSnapshot live = _audioMonitor.Latest;
+            if (live == null || !live.Known || live.Sources == null || !live.Sources.Any(source => source != null &&
+                String.Equals(ExeIdentity.Normalize(source.ExePath), path, StringComparison.OrdinalIgnoreCase))) return;
+            string error = await SaveWhitelistAsync(_playbackOptions.WhitelistPaths.Concat(new[] { path }).ToArray());
+            if (error != null && !_exiting) ShowTraySaveError(error);
+        }
+
+        private void ShowTraySaveError(string detail)
+        {
+            _trayIcon.ShowBalloonTip(5000, "ScreenOffTray",
+                _text.Pick("未能保存。", "Could not save.") + " " + LocalizeSession(detail), ToolTipIcon.Warning);
+        }
+
         private void TogglePause()
         {
             _paused = !_paused;
@@ -404,7 +454,7 @@ namespace ScreenOffTray
         private void CheckIdleState()
         {
             // Session owns recovery while preparing/off/restoring/draining.
-            if (_displayRetry.Pending || SettingsOpen || _setup.Preparing || !CanPollIdle(_displayOffSupported, _session.IsBusy, _exiting)) return;
+            if (_displayRetry.Pending || _setup.Preparing || !CanPollIdle(_displayOffSupported, _session.IsBusy, _exiting)) return;
             if (!_session.CanStartSession || _settingsFailure!=null || _savingSettings) { ReleaseIdlePowerRequest(); return; }
             uint idleMilliseconds = _session.EffectiveIdle(Math.Min(
                 _autoTimingState.IdleMilliseconds, _session.PhysicalIdleMilliseconds));
@@ -428,7 +478,7 @@ namespace ScreenOffTray
         private bool TryStartDisplayOffSession(bool automatic)
         {
             if (_exiting || _savingSettings || _savingWhitelist || _updateApplying || _settingsFailure!=null ||
-                !(automatic ? !_paused && !SettingsOpen : !IsSettingsForeground()) || !_displayOffSupported || !_migrationDone ||
+                (automatic && _paused) || !_displayOffSupported || !_migrationDone ||
                 !_setup.IsReady || !_session.CanStartSession) return false;
             string trustedProfile = _setup.TrustedOffProfile;
             if (String.IsNullOrEmpty(trustedProfile)) return false;
@@ -456,11 +506,21 @@ namespace ScreenOffTray
                 }
             }
             UpdateMenuState();
+            if (becameIdle && !_exiting && _settingsHost != null)
+                _settingsHost.Send(new Packet { Kind = "displayReturned" });
         }
-        private bool IsSettingsForeground()
+        private Action PrepareShortcutRequest()
         {
             var host = _settingsHost;
-            return host != null && host.OwnsForeground();
+            if (host == null || !host.OwnsForeground()) return TurnOffDisplaysNow;
+
+            // Pointer and Tab input can still be queued in the editor when the hook runs.
+            if (host.CaptureFocused || !_session.FocusGestureSettled) return null;
+            uint press = _session.PressVersion;
+            return delegate {
+                if (Object.ReferenceEquals(_settingsHost, host) && press == _session.PressVersion)
+                    host.ProbeShortcut(press);
+            };
         }
 
         private string ManualOffBlockReason()
@@ -472,7 +532,6 @@ namespace ScreenOffTray
             if (_settingsFailure != null) return _text.Pick("设置无法读取，请在设置中检查。","Settings could not be read. Open Settings to check.");
             if (!_migrationDone) return _text.Pick("设置正在初始化，请稍后再试。","Settings are initializing. Try again shortly.");
             if (_setup.ScenePaused) return _setup.ScenePauseDetail(_text.English);
-            if (IsSettingsForeground()) return _text.Pick("设置窗口在前台，请切回其他窗口再关屏。","Settings is in the foreground. Switch away before turning the display off.");
             return null;
         }
 
@@ -486,14 +545,9 @@ namespace ScreenOffTray
             _trayIcon.ShowBalloonTip(4000, _text.Title, message, ToolTipIcon.Warning);
         }
 
-        private void TurnOffDisplaysNow(bool shortcutInSettings)
+        private void TurnOffDisplaysNow()
         {
             if (_exiting) return;
-            if (shortcutInSettings) {
-                if (_settingsHost == null || !_settingsHost.CaptureFocused)
-                    ExplainManualOff(_text.Pick("设置窗口在前台，请切回其他窗口再关屏。","Settings is in the foreground. Switch away before turning the display off."));
-                return;
-            }
             string reason = ManualOffBlockReason();
             if (reason != null) { ExplainManualOff(reason); return; }
             if (_manualOff.Pending) return;
@@ -512,11 +566,7 @@ namespace ScreenOffTray
         }
         private async Task<string> SaveSettingsTransactionAsync(SettingsValues values)
         {
-            string interfaceTheme=values == null ? "system" : (values.InterfaceTheme ?? "system").Trim().ToLowerInvariant();
-            if(interfaceTheme=="black")interfaceTheme="dark";
-            else if(interfaceTheme=="geometry" || interfaceTheme=="warm")interfaceTheme="light";
-            if (interfaceTheme != "system" && interfaceTheme != "light" && interfaceTheme != "dark") interfaceTheme="system";
-            if (values != null) values.InterfaceTheme=interfaceTheme;
+            if (values != null) values.InterfaceTheme=ThemeMode.Normalize(values.InterfaceTheme);
             if (values == null || values.Hotkey == null || values.TimeoutMinutes < MinimumTimeoutMinutes || values.TimeoutMinutes > MaximumTimeoutMinutes ||
                 values.PlaybackLimitMinutes < 1 || values.PlaybackLimitMinutes > 1440 ||
                 (values.Language != "zh-CN" && values.Language != "en")) return "请检查分钟数和快捷键。 / Check the timeout and shortcut.";
@@ -538,6 +588,7 @@ namespace ScreenOffTray
                         if(startupChanged) {WriteStartup(oldStartup,oldKind,values.Startup);startupWritten=true;}
                         Settings.Default.TimeoutMinutes=values.TimeoutMinutes;Settings.Default.Language=values.Language;
                         Settings.Default.ScreenOffHotkey=values.Hotkey.Serialize();Settings.Default.AutomaticUpdateChecks=values.AutomaticUpdateChecks;
+                        Settings.Default.IdleUpdateDownloads=values.IdleUpdateDownloads;
                         Settings.Default.PlaybackLimitEnabled=values.PlaybackLimitEnabled;Settings.Default.PlaybackLimitMinutes=values.PlaybackLimitMinutes;
                         Settings.Default.InterfaceTheme=values.InterfaceTheme;
                     } catch { throw; }
@@ -553,8 +604,9 @@ namespace ScreenOffTray
                 nextPlayback.PlaybackLimitMinutes = values.PlaybackLimitMinutes;
                 _playbackOptions = nextPlayback; _playbackLimitWarning = null;
                 RefreshAutomaticTiming();
-                _autoUpdatesEnabled = values.AutomaticUpdateChecks;
-                if (!_autoUpdatesEnabled) { _pendingUpdateNotice = false; if (_automaticUpdateCheck) CancelUpdateCheck(); }
+                _idleUpdateDownloads = values.IdleUpdateDownloads;
+                SetAutomaticUpdateChecks(values.AutomaticUpdateChecks);
+                if (!_idleUpdateDownloads && _downloadingWhileIdle) CancelDownload();
                 UpdateMenuState(); return null;
             } catch (Exception ex) {transactionFailure=ex;}
             finally {if(reservation!=null)reservation.Dispose();}
@@ -614,7 +666,7 @@ namespace ScreenOffTray
             if (parts.Length > 1) return english ? parts[parts.Length - 1] : parts[0];
             return english ? "Display operation needs attention. " + value : value;
         }
-        private void UpdateMenuState()
+        private void UpdateMenuState(bool openingTray = false)
         {
             if(_finishingExit || _session.IsDisposed || _view==null)return;
             string idleStatus = AutoOffStatusText.Format(_autoTimingState, _timeoutMinutes, _text.English);
@@ -631,17 +683,64 @@ namespace ScreenOffTray
                 _setup.ScenePaused ? _text.Pick("显示场景变化 · 关屏暂停", "Display scene changed · screen-off paused") :
                 _setup.MultiScreenTrialScene && !_setup.MultiScreenReady ? _text.Pick("多屏预检未通过 · 查看设置详情", "Multi-display preflight failed · open Settings for details") :
                 !_setup.HasVerifiedProfile ? _text.Pick("关屏未启用", "Display off disabled") :
-                SettingsOpen && !_paused ? _text.Pick("设置中 · 自动关屏暂缓", "Settings open · auto off paused") :
                 idleStatus;
             UpdateSettingsSnapshot(status);
-            _view.Update(status, _paused,
-                _displayOffSupported && _migrationDone && _setup.IsReady && _session.CanStartSession && !_exiting,
-                _displayOffSupported && !_setup.Preparing && !_exiting,
-                !_exiting, _exiting && !_session.ExitRetryAvailable);
-            string tooltip = _text.Title + ": " + status;
-            _trayIcon.Text = tooltip.Substring(0, Math.Min(63, tooltip.Length));
+            bool stable = status == idleStatus && _setup.IsReady && _session.CanStartSession;
+            bool ready = stable && !_autoTimingState.Blocked && !_paused;
+            TrayStatus pip = GetTrayStatus(stable, _paused, _autoTimingState.PauseReason);
+            string trayStatus = ready && !_autoTimingState.PlaybackLimitReached ?
+                _text.Pick("自动关屏 · ", "Auto off · ") + _text.Minutes(_timeoutMinutes) : status;
+            bool canTurnOff = _displayOffSupported && _migrationDone && _setup.IsReady && _session.CanStartSession && !_exiting;
+            bool canPause = _displayOffSupported && !_setup.Preparing && !_exiting;
+            bool canExit = !_exiting || _session.ExitRetryAvailable;
+            _view.Update(trayStatus, _paused, canTurnOff, canPause, !_exiting, !canExit);
+            string theme = CurrentTrayTheme();
+            bool darkTray = TrayUsesDarkTheme(theme);
+            if (openingTray || _view.Menu.Visible) {
+                string description = ready ? String.Format(_text.Pick("超过 {0} 分钟没动键鼠会自动关屏", "Turns off after {0} minutes without input"), _timeoutMinutes) : "";
+                var scene = _setup.SettledScene;
+                var audio = _lastAudio;
+                AudioSource playing = CanEditFromTray && _playbackOptions.WhitelistKnown && audio != null && audio.Known && audio.Sources != null ?
+                    audio.Sources.FirstOrDefault(source => source != null && ExeIdentity.Normalize(source.ExePath) != null &&
+                        !_playbackOptions.WhitelistPaths.Contains(ExeIdentity.Normalize(source.ExePath), StringComparer.OrdinalIgnoreCase)) : null;
+                _trayAllowPath = playing == null ? null : ExeIdentity.Normalize(playing.ExePath);
+                string appName = playing == null ? null : String.IsNullOrWhiteSpace(playing.DisplayName) ? Path.GetFileNameWithoutExtension(_trayAllowPath) : playing.DisplayName;
+                string shortcut = _session.HotkeyRegistered ? _session.Hotkey.DisplayText : "";
+                int screens = scene == null ? 0 : scene.PhysicalCount;
+                _view.SetDetails(description, shortcut, screens, _timeoutMinutes, pip, CanEditFromTray, appName, _trayAllowPath, darkTray);
+            }
+            Icon icon = _trayIcons.Get(pip, darkTray, ThemeMode.GetMaterial(theme) == ThemeMode.MaterialSolid);
+            if (!Object.ReferenceEquals(_trayIcon.Icon, icon)) _trayIcon.Icon = icon;
+            string tooltip = "ScreenOffTray" + _text.Pick("：", ": ") + trayStatus;
+            if (tooltip.Length > 63) tooltip = tooltip.Substring(0, Char.IsHighSurrogate(tooltip[62]) ? 62 : 63);
+            if (_trayIcon.Text != tooltip) _trayIcon.Text = tooltip;
             PublishUiState();CheckStartupConfirmation();
         }
+        internal static TrayStatus GetTrayStatus(bool stable, bool paused, AutoOffPauseReason reason)
+        {
+            if (!stable) return TrayStatus.Warning;
+            if (paused || reason == AutoOffPauseReason.UserPause || reason == AutoOffPauseReason.DisplayRequired)
+                return TrayStatus.Paused;
+            if (reason == AutoOffPauseReason.Playback) return TrayStatus.Playing;
+            return reason == AutoOffPauseReason.None ? TrayStatus.Ready : TrayStatus.Warning;
+        }
+
+        private static string CurrentTrayTheme()
+        {
+            try { return ThemeMode.Normalize(Settings.Default.InterfaceTheme); }
+            catch (Exception) { return ThemeMode.ColorSystem; }
+        }
+
+        private static bool TrayUsesDarkTheme(string theme)
+        {
+            try {
+                string color = ThemeMode.GetColor(theme);
+                if (color != ThemeMode.ColorSystem) return color == ThemeMode.ColorDark;
+                return Object.Equals(Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+                    "AppsUseLightTheme", 1), 0);
+            } catch (Exception) { return false; }
+        }
+
         private void UpdateSettingsSnapshot(string status)
         {
             ++_snapshotVersion;
@@ -669,6 +768,7 @@ namespace ScreenOffTray
             if (_exiting) { _session.RetryExit(); return; }
             OledPrototype.Program.Log("tray_exit_requested; setup_preparing=" + _setup.Preparing + "; session_busy=" + _session.IsBusy);
             _exiting = true; _manualOff.Cancel(); _displayRetry.Cancel(); _timer.Stop(); CancelUpdateCheck();StopUpdateTransfer();
+            if (_updateNotice != null) _updateNotice.Close();
             QueueExitPromptHistory();
             // Cancellation/restoration must start before any settings IO wait.
             _session.RequestEnd(true);
@@ -715,8 +815,8 @@ namespace ScreenOffTray
                 }),
                 new ExitCleanupStep("session", delegate { _session.Dispose(); }),
                 new ExitCleanupStep("tray_hide", delegate { _trayIcon.Visible = false; }),
-                new ExitCleanupStep("tray_icon", delegate { _trayIcon.MouseDoubleClick -= TrayIconDoubleClick; _trayIcon.Dispose(); }),
-                new ExitCleanupStep("tray_menu", delegate { _view.Dispose(); })
+                new ExitCleanupStep("tray_menu", delegate { _view.Dispose(); }),
+                new ExitCleanupStep("tray_icon", delegate { _trayIcon.Dispose(); _trayIcons.Dispose(); })
                 }, delegate { OledPrototype.Program.Log("exit_cleanup_completed"); }, OledPrototype.Program.Log);
                 Task maintenance = Task.WhenAll(_session.PendingMaintenance, _setup.PendingMaintenance);
                 Task finished = await Task.WhenAny(maintenance, Task.Delay(500));
@@ -744,9 +844,70 @@ namespace ScreenOffTray
                 System.Threading.CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
         }
 
+        private void SetAutomaticUpdateChecks(bool enabled)
+        {
+            if (enabled == _autoUpdatesEnabled) return;
+            _autoUpdatesEnabled = enabled;
+            if (enabled) {
+                _nextAutomaticUpdateCheck = 0;
+                PollAutomaticUpdates();
+            } else {
+                _pendingUpdateNotice = false;
+                if (_automaticUpdateCheck && _updateChecking) CancelUpdateCheck();
+                if (_downloadingWhileIdle) CancelDownload();
+                if (_updateNotice != null) _updateNotice.Close();
+            }
+        }
+
+        private void PollAutomaticUpdates()
+        {
+            if (!_migrationDone || !_autoUpdatesEnabled || !_updates.IsConfigured || _autoClock.ElapsedMilliseconds < _nextAutomaticUpdateCheck) return;
+            CheckForUpdates(true);
+        }
+
+        private bool HasQueuedIdleUpdate()
+        {
+            return _autoUpdatesEnabled && _idleUpdateDownloads && _updateResult != null &&
+                _updateResult.Status == UpdateCheckStatus.Available && _updateResult.CanDownload &&
+                _updatePackage == null && !Object.ReferenceEquals(_idleDownloadAttempt, _updateResult);
+        }
+
+        private bool CanUseIdleUpdateWindow(uint idle)
+        {
+            return idle >= IdleUpdateDelayMilliseconds && !_exiting && !_updateChecking && !_updateApplying &&
+                !_displaySessionLocked && (_downloadingWhileIdle || _session.CanStartSession) &&
+                !_setup.Preparing && !_manualOff.Pending && !_savingSettings && !_savingWhitelist &&
+                _autoTimingState.PauseReason != AutoOffPauseReason.Playback &&
+                _autoTimingState.PauseReason != AutoOffPauseReason.DisplayRequired;
+        }
+
+        private bool HasIdleUpdateWindow()
+        {
+            uint idle, lastInput;
+            return NativeMethods.TryGetLastInput(out idle, out lastInput) && CanUseIdleUpdateWindow(idle);
+        }
+
+        private void TryIdleUpdateDownload()
+        {
+            if (!_downloadingWhileIdle && (!HasQueuedIdleUpdate() || _downloadCancellation != null)) return;
+            bool canDownload = HasIdleUpdateWindow();
+            if (_downloadingWhileIdle) {
+                if (!canDownload && !_downloadCancellation.IsCancellationRequested) {
+                    _idleDownloadInterrupted = true;
+                    CancelDownload();
+                }
+                return;
+            }
+            if (!canDownload) return;
+            _idleDownloadAttempt = _updateResult;
+            _pendingUpdateNotice = true;
+            DownloadUpdate(HasIdleUpdateWindow);
+        }
+
         private async void CheckForUpdates(bool automatic)
         {
             if (_exiting || _updateChecking || _downloadCancellation!=null || _updatePackage!=null || _updateApplying || (automatic && !_autoUpdatesEnabled)) return;
+            if (automatic) _nextAutomaticUpdateCheck = _autoClock.ElapsedMilliseconds + AutomaticUpdateInterval;
             var cancellation = new System.Threading.CancellationTokenSource();
             _updateCancellation = cancellation; _updateChecking = true; _automaticUpdateCheck = automatic;
             _updateResult = null; _updatePhase="";_downloadError=null;_pendingUpdateNotice = false; RefreshUpdatePanel();
@@ -755,12 +916,17 @@ namespace ScreenOffTray
                 if (_exiting || cancellation.IsCancellationRequested || _updateCancellation != cancellation) return;
                 _updateResult = automatic && result.Status != UpdateCheckStatus.Available ? null : result;
                 _updateChecking = false; RefreshUpdatePanel();
-                _pendingUpdateNotice = automatic && result.Status == UpdateCheckStatus.Available;
+                _pendingUpdateNotice = automatic && result.Status == UpdateCheckStatus.Available && result.LatestVersion != _lastUpdateNotice;
+                if (automatic) TryIdleUpdateDownload();
                 NotifyAvailableUpdate();
             } catch (OperationCanceledException) {
                 // Cancellation never delays display recovery or exit.
             } catch (Exception) {
-                if(!_exiting && !automatic && _updateCancellation==cancellation){_updateResult=new UpdateCheckResult(UpdateCheckStatus.Failed,null,null,"Could not check updates");RefreshUpdatePanel();}
+                if (!_exiting && _updateCancellation == cancellation) {
+                    _updateChecking = false;
+                    if (!automatic) _updateResult = new UpdateCheckResult(UpdateCheckStatus.Failed, null, null, "Could not check updates");
+                    RefreshUpdatePanel();
+                }
             } finally {
                 if (_updateCancellation == cancellation) { _updateCancellation = null; _updateChecking = false; }
                 cancellation.Dispose();
@@ -775,17 +941,28 @@ namespace ScreenOffTray
         private void NotifyAvailableUpdate()
         {
             if (!_pendingUpdateNotice || _exiting || !_autoUpdatesEnabled || _updateResult == null) return;
-            if (_settingsHost != null && _uiShown) { _pendingUpdateNotice = false; return; }
-            if (_session.IsBusy || _setup.Preparing) return;
+            if (_session.IsBusy || _setup.Preparing || _updateApplying || _displaySessionLocked ||
+                _downloadCancellation != null) return;
             _pendingUpdateNotice = false;
-            _trayIcon.ShowBalloonTip(5000, "ScreenOffTray",
-                _text.Pick("发现新版本，可从“设置”查看并下载。", "A new version is available. Open Settings to review and download it."), ToolTipIcon.Info);
+            var available = _updateResult;
+            bool prepared = _updatePackage != null && Object.ReferenceEquals(_idleDownloadAttempt, available);
+            if (!prepared && _lastUpdateNotice == available.LatestVersion) return;
+            var notice = new UpdateAvailableNotice(_text, available.LatestVersion, prepared,
+                () => { if (!prepared) return OpenUpdateDestination(available.ReleasePage); ShowSettings(); return true; });
+            if (_updateNotice != null) _updateNotice.Close();
+            _updateNotice = notice;
+            notice.FormClosed += delegate { if (Object.ReferenceEquals(_updateNotice, notice)) _updateNotice = null; };
+            notice.Show();
+            _lastUpdateNotice = available.LatestVersion;
         }
         private bool OpenUpdateRelease()
         {
             if (_exiting || _updateResult == null || _updateResult.Status != UpdateCheckStatus.Available) return false;
-            Uri destination = _updateResult.InstallerDownload ?? _updateResult.ReleasePage;
-            if (destination == null) return false;
+            return OpenUpdateDestination(_updateResult.InstallerDownload ?? _updateResult.ReleasePage);
+        }
+        private bool OpenUpdateDestination(Uri destination)
+        {
+            if (_exiting || destination == null) return false;
             try { Process.Start(new ProcessStartInfo(destination.AbsoluteUri) { UseShellExecute = true }); return true; }
             catch (Exception) {
                 _uiFailure=_text.Pick("无法打开浏览器，请稍后重试。","Could not open your browser. Try again later.");PublishUiState();
@@ -793,4 +970,44 @@ namespace ScreenOffTray
             }
         }
     }
+    internal sealed class UpdateAvailableNotice : Form
+    {
+        internal UpdateAvailableNotice(UiText text, Version version, bool prepared, Func<bool> showRelease)
+        {
+            Text = "ScreenOffTray";
+            AutoScaleMode = AutoScaleMode.Font;
+            AutoSize = true;
+            AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            StartPosition = FormStartPosition.CenterScreen;
+            MaximizeBox = MinimizeBox = ShowInTaskbar = ShowIcon = false;
+            TopMost = true;
+
+            var content = new FlowLayoutPanel {
+                AutoSize = true, Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown,
+                WrapContents = false, Padding = new Padding(16), MinimumSize = new Size(300, 0)
+            };
+            var message = new Label {
+                AutoSize = true,
+                Text = prepared
+                    ? text.Pick("v" + version + " 已下载并校验。可在「关于」安装更新。", "Version " + version + " is verified and ready to install in About.")
+                    : text.Pick("发现新版本 v" + version, "Version " + version + " is available")
+            };
+            var actions = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 8, 0, 0) };
+            var view = new Button { AutoSize = true, Text = prepared ? text.Pick("打开设置", "Open Settings") : text.Pick("查看版本", "View release") };
+            var later = new Button { AutoSize = true, Text = text.Pick("稍后", "Later") };
+            view.Click += delegate {
+                if (showRelease()) Close();
+                else message.Text = text.Pick("无法打开发布页面，请重试。", "Could not open the release page. Try again.");
+            };
+            later.Click += delegate { Close(); };
+            CancelButton = later;
+            actions.Controls.AddRange(new Control[] { view, later });
+            content.Controls.AddRange(new Control[] { message, actions });
+            Controls.Add(content);
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+    }
+
 }

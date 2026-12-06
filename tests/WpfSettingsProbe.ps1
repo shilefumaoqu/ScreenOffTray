@@ -1,4 +1,4 @@
-﻿param([int]$Runs=11,[string]$OutputDirectory="",[string]$Language="zh-CN",[switch]$LayoutTests,[switch]$ResizeDiagnostic,[switch]$CompileOnly,[switch]$PipeFixture,[switch]$StageTimings,[switch]$ProcessSoftware,[string]$UiBinary="",[ValidateRange(0,10)][int]$PauseBetweenRunsSeconds=0,[string]$ReferenceRoot="")
+param([int]$Runs=11,[string]$OutputDirectory="",[string]$Language="zh-CN",[switch]$LayoutTests,[switch]$ResizeDiagnostic,[switch]$CompileOnly,[switch]$PipeFixture,[switch]$StageTimings,[switch]$ProcessSoftware,[string]$UiBinary="",[ValidateRange(0,10)][int]$PauseBetweenRunsSeconds=0,[string]$ReferenceRoot="")
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 $output=if($OutputDirectory){$OutputDirectory}else{Join-Path $root ('checks/optimization-01911/wpf-probe-'+(Get-Date -Format 'yyyyMMdd-HHmmss'))}
@@ -9,7 +9,10 @@ $refs=@('/r:System.Drawing.dll','/r:System.Web.Extensions.dll','/r:System.dll','
 if(!(Test-Path -LiteralPath (Join-Path $framework 'WPF/WindowsBase.dll'))){$refs=$refs|ForEach-Object{$_ -replace 'WPF/WindowsBase.dll','WindowsBase.dll'}}
 & (Join-Path $framework 'MSBuild.exe') (Join-Path $root 'app_main/ScreenOffTray.Settings/ScreenOffTray.Settings.csproj') /p:Configuration=Release ('/p:TargetFrameworkRootPath='+$referenceRoot) /v:quiet /nologo
 if($LASTEXITCODE){throw 'Compiled WPF markup build failed'}
-$resources=@('/resource:'+ (Join-Path $root 'app_main/ScreenOffTray.Settings/obj/Release/ScreenOffTray.Settings.g.resources')+',WpfSettingsProbe.g.resources')
+$resources=@(
+ ('/resource:'+(Join-Path $root 'app_main/ScreenOffTray.Settings/obj/Release/ScreenOffTray.Settings.g.resources')+',WpfSettingsProbe.g.resources'),
+ ('/resource:'+(Join-Path $root 'app_main/ScreenOffTray.Settings/Assets/ReleaseHistory.json')+',ScreenOffTray.ReleaseHistory.json')
+)
 $generatedCode=Join-Path $output 'SettingsWindow.probe.g.cs'
 $markupCode=[IO.File]::ReadAllText((Join-Path $root 'app_main/ScreenOffTray.Settings/obj/Release/SettingsWindow.g.cs'))
 $markupCode=$markupCode.Replace('/ScreenOffTray.Settings;component/','/WpfSettingsProbe;component/')
@@ -23,7 +26,7 @@ if($StageTimings){
  if($ProcessSoftware){$program=$program.Replace('application=new Application','System.Windows.Media.RenderOptions.ProcessRenderMode=System.Windows.Interop.RenderMode.SoftwareOnly;application=new Application')}
  $program=$program.Replace('var artwork=SettingsWindow.PreloadArtwork();','Mark("entry");var artwork=SettingsWindow.PreloadArtwork();Mark("preload-started");')
  $program=$program.Replace('client=new SettingsClient(args[1],parent,ticks);','Mark("application-ready");client=new SettingsClient(args[1],parent,ticks);Mark("pipe-connected");')
- $program=$program.Replace('artwork.GetAwaiter().GetResult();Build(null);','artwork.GetAwaiter().GetResult();Mark("art-ready");Build(null);Mark("window-shown");')
+ $program=$program.Replace('artwork.GetAwaiter().GetResult();Build();','artwork.GetAwaiter().GetResult();Mark("art-ready");Build();Mark("window-shown");')
  $program=$program.Replace('var next=new SettingsWindow(language=="en");','Mark("view-construct-start");var next=new SettingsWindow(language=="en");Mark("view-constructed");')
  $program=$program.Replace('next.ContentRendered+=delegate {if(window==next)','next.ContentRendered+=delegate {Mark("content-rendered");if(window==next)')
  $program=$program.Replace('state=packet.State;','state=packet.State;Mark("state-received");')
@@ -31,7 +34,7 @@ if($StageTimings){
 }
 $binary=Join-Path $output 'WpfSettingsProbe.exe'
 $fixtureSources+=(Join-Path $root 'app_main/ScreenOffTray.Settings/NativeBackdrop.cs')
-& (Join-Path $framework 'csc.exe') /nologo /utf8output /target:exe /platform:x64 /langversion:5 /optimize+ /codepage:65001 $fixtureMain ('/out:'+$binary) ('/win32manifest:'+(Join-Path $root 'app_main/ScreenOffTray.Settings/app.manifest')) $refs $resources $fixtureSources $generatedCode (Join-Path $root 'app_main/ScreenOffTray.Settings/SettingsWindow.cs') (Join-Path $root 'app_main/ScreenOffTray.Settings/WindowSizingPolicy.cs') (Join-Path $root 'app_main/ScreenOffTray.Settings/ApplicationIcons.cs') (Join-Path $root 'app_main/ScreenOffTray.Settings/ApplicationIconCache.cs') (Join-Path $root 'app_tools/Windows/AudioSourceNames.cs') (Join-Path $root 'app_main/Shared/HotkeyBinding.cs') (Join-Path $root 'app_request/Settings/SettingsWire.cs') (Join-Path $PSScriptRoot $(if($PipeFixture){'WpfPipeFixture.cs'}elseif($LayoutTests){'WpfSettingsLayoutTests.cs'}elseif($ResizeDiagnostic){'WpfResizeDiagnostic.cs'}else{'WpfSettingsProbe.cs'})) 2>&1|Tee-Object (Join-Path $output 'compile.txt')
+& (Join-Path $framework 'csc.exe') /nologo /utf8output /target:exe /platform:x64 /langversion:5 /optimize+ /codepage:65001 $fixtureMain ('/out:'+$binary) ('/win32manifest:'+(Join-Path $root 'app_main/ScreenOffTray.Settings/app.manifest')) $refs $resources $fixtureSources $generatedCode (Join-Path $root 'app_main/Shared/ThemeMode.cs') (Join-Path $root 'app_main/ScreenOffTray.Settings/ThemePalette.cs') (Join-Path $root 'app_main/ScreenOffTray.Settings/UiStrings.cs') (Join-Path $root 'app_main/ScreenOffTray.Settings/ReleaseHistory.cs') (Join-Path $root 'app_main/ScreenOffTray.Settings/SettingsWindow.cs') (Join-Path $root 'app_main/ScreenOffTray.Settings/WindowSizingPolicy.cs') (Join-Path $root 'app_main/ScreenOffTray.Settings/ApplicationIcons.cs') (Join-Path $root 'app_tools/Windows/ApplicationIconCache.cs') (Join-Path $root 'app_tools/Windows/AudioSourceNames.cs') (Join-Path $root 'app_main/Shared/HotkeyBinding.cs') (Join-Path $root 'app_request/Settings/SettingsWire.cs') (Join-Path $PSScriptRoot $(if($PipeFixture){'WpfPipeFixture.cs'}elseif($LayoutTests){'WpfSettingsLayoutTests.cs'}elseif($ResizeDiagnostic){'WpfResizeDiagnostic.cs'}else{'WpfSettingsProbe.cs'})) 2>&1|Tee-Object (Join-Path $output 'compile.txt')
 if($LASTEXITCODE -ne 0){throw 'WPF compile failed'}
 Copy-Item -LiteralPath (Join-Path $root 'app_main/ScreenOffTray.Settings/App.config') -Destination ($binary+'.config')
 if($CompileOnly){Write-Output $binary;return}

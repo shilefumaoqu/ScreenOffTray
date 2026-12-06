@@ -10,6 +10,7 @@
     <Setting Name="Language" Type="System.String" Scope="User"><Value Profile="(Default)">zh-CN</Value></Setting>
     <Setting Name="ScreenOffHotkey" Type="System.String" Scope="User"><Value Profile="(Default)">Ctrl+Alt+F10</Value></Setting>
     <Setting Name="AutomaticUpdateChecks" Type="System.Boolean" Scope="User"><Value Profile="(Default)">True</Value></Setting>
+    <Setting Name="IdleUpdateDownloads" Type="System.Boolean" Scope="User"><Value Profile="(Default)">False</Value></Setting>
     <Setting Name="MigrationComplete" Type="System.Boolean" Scope="User"><Value Profile="(Default)">False</Value></Setting>
     <Setting Name="DisplayProfile" Type="System.String" Scope="User"><Value Profile="(Default)"></Value></Setting>
     <Setting Name="DisplayProfileCheckedUtc" Type="System.String" Scope="User"><Value Profile="(Default)"></Value></Setting>

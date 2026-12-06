@@ -9,6 +9,7 @@
         internal string Language;
         internal bool Startup;
         internal bool AutomaticUpdateChecks=true;
+        internal bool IdleUpdateDownloads;
         internal bool PlaybackLimitEnabled=true;
         internal int PlaybackLimitMinutes=60;
         internal string InterfaceTheme="system";

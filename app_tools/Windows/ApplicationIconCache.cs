@@ -31,6 +31,8 @@ namespace ScreenOffTray.Ui
             extract = extractor;
         }
 
+        internal bool IsFull { get { lock (gate) return entries.Count >= MaximumEntries; } }
+
         // Background notification, including negative completions. Consumers marshal
         // to their UI thread and re-query the current row identity. An observer already
         // in flight may finish after Dispose; UI callbacks must check their lifetime.

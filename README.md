@@ -2,7 +2,7 @@
 
 # ScreenOffTray
 
-[English](README_EN.md) · [下载 0.3.1](https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.1) · [反馈问题](https://github.com/shilefumaoqu/ScreenOffTray/issues)
+[English](README_EN.md) · [下载 0.3.2](https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.2) · [反馈问题](https://github.com/shilefumaoqu/ScreenOffTray/issues)
 
 **关掉显示器，让程序继续运行。**
 
@@ -54,7 +54,7 @@ ScreenOffTray 是一款 Windows 托盘工具：离开时按快捷键关屏，或
 
 ## 安装与开始使用
 
-1. 从 [v0.3.1 Release](https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.1) 下载 `ScreenOffTray-0.3.1-Setup-x64.exe`，运行安装程序并完成 Windows 管理员确认。安装包可离线使用，不下载 .NET 运行时。
+1. 从 [v0.3.2 Release](https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.2) 下载 `ScreenOffTray-0.3.2-Setup-x64.exe`，运行安装程序并完成 Windows 管理员确认。安装包可离线使用，不下载 .NET 运行时。
 2. 首次安装点「完成并配置」，程序自动核验关屏和恢复布局。单屏确实缺少所需虚拟分辨率时，设置才会提示「一键准备」。补齐后程序自动复检。无法核验时会说明原因，关屏保持暂停。
 3. 从托盘右键打开设置，调整时间、快捷键和语言。普通设置点击「保存」才生效；关闭窗口或「取消」放弃普通草稿。设置窗口打开期间暂缓关屏。
 4. 需要立即关屏时，使用 `Ctrl+Alt+F10` 或托盘菜单中的「立即关屏」。关闭设置窗口后，后台继续运行；要退出程序，请使用托盘菜单的「退出」。
