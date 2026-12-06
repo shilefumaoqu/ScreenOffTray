@@ -1,6 +1,6 @@
 ; Compile only with pinned Inno Setup 7.1.0. Main build supplies /DSourceRoot=<allowlisted payload>.
 #ifndef SourceRoot
-  #define SourceRoot AddBackslash(SourcePath) + "..\打包暂存\payload"
+  #define SourceRoot AddBackslash(SourcePath) + "暂存\payload"
 #endif
 
 #ifndef ReleaseVersion
@@ -54,7 +54,7 @@ RestartApplications=no
 RestartIfNeededByRun=no
 AlwaysRestart=no
 AllowCancelDuringInstall=no
-OutputDir=..\安装包
+OutputDir=产物
 OutputBaseFilename=ScreenOffTray-{#ReleaseVersion}-{#PackageSuffix}
 Compression=lzma2
 SolidCompression=yes

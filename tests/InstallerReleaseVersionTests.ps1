@@ -1,6 +1,6 @@
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
-$text=Get-Content -LiteralPath (Join-Path $root 'Installer/ScreenOffTray.iss') -Raw -Encoding UTF8
+$text=Get-Content -LiteralPath (Join-Path $root 'support/packaging/ScreenOffTray.iss') -Raw -Encoding UTF8
 $version=[version]([regex]::Match($text,'#define ReleaseVersion "([\d.]+)"').Groups[1].Value)
 $gate=[regex]::Match($text,'VersionMS > (\d+)\) or \(\(VersionMS = (\d+)\) and \(VersionLS > (\d+)\)\)')
 if(!$gate.Success){throw 'Installer comparison not found'}

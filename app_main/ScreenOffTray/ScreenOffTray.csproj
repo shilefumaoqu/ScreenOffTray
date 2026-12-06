@@ -8,7 +8,7 @@
     <RootNamespace>ScreenOffTray</RootNamespace>
     <AssemblyName>ScreenOffTray</AssemblyName>
     <StartupObject>ScreenOffTray.Program</StartupObject>
-    <ApplicationIcon>..\..\resources\图标\ScreenOffTray.ico</ApplicationIcon>
+    <ApplicationIcon>..\..\support\resources\图标\ScreenOffTray.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
     <FileAlignment>512</FileAlignment>

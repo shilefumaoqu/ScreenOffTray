@@ -1,9 +1,9 @@
-# Run with Windows PowerShell 5.1 as used by the root build launcher.
+# Run with PowerShell 7 as used by the default build launcher.
 $ErrorActionPreference = 'Stop'
 $productRoot = Split-Path -Parent $PSScriptRoot
 $tokens = $null
 $parseErrors = $null
-$ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $productRoot 'Installer/build.ps1'), [ref]$tokens, [ref]$parseErrors)
+$ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $productRoot 'support/packaging/build.ps1'), [ref]$tokens, [ref]$parseErrors)
 if ($parseErrors.Count) { throw 'Build script parse failed.' }
 $assignment = $ast.Find({ param($node)
     $node -is [Management.Automation.Language.AssignmentStatementAst] -and $node.Left.Extent.Text -eq '[xml]$project'

@@ -15,7 +15,7 @@ $assembly = Read-Text 'app_main/Shared/AssemblyInfo.cs'
 $version = [regex]::Match($assembly, 'AssemblyFileVersion\("(\d+\.\d+\.\d+)\.0"\)').Groups[1].Value
 if (!$version) { throw 'AssemblyFileVersion was not found.' }
 $fullVersion = $version + '.0'
-$installer = Read-Text 'Installer/ScreenOffTray.iss'
+$installer = Read-Text 'support/packaging/ScreenOffTray.iss'
 $installerVersion = [regex]::Match($installer, '#define ReleaseVersion "(\d+\.\d+\.\d+)"').Groups[1].Value
 if ($installerVersion -ne $version) { throw 'Installer and assembly release versions differ.' }
 $parts = [version]$version
@@ -41,8 +41,8 @@ $chineseVersion = [string]::Concat([char]0x7248, [char]0x672C)
 ExpectText $strings ('(english ? "Version " : "' + $chineseVersion + ' ") + ShortVersion') 'localized settings version text'
 $fallback = [regex]::Match($strings, 'return "(\d+\.\d+\.\d+)";').Groups[1].Value
 if ($fallback -ne $version) { throw 'Settings version fallback differs from release version.' }
-Expect (Read-Text 'Installer/build.ps1') ('ScreenOffTray-'+[regex]::Escape($version)+'-Setup-x64\.exe') 'build output'
-$helpFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'resources') -Filter '*.html' -File)
+Expect (Read-Text 'support/packaging/build.ps1') ('ScreenOffTray-'+[regex]::Escape($version)+'-Setup-x64\.exe') 'build output'
+$helpFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'support/resources') -Filter '*.html' -File)
 if ($helpFiles.Count -ne 1) { throw 'Expected one public help file.' }
 $helpPath = $helpFiles[0].FullName
 $help = Get-Content -LiteralPath $helpPath -Raw -Encoding UTF8
