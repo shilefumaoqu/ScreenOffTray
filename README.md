@@ -1,90 +1,101 @@
-![ScreenOffTray：让屏幕休息，让任务继续](docs/images/guide/hero-zh.png)
+<div align="center">
+  <img src="docs/images/guide/v0.3.2/logo.png" width="72" height="72" alt="ScreenOffTray 标志">
+  <h1>ScreenOffTray</h1>
+  <p><strong>关掉显示器，让后台任务继续。</strong></p>
+  <p>Windows 托盘关屏工具：用快捷键或空闲计时关屏，让下载、计算等任务继续运行。</p>
+  <p><a href="https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.2">v0.3.2</a> · Windows 10 22H2 / Windows 11 x64 · .NET Framework 4.8 · <a href="LICENSE">MIT</a></p>
+  <p><a href="https://github.com/shilefumaoqu/ScreenOffTray/releases/download/v0.3.2/ScreenOffTray-0.3.2-Setup-x64.exe"><img src="docs/images/guide/v0.3.2/download.png" width="219" height="44" alt="下载 ScreenOffTray v0.3.2 Windows x64 安装包"></a></p>
+  <p>简体中文 · <a href="README_EN.md">English</a></p>
+  <p><a href="#features">界面预览</a> · <a href="#quick-start">安装与升级</a> · <a href="#settings">配置说明</a> · <a href="#version-notes">更新日志</a></p>
+</div>
 
-# ScreenOffTray
+<p align="center"><a href="docs/images/guide/v0.3.2/general-full-v032.png"><img src="docs/images/guide/v0.3.2/hero.png" width="1070" alt="ScreenOffTray 常规设置界面"></a></p>
 
-[English](README_EN.md) · [下载 0.3.2](https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.2) · [反馈问题](https://github.com/shilefumaoqu/ScreenOffTray/issues)
+<a id="features"></a>
 
-**关掉显示器，让程序继续运行。**
+## 界面预览
 
-ScreenOffTray 是一款 Windows 托盘工具：离开时按快捷键关屏，或让它在键鼠空闲后自动关屏；下载、计算和其他后台任务继续运行。它不会锁屏、睡眠、休眠或关闭电脑。
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <p><strong>空闲关屏</strong></p>
+      <a href="docs/images/guide/v0.3.2/general-full-v032.png"><img src="docs/images/guide/v0.3.2/idle.png" alt="常规设置中的空闲关屏时间"></a>
+      <p>默认空闲 10 分钟关屏；图中调整为 11 分钟。</p>
+    </td>
+    <td width="50%" valign="top">
+      <p><strong>播放保护</strong></p>
+      <a href="docs/images/guide/v0.3.2/playback-full-v032.png"><img src="docs/images/guide/v0.3.2/playback.png" alt="播放保护的 60 分钟上限"></a>
+      <p>名单里的程序播放音频时暂缓自动关屏，默认保护上限 60 分钟。</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <p><strong>快捷键关屏</strong></p>
+      <a href="docs/images/guide/v0.3.2/general-full-v032.png"><img src="docs/images/guide/v0.3.2/shortcut.png" alt="常规设置中的关屏快捷键 Ctrl+Alt+F10"></a>
+      <p>按 Ctrl+Alt+F10 立即关屏；快捷键可修改。</p>
+    </td>
+    <td width="50%" valign="top">
+      <p><strong>按键亮屏</strong></p>
+      <a href="docs/images/guide/v0.3.2/about-full-v032.png"><img src="docs/images/guide/v0.3.2/wake.png" alt="关于页的防误触和按键亮屏说明"></a>
+      <p>保护期后，第一次实体按键或鼠标点击只负责亮屏。<a href="#wake-up">了解限制</a></p>
+    </td>
+  </tr>
+</table>
 
-适用于 Windows 10 22H2 / Windows 11 x64，需要 .NET Framework 4.8。支持单块实体屏，以及通过只读显示检查的多块独立扩展屏。可以通过空闲计时、快捷键或托盘菜单一起关屏，唤醒时优先恢复原布局。
+截图来自 v0.3.2 的实际设置窗口，使用隔离演示数据；「按键亮屏」图是关于页的说明，不是实机关屏证据。设置共有常规、播放保护、外观、关于四页。[实际色彩与桌面毛玻璃实拍及验证边界](docs/原生玻璃验证.md)。
 
-## 它能帮你做什么
+<a id="quick-start"></a>
 
-- **按你的习惯关屏**：使用快捷键立即关屏，或设置空闲时间自动关屏。
-- **正在听的内容不中断**：将播放程序加入白名单，播放音频时暂缓自动关屏；手动关屏仍然可用。
-- **回来时安心亮屏**：保护期后第一次实体按键或鼠标点击只负责唤醒，避免误触正在运行的软件。
+## 安装与升级
 
-## 看看怎么用
+支持单块实体屏，以及通过只读显示检查的多块独立扩展屏，唤醒时优先恢复原布局。[显示配置与已知限制](docs/验证与限制.md)。程序不会锁屏、睡眠、休眠或关闭电脑。
 
-> 演示使用正式设置界面的真实控件，在隔离测试桌面自动触发并逐帧截图；鼠标指针与点击圆环为后期标注，保存结果和播放状态由模拟后台返回。演示没有修改正式设置，也没有实际控制显示器。
+1. [下载 v0.3.2 Windows x64 安装包](https://github.com/shilefumaoqu/ScreenOffTray/releases/download/v0.3.2/ScreenOffTray-0.3.2-Setup-x64.exe)，运行并确认管理员权限。安装包可离线使用，不下载 .NET Framework 4.8；首次安装可选择目录。
+2. 首次安装结束时选「完成并配置」。程序自动检查关屏和恢复布局；仅在单屏确认缺少所需虚拟分辨率时提示「一键准备」，准备后自动复检。无法核验时会说明原因，关屏保持暂停。
+3. 从托盘打开设置，按需调整后点击「保存」。按 `Ctrl+Alt+F10` 或选择托盘菜单的「立即关屏」可手动关屏。关闭设置窗口后后台继续运行；从托盘菜单选择「退出」可退出程序。
 
-### 1. 调整空闲关屏时间
+插拔显示器或更改分辨率、方向、缩放后，程序等待显示稳定并重新进行只读检查，通过后重新计时；手动暂停继续生效。
 
-在「通用」里增减分钟数，点击「保存」应用普通设置；也可以在这里录入自己的快捷键。新用户默认空闲 10 分钟、快捷键为 `Ctrl+Alt+F10`。
+- **v0.2.6–v0.3.1**：在「关于 → 检查更新」下载，校验后点击「保存并重启更新」。
+- **v0.2.5 及更早**：下载安装包，先从托盘正常退出旧版，再运行安装程序。
 
-![演示调整空闲关屏时间并提交保存](docs/images/guide/idle-zh.gif)
+升级沿用原目录并保留设置，安装器拒绝覆盖运行中的程序。日常使用无需管理员权限；安装器和主程序目前未签名，虚拟显示驱动保留上游签名。
 
-### 2. 将播放程序加入保护
+<a id="settings"></a>
 
-「播放保护」会列出检测到的播放程序。点击「加入」后，这个程序播放音频时会暂缓自动关屏。名单增删即时保存，与其他设置的「保存／取消」分开。
+## 配置说明
 
-![演示将模拟播放程序加入白名单](docs/images/guide/play-zh.gif)
+右键托盘图标打开设置。普通设置点击「保存」生效，关闭窗口或点击「取消」会放弃普通草稿；设置窗口打开时仍可能自动关屏，可在托盘菜单暂停或恢复。
 
-保护上限默认 60 分钟，以最后一次实体输入开始计算；到达上限后，播放不再阻挡关屏，普通空闲条件仍须满足。名单按程序完整路径匹配，不识别网页画面或静音视频。
+- **常规**：设置空闲分钟数及快捷键，默认分别为 10 分钟和 `Ctrl+Alt+F10`；还可设置开机启动和更新选项。
+- **播放保护**：添加播放程序后，该程序播放音频时暂缓自动关屏。名单增删立即保存，按程序完整路径匹配。保护上限默认 60 分钟，从上次实体输入起算，也可关闭；到期后仍须满足普通空闲条件。手动关屏不受保护限制。
+- **外观**：选择跟随系统、浅色或深色，以及玻璃或实色材质；可切换简体中文和 English。普通设置随「保存」应用。
+- **关于**：查看防误触说明、离线更新日志及检查更新。
 
-### 3. 关屏后如何亮屏
+播放保护结束后重新计满空闲时间；音频状态无法可靠读取时自动关屏保持暂停。未加入名单的程序、静音视频或系统保亮请求本身不阻挡自动关屏；播放器暂停状态并非都能识别，新安装的名单为空。程序不会撤销其他应用的系统请求。
 
-![关屏、保护期、实体输入、亮屏的流程示意](docs/images/guide/wake-zh.gif)
+<a id="wake-up"></a>
 
-上图是**流程示意**，不是实机关屏录像。关屏后有 3 秒保护期；结束后先松开仍按住的键或按钮，再按一次实体键盘或鼠标按钮。第一次按下与松开只负责亮屏，下一次输入才正常传给软件。
+### 如何亮屏
 
-鼠标移动、滚轮和 Windows 标记为注入的模拟输入不会唤醒；未标记的内核虚拟 HID 不在识别保证内。ScreenOffTray 不提供隐私锁定，需要限制他人操作时请使用 Windows 锁屏。
+关屏后等待 3 秒保护期，先松开仍按住的键或鼠标按钮，再按一次实体键盘或鼠标按钮。第一次按下与松开只负责亮屏，下一次输入才正常传给软件。鼠标移动、滚轮和 Windows 标记为注入的模拟输入不会唤醒；未标记的内核虚拟 HID 不在识别保证内。需要保护桌面隐私时，请使用 Windows 锁屏。
 
-### 4. 选择顺眼的外观
+程序使用虚拟显示驱动维持桌面运行；部分混合显卡电脑的独显直连自动切换影响仍未验证。详见[验证与限制](docs/验证与限制.md)，隔离截图不代表实机长期稳定性。
 
-在「关于」中可选择跟随系统、浅色或深色，界面支持简体中文和 English。外观随普通设置一起保存。
+<a id="version-notes"></a>
 
-0.2.4 接入真实桌面毛玻璃：窗口会透出背景色调，背后文字被模糊，窗口自身文字清晰。下图是同一浅色设置窗口在外部蓝色背景上的实拍；[另一背景与验证边界](docs/原生玻璃验证.md)有完整对照。Windows 11 原生材质不可用、透明效果关闭或高对比度时使用实色回退。
+## 更新日志
 
-![同一真实设置窗口的桌面毛玻璃实拍](docs/images/glass/blue.png)
+### v0.3.2
 
-主题命名与 Pane 保持同一组“跟随系统／浅色／深色”；暖白等参考手册测试背景不再作为产品主题。0.2.6 起，发现稳定版本后可在软件内下载，查看进度、取消或重试。校验安装包后，点击“保存并重启更新”才会保存当前设置、正常退出并请求 Windows 安装权限；自动检查只提示，不会自行下载或安装。
+- 设置改为四页，设置窗口在前台时也可关屏；托盘菜单可查看状态、调整时长及暂停或恢复自动关屏。
+- 关于页支持离线查看更新日志；空闲自动下载默认关闭，开启后下载并校验仍需确认安装。
+- 首次安装可选目录，升级沿用原目录；修复显示恢复后设置内容空白的问题。
 
-## 安装与开始使用
+自动检查更新默认开启。软件内下载要求官方 Release 的精确安装包名称、HTTPS 地址、长度和 SHA256；缺少校验信息时仅提供手动下载。更新不会强杀进程、自动重启 Windows 或通过更新入口安装驱动；安全退出超时或安装未完成时会说明恢复步骤。
 
-1. 从 [v0.3.2 Release](https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.2) 下载 `ScreenOffTray-0.3.2-Setup-x64.exe`，运行安装程序并完成 Windows 管理员确认。安装包可离线使用，不下载 .NET 运行时。
-2. 首次安装点「完成并配置」，程序自动核验关屏和恢复布局。单屏确实缺少所需虚拟分辨率时，设置才会提示「一键准备」。补齐后程序自动复检。无法核验时会说明原因，关屏保持暂停。
-3. 从托盘右键打开设置，调整时间、快捷键和语言。普通设置点击「保存」才生效；关闭窗口或「取消」放弃普通草稿。设置窗口打开期间暂缓关屏。
-4. 需要立即关屏时，使用 `Ctrl+Alt+F10` 或托盘菜单中的「立即关屏」。关闭设置窗口后，后台继续运行；要退出程序，请使用托盘菜单的「退出」。
+[本版完整说明](https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.2) · [历史版本](https://github.com/shilefumaoqu/ScreenOffTray/releases) · [反馈问题](https://github.com/shilefumaoqu/ScreenOffTray/issues)
 
-插拔显示器或改变分辨率、方向、缩放后，程序等显示稳定再检查。单屏和独立扩展屏都先做只读预检，通过后自动重新计时。手动暂停继续生效。
+项目使用 .NET Framework 4.8 / C# 5，后台为 WinForms，设置窗口为独立 WPF 进程。[构建与验证](docs/构建与验证.md) · [版本验证](docs/版本验证.md) · [目录结构](docs/目录结构.md)。
 
-0.2.6 至 0.3.0 可从“关于 → 检查更新”升级到本版。0.2.5 及更早版本需要手动下载安装包，从托盘正常退出旧版后安装。升级保留已有设置，安装器拒绝覆盖运行中的程序。日常使用无需管理员权限。安装器和主程序目前没有应用代码签名，驱动保留上游签名。
-
-## 播放保护与边界
-
-| 情况 | 自动关屏行为 |
-| --- | --- |
-| 已加入名单的程序正在播放音频 | 暂缓自动关屏 |
-| 播放保护结束 | 重新计满设定的空闲时间 |
-| 音频状态无法可靠读取 | 暂缓自动关屏并说明原因 |
-| 未加入名单的程序、静音视频或系统保亮请求 | 本身不阻挡自动关屏 |
-| 使用快捷键或托盘菜单手动关屏 | 不受播放保护限制 |
-
-播放器暂停过滤仅在身份匹配可靠、状态新鲜且明确暂停时生效，不能保证识别所有播放器。新安装的名单为空，保护上限可以关闭。工具不会撤销其他应用的系统请求。
-
-通过虚拟显示驱动维持桌面运行；对部分混合显卡电脑的独显直连自动切换仍存在未验证影响。具体限制与历史测试见 [验证与限制](https://github.com/shilefumaoqu/ScreenOffTray/blob/main/docs/验证与限制.md)；隔离演示不等于实机长期稳定性验证。
-
-## 更新、开发与许可
-
-在“关于”页检查更新，选择“下载更新”，完成后点击“保存并重启更新”。下载要求同一官方 Release 的精确安装包名称、HTTPS 地址、长度与 SHA256；缺少校验信息时仅提供手动下载。自动检查默认开启，只作提示。若安全退出超时或安装未完成，会说明恢复步骤；不会强杀进程、自动重启 Windows 或通过更新入口安装驱动。旧版安装包保留在 [Releases](https://github.com/shilefumaoqu/ScreenOffTray/releases)。
-
-项目使用 .NET Framework 4.8 / C# 5，后台采用 WinForms，设置窗口为独立 WPF 进程。构建方法见 [构建与验证](https://github.com/shilefumaoqu/ScreenOffTray/blob/main/docs/构建与验证.md)，本版检查见 [版本验证](https://github.com/shilefumaoqu/ScreenOffTray/blob/main/docs/版本验证.md)。
-
-本项目源码及自有资源采用 [MIT 许可](https://github.com/shilefumaoqu/ScreenOffTray/blob/main/LICENSE)。虚拟显示驱动来自 [Virtual Display Driver 25.7.23](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/tag/25.7.23)，保留原始签名及其 [MIT 许可](https://github.com/shilefumaoqu/ScreenOffTray/blob/main/vendor/Licenses/Virtual-Display-Driver-MIT.txt)。安装包不包含 VDD Control、DevCon 或音频驱动。
-
-遇到问题可[提交 Issue](https://github.com/shilefumaoqu/ScreenOffTray/issues)。请附上系统版本、实体显示器数量和错误原因；分享日志前遮去个人路径及设备信息。
-
-源码按后台、设置界面、安装助手归入 `src/`；资源、第三方驱动、安装工具与测试独立存放。参见[目录结构](docs/目录结构.md)。
+源码及自有资源采用 [MIT 许可](LICENSE)。虚拟显示驱动来自 [Virtual Display Driver 25.7.23](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/tag/25.7.23)，保留原始签名及其 [MIT 许可](vendor/Licenses/Virtual-Display-Driver-MIT.txt)；安装包不含 VDD Control、DevCon 或音频驱动。反馈时请附系统版本、实体屏数量和错误原因，并先遮去日志中的个人路径及设备信息。

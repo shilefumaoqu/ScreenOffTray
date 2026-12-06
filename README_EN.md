@@ -1,90 +1,101 @@
-![ScreenOffTray: let your screen rest while your work continues](docs/images/guide/hero-en.png)
+<div align="center">
+  <img src="docs/images/guide/v0.3.2/logo.png" width="72" height="72" alt="ScreenOffTray logo">
+  <h1>ScreenOffTray</h1>
+  <p><strong>Turn off your display while your work continues.</strong></p>
+  <p>A Windows tray utility that turns off the display by shortcut or idle timer while downloads and other work keep running.</p>
+  <p><a href="https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.2">v0.3.2</a> · Windows 10 22H2 / Windows 11 x64 · .NET Framework 4.8 · <a href="LICENSE">MIT</a></p>
+  <p><a href="https://github.com/shilefumaoqu/ScreenOffTray/releases/download/v0.3.2/ScreenOffTray-0.3.2-Setup-x64.exe"><strong>Download ScreenOffTray v0.3.2 for Windows x64</strong></a></p>
+  <p><a href="README.md">简体中文</a> · English</p>
+  <p><a href="#features">Screenshots</a> · <a href="#quick-start">Install and upgrade</a> · <a href="#settings">Settings</a> · <a href="#version-notes">Changelog</a></p>
+</div>
 
-# ScreenOffTray
+<p align="center"><a href="docs/images/guide/v0.3.2/general-full-v032.png"><img src="docs/images/guide/v0.3.2/hero.png" width="1070" alt="ScreenOffTray General settings"></a></p>
 
-[简体中文](README.md) · [Download 0.3.2](https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.2) · [Report an issue](https://github.com/shilefumaoqu/ScreenOffTray/issues)
+<a id="features"></a>
 
-**Turn off the display while your applications keep running.**
+## Screenshots
 
-ScreenOffTray is a Windows tray utility. Turn the screen off with a shortcut or automatically after keyboard and mouse inactivity while downloads, computations and other work continue. It does not lock, sleep, hibernate or shut down Windows.
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <p><strong>Idle display-off</strong></p>
+      <a href="docs/images/guide/v0.3.2/general-full-v032.png"><img src="docs/images/guide/v0.3.2/idle.png" alt="Idle timeout in General settings"></a>
+      <p>The default is 10 minutes; the image shows 11.</p>
+    </td>
+    <td width="50%" valign="top">
+      <p><strong>Playback protection</strong></p>
+      <a href="docs/images/guide/v0.3.2/playback-full-v032.png"><img src="docs/images/guide/v0.3.2/playback.png" alt="Playback protection's 60-minute cap"></a>
+      <p>Listed apps playing audio delay automatic display-off, up to 60 minutes by default.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <p><strong>Shortcut</strong></p>
+      <a href="docs/images/guide/v0.3.2/general-full-v032.png"><img src="docs/images/guide/v0.3.2/shortcut.png" alt="Display-off shortcut Ctrl+Alt+F10 in General settings"></a>
+      <p>Press Ctrl+Alt+F10 to turn off now; the shortcut can be changed.</p>
+    </td>
+    <td width="50%" valign="top">
+      <p><strong>Wake by input</strong></p>
+      <a href="docs/images/guide/v0.3.2/about-full-v032.png"><img src="docs/images/guide/v0.3.2/wake.png" alt="About page explanation of wake input protection"></a>
+      <p>After the guard period, the first physical key or mouse click only wakes the screen. <a href="#wake-up">See limits</a></p>
+    </td>
+  </tr>
+</table>
 
-Requires Windows 10 22H2 / Windows 11 x64 and .NET Framework 4.8. ScreenOffTray supports a single physical display and multiple independent extended physical displays when the layout passes read-only validation. The idle timer, shortcut or tray menu can turn them off together, and waking restores the original layout when available.
+These screenshots show the actual v0.3.2 Settings window with isolated demonstration data. The current four-page screenshots show the Simplified Chinese interface. The wake image is an explanation from About, not evidence of a physical display turning off. The pages are General, Playback protection, Appearance and About. See [actual colors, desktop Acrylic photographs and validation limits](docs/原生玻璃验证.md).
 
-## What it does
+<a id="quick-start"></a>
 
-- **Turn the display off your way:** use a shortcut immediately or set an idle timeout.
-- **Keep listening:** whitelist a playing app to pause automatic display-off while it plays audio. Manual display-off remains available.
-- **Wake without an accidental click:** after the guard period, the first physical key or mouse click wakes the screen instead of reaching the active app.
+## Install and upgrade
 
-## See how it works
+Supports one physical display and multiple independent extended displays that pass read-only display validation. The original layout is restored when available. See [display configurations and known limits](docs/验证与限制.md). The app does not lock, sleep, hibernate or shut down the computer.
 
-> The demonstrations use actual Settings controls on an isolated test desktop, triggered automatically and captured frame by frame. The pointer and click rings are annotations; save and playback results come from a simulated backend. No production settings or physical displays were changed.
+1. [Download the v0.3.2 Windows x64 installer](https://github.com/shilefumaoqu/ScreenOffTray/releases/download/v0.3.2/ScreenOffTray-0.3.2-Setup-x64.exe), run it and approve the administrator prompt. Setup works offline and does not download .NET Framework 4.8; first-time setup allows choosing a folder.
+2. At the end of first installation, select “完成并配置” (Finish and configure). The app checks the display-off and recovery layouts. Only when a single display is confirmed to need a virtual resolution does Settings offer Prepare; the app checks again after preparation. If verification fails, the reason is shown and display-off stays paused.
+3. Open Settings from the tray and select Save after making changes. Press `Ctrl+Alt+F10` or choose Turn off now in the tray menu. Closing Settings leaves the app running; select Exit from the tray menu to quit.
 
-### 1. Set an idle timeout
+After a display is connected or removed, or its resolution, orientation or scale changes, the app waits for the display to settle and repeats the read-only check. The idle timer restarts after it passes; a manual pause stays in effect.
 
-Adjust the minutes under General and select Save to apply ordinary settings. You can also record your own shortcut here. New users start with a 10-minute timeout and `Ctrl+Alt+F10`.
+- **v0.2.6–v0.3.1:** use About → Check for updates, download, then select Save and restart to update after verification.
+- **v0.2.5 and earlier:** download the installer, exit the old version normally from the tray, then run Setup.
 
-![Adjusting the idle timeout and submitting a save](docs/images/guide/idle-en.gif)
+Upgrades reuse the installation folder and preserve settings; Setup refuses to overwrite a running app. Everyday use needs no administrator rights. The installer and application are unsigned; the virtual display driver retains its upstream signature.
 
-### 2. Protect a playing application
+<a id="settings"></a>
 
-Playback protection lists detected playing applications. Add one to the whitelist to pause automatic display-off while it plays audio. Adding or removing a whitelist entry is saved immediately, independently of the ordinary Save and Cancel buttons.
+## Settings
 
-![Adding a simulated playback application to the whitelist](docs/images/guide/play-en.gif)
+Right-click the tray icon to open Settings. Save applies ordinary changes; Cancel or closing the window discards the ordinary draft. Automatic display-off can occur while Settings is open; pause or resume it from the tray menu.
 
-The protection cap defaults to 60 minutes, measured from the last physical input. When it expires, playback no longer blocks display-off, although the normal idle threshold must still be met. Entries match the executable's full path; the app does not inspect webpages or silent video frames.
+- **General:** set the idle timeout and shortcut, initially 10 minutes and `Ctrl+Alt+F10`; startup and update options are also here.
+- **Playback protection:** add an app to delay automatic display-off while it plays audio. List changes save immediately and match the full executable path. The default 60-minute cap starts at the last physical input and can be disabled; after it expires, the normal idle condition must still be met. Manual display-off bypasses protection.
+- **Appearance:** choose system, light or dark colors and glass or solid material; switch between Simplified Chinese and English. Ordinary changes are applied with Save.
+- **About:** see the wake-input explanation, offline changelog and update check.
 
-### 3. Wake the screen
+When playback protection ends, the full idle timeout starts again. Automatic display-off remains paused if audio state cannot be read reliably. Unlisted apps, silent video and system display requests do not block it by themselves; paused-player detection is not guaranteed for every player. The initial list is empty, and the app does not clear other applications' system requests.
 
-![Illustrated display-off, guard, physical input and wake sequence](docs/images/guide/wake-en.gif)
+<a id="wake-up"></a>
 
-This is an **illustrated sequence**, not a recording of a physical display. A 3-second guard follows display-off. Afterwards, release held keys or buttons, then press a physical keyboard key or mouse button. The first press and release only wake the display; the next input reaches the application normally.
+### Wake the display
 
-Mouse movement, scrolling and input marked as injected by Windows do not wake it. Unmarked kernel-level virtual HID is outside the identification guarantee. This utility is not a privacy lock; use Windows Lock to restrict access.
+Wait for the 3-second guard after display-off, release any held key or mouse button, then press a physical key or mouse button. The first press and release only wake the display; the next input reaches the app normally. Mouse movement, scrolling and input marked as injected by Windows do not wake it. Unmarked kernel-level virtual HID is outside the identification guarantee. Use Windows Lock when you need to protect desktop privacy.
 
-### 4. Choose an appearance
+A virtual display driver keeps the desktop running. Effects on automatic discrete-GPU direct-display switching on some hybrid-GPU computers remain unverified. See [validation and limitations](docs/验证与限制.md); isolated screenshots do not establish real-hardware or long-term stability.
 
-Choose Use system theme, Light or Dark under About. Simplified Chinese and English are available. Appearance changes are saved with ordinary settings.
+<a id="version-notes"></a>
 
-Version 0.2.4 adds real desktop Acrylic: the window takes on background color, softens underlying text, and keeps its own text clear. This is a desktop photograph of the actual Light Settings window over a separate blue background; see the [second background and validation limits](docs/原生玻璃验证.md). Unsupported systems, disabled transparency and high contrast use a solid fallback.
+## Changelog
 
-![Actual desktop Acrylic Settings window](docs/images/glass/blue.png)
+### v0.3.2
 
-The theme choices use Pane's System / Light / Dark naming. Reference-manual test backgrounds such as Warm white are no longer product themes. Version 0.2.6 adds in-app downloads with progress, cancellation and retry. After verification, “Save and restart to update” saves the current draft, exits normally and requests Windows installation approval. Automatic checks only notify; they never start a download or installation.
+- Settings has four pages and can remain in the foreground during display-off. The tray menu shows status, adjusts the timeout and pauses or resumes automatic display-off.
+- About includes an offline changelog. Idle downloads are off by default; even when enabled, installation requires confirmation after download and verification.
+- First-time setup offers a folder choice; upgrades reuse the existing folder. A fix addresses blank Settings content after display recovery.
 
-## Install and get started
+Automatic update checks are enabled by default. In-app downloads require the exact official Release asset name, HTTPS URL, length and SHA256; missing verification data leaves manual download available. The updater does not force-kill processes, automatically restart Windows or install drivers; it shows recovery steps if safe exit times out or installation does not complete.
 
-1. Download `ScreenOffTray-0.3.2-Setup-x64.exe` from [v0.3.2 Release](https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.2), run it and approve the Windows administrator prompt. Setup works offline and does not download the .NET runtime.
-2. At the end of the first installation, choose “完成并配置” (Finish and configure). The app automatically verifies the screen-off and recovery layouts. Settings offers Prepare when a single-display setup is confirmed to need a virtual resolution. The app checks again automatically after adding it. If the layout cannot be verified, Settings explains why screen-off is paused.
-3. Open Settings from the tray menu to adjust the timeout, shortcut and language. Save applies ordinary drafts; Cancel or closing the window discards them. Display-off is deferred while Settings is open.
-4. Press `Ctrl+Alt+F10` or choose “Turn off now” in the tray menu. Closing Settings leaves the background app running; use “Exit” in the tray menu to quit it.
+[Full release notes](https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.2) · [Earlier releases](https://github.com/shilefumaoqu/ScreenOffTray/releases) · [Report an issue](https://github.com/shilefumaoqu/ScreenOffTray/issues)
 
-After a display is plugged in or removed, or its resolution, orientation or scale changes, the app waits for Windows to settle and checks the setup. ScreenOffTray uses read-only preflight for both single displays and independently extended displays. The idle timer starts again once verification passes. A manual pause stays in effect.
+Built with .NET Framework 4.8 / C# 5, with a WinForms background app and a separate WPF Settings process. [Build and verification](docs/构建与验证.md) · [Version validation](docs/版本验证.md) · [Repository layout](docs/目录结构.md).
 
-Versions 0.2.6 through 0.3.0 can upgrade from About → Check for updates. On 0.2.5 or earlier, download the installer manually and exit the previous version from the tray before running Setup. Setup preserves settings and refuses to overwrite a running app. Everyday use requires no administrator rights. The application and installer are unsigned. The driver retains its upstream signature.
-
-## Playback protection and limits
-
-| Situation | Automatic display-off |
-| --- | --- |
-| A whitelisted application is playing audio | Paused |
-| Playback protection ends | The full idle timeout starts again |
-| Audio state cannot be read reliably | Paused with an explanation |
-| An unlisted app, silent video or system display request | Does not block automatic display-off by itself |
-| Manual shortcut or tray command | Bypasses playback protection |
-
-Explicitly paused players are filtered only when their identity is reliably matched and the state is fresh; not every player is guaranteed to be detected. The initial whitelist is empty, and the cap can be disabled. The app does not clear other applications' system requests.
-
-The app uses a virtual display driver to keep the desktop running. Effects on automatic discrete-GPU direct-display switching on some hybrid-GPU machines remain unverified. See [validation and limitations](https://github.com/shilefumaoqu/ScreenOffTray/blob/main/docs/验证与限制.md); an isolated demonstration does not establish real-hardware or long-term stability.
-
-## Updates, development and license
-
-In About, check for updates, choose “Download update”, then “Save and restart to update” after verification. In-app downloads require the exact official Release asset name, HTTPS URL, length and SHA256. Missing verification data leaves manual download available. Automatic checks only notify. Safe-exit timeouts and installation failures show recovery instructions; the updater never force-kills processes, restarts Windows automatically or installs drivers. Older installers remain available in [Releases](https://github.com/shilefumaoqu/ScreenOffTray/releases).
-
-Built with .NET Framework 4.8 / C# 5, with a WinForms background app and a separate WPF Settings process. See [build and verification](https://github.com/shilefumaoqu/ScreenOffTray/blob/main/docs/构建与验证.md) and [version validation](https://github.com/shilefumaoqu/ScreenOffTray/blob/main/docs/版本验证.md).
-
-Project source and original assets use the [MIT License](https://github.com/shilefumaoqu/ScreenOffTray/blob/main/LICENSE). The virtual display driver is [Virtual Display Driver 25.7.23](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/tag/25.7.23), retaining its original signature and [MIT license](https://github.com/shilefumaoqu/ScreenOffTray/blob/main/vendor/Licenses/Virtual-Display-Driver-MIT.txt). VDD Control, DevCon and audio drivers are not bundled.
-
-[Open an issue](https://github.com/shilefumaoqu/ScreenOffTray/issues) with your Windows version, number of physical displays and error reason. Remove personal paths and device information before sharing logs.
-
-Source is organized under `src/` by background app, Settings UI and setup helper, with separate resources, vendor inputs, installer and tests. See the [repository layout](docs/目录结构.md).
+Project source and original assets use the [MIT License](LICENSE). The virtual display driver is [Virtual Display Driver 25.7.23](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/tag/25.7.23), retaining its original signature and [MIT license](vendor/Licenses/Virtual-Display-Driver-MIT.txt). VDD Control, DevCon and audio drivers are not bundled. When reporting an issue, include the Windows version, number of physical displays and error reason; remove personal paths and device information from logs first.
