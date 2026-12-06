@@ -3,8 +3,8 @@
   <h1>ScreenOffTray</h1>
   <p><strong>关掉显示器，让后台任务继续。</strong></p>
   <p>Windows 托盘关屏工具：用快捷键或空闲计时关屏，让下载、计算等任务继续运行。</p>
-  <p><a href="https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.2">v0.3.2</a> · Windows 10 22H2 / Windows 11 x64 · .NET Framework 4.8 · <a href="LICENSE">MIT</a></p>
-  <p><a href="https://github.com/shilefumaoqu/ScreenOffTray/releases/download/v0.3.2/ScreenOffTray-0.3.2-Setup-x64.exe"><img src="support/docs/images/guide/v0.3.2/download.png" width="219" height="44" alt="下载 ScreenOffTray v0.3.2 Windows x64 安装包"></a></p>
+  <p><a href="https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.3">v0.3.3</a> · Windows 10 22H2 / Windows 11 x64 · .NET Framework 4.8 · <a href="LICENSE">MIT</a></p>
+  <p><a href="https://github.com/shilefumaoqu/ScreenOffTray/releases/download/v0.3.3/ScreenOffTray-0.3.3-Setup-x64.exe"><img src="support/docs/images/guide/v0.3.2/download.png" width="219" height="44" alt="下载 ScreenOffTray v0.3.3 Windows x64 安装包"></a></p>
   <p>简体中文 · <a href="README_EN.md">English</a></p>
   <p><a href="#features">界面预览</a> · <a href="#quick-start">安装与升级</a> · <a href="#settings">配置说明</a> · <a href="#version-notes">更新日志</a></p>
 </div>
@@ -42,7 +42,7 @@
   </tr>
 </table>
 
-截图来自 v0.3.2 的实际设置窗口，使用隔离演示数据；「按键亮屏」图是关于页的说明，不是实机关屏证据。设置共有常规、播放保护、外观、关于四页。[实际色彩与桌面毛玻璃实拍及验证边界](support/docs/原生玻璃验证.md)。
+截图来自 v0.3.2 的实际设置窗口，使用隔离演示数据，并不展示 v0.3.3 候选界面；「按键亮屏」图是关于页的说明，不是实机关屏证据。设置共有常规、播放保护、外观、关于四页。[实际色彩与桌面毛玻璃实拍及验证边界](support/docs/原生玻璃验证.md)。
 
 <a id="quick-start"></a>
 
@@ -50,7 +50,7 @@
 
 支持单块实体屏，以及通过只读显示检查的多块独立扩展屏，唤醒时优先恢复原布局。[显示配置与已知限制](support/docs/验证与限制.md)。程序不会锁屏、睡眠、休眠或关闭电脑。
 
-1. [下载 v0.3.2 Windows x64 安装包](https://github.com/shilefumaoqu/ScreenOffTray/releases/download/v0.3.2/ScreenOffTray-0.3.2-Setup-x64.exe)，运行并确认管理员权限。安装包可离线使用，不下载 .NET Framework 4.8；首次安装可选择目录。
+1. [下载 v0.3.3 Windows x64 安装包](https://github.com/shilefumaoqu/ScreenOffTray/releases/download/v0.3.3/ScreenOffTray-0.3.3-Setup-x64.exe)，运行并确认管理员权限。安装包可离线使用，不下载 .NET Framework 4.8；首次安装可选择目录。
 2. 首次安装结束时选「完成并配置」。程序自动检查关屏和恢复布局；仅在单屏确认缺少所需虚拟分辨率时提示「一键准备」，准备后自动复检。无法核验时会说明原因，关屏保持暂停。
 3. 从托盘打开设置，按需调整后点击「保存」。按 `Ctrl+Alt+F10` 或选择托盘菜单的「立即关屏」可手动关屏。关闭设置窗口后后台继续运行；从托盘菜单选择「退出」可退出程序。
 
@@ -85,6 +85,14 @@
 <a id="version-notes"></a>
 
 ## 更新日志
+
+### v0.3.3
+
+- 常规页的闲时自动下载选项更紧凑，说明文字更清楚；外观预览随当前主题和材质变化。
+- 关于页更新日志保留清楚的键盘焦点，并尊重系统减弱动画设置。
+- 本版基于已合并 PR #33。界面截图仍来自 v0.3.2 实际设置窗口。
+
+[本版完整说明](https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.3) · [历史版本](https://github.com/shilefumaoqu/ScreenOffTray/releases) · [反馈问题](https://github.com/shilefumaoqu/ScreenOffTray/issues)
 
 ### v0.3.2
 

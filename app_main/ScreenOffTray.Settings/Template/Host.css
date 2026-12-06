@@ -147,7 +147,11 @@ html[data-surface] #desktop { width: 100%; height: 100%; margin: 0; padding: 0; 
 }
 
 /* About tagline & smooth release toggle / history entrance */
-[data-surface="settings"] .about-tagline { font-size: 11.5px; color: var(--text-2); margin-top: 4px; line-height: 1.35; }
+[data-surface="settings"] .about-tagline { font-size: 11.5px; color: var(--text-2); margin-top: 4px; line-height: 1.35; transition-property: none; }
+[data-surface="settings"] .about-identity .row-info { display: grid; grid-template-columns: minmax(0, 1fr); }
+[data-surface="settings"] .about-title { grid-row: 1; }
+[data-surface="settings"] .about-tagline, [data-surface="settings"] .update-status { grid-row: 2; grid-column: 1; }
+[data-surface="settings"] .about-identity .progress-track { grid-row: 3; }
 [data-surface="settings"] .release-toggle::after { transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1); }
 [data-surface="settings"] .release-toggle[aria-expanded="true"]::after { transform: rotate(45deg) translateY(-1px); }
 [data-surface="settings"] .release-history-card:not([hidden]) {
@@ -182,6 +186,8 @@ html[data-surface] #desktop { width: 100%; height: 100%; margin: 0; padding: 0; 
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+[data-surface="settings"] .stepper button:focus-visible,
+[data-surface="settings"] .release-version summary:focus-visible { outline-offset: -6px; }
 
 @media (prefers-reduced-motion: reduce) {
   [data-surface] *, [data-surface] *::before, [data-surface] *::after {
@@ -189,4 +195,12 @@ html[data-surface] #desktop { width: 100%; height: 100%; margin: 0; padding: 0; 
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+  [data-surface] .btn:active:not(:disabled),
+  [data-surface] .chip:active:not(:disabled),
+  [data-surface] .seg-btn:active:not(:disabled),
+  [data-surface] .menu-item:active:not(:disabled),
+  [data-surface="settings"] .swatch-card:hover:not(:disabled),
+  [data-surface="settings"] .swatch-card:active:not(:disabled) { transform: none; }
+  [data-surface] .switch:active:not(:disabled)::after { width: 16px; }
+  [data-surface] .switch.checked:active:not(:disabled)::after { transform: translateX(16px); }
 }
