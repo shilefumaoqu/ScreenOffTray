@@ -19,24 +19,24 @@
   <tr>
     <td width="50%" valign="top">
       <p><strong>空闲关屏</strong></p>
-      <a href="support/docs/images/guide/v0.3.2/general-full-v032.png"><img src="support/docs/images/guide/v0.3.2/idle.png" alt="常规设置中的空闲关屏时间"></a>
+      <a href="support/docs/images/guide/v0.3.2/general-full-v032.png"><img src="support/docs/images/guide/v0.3.2/grid/idle.png" alt="常规设置中的空闲关屏时间"></a>
       <p>默认空闲 10 分钟关屏；图中调整为 11 分钟。</p>
     </td>
     <td width="50%" valign="top">
       <p><strong>播放保护</strong></p>
-      <a href="support/docs/images/guide/v0.3.2/playback-full-v032.png"><img src="support/docs/images/guide/v0.3.2/playback.png" alt="播放保护的 60 分钟上限"></a>
+      <a href="support/docs/images/guide/v0.3.2/playback-full-v032.png"><img src="support/docs/images/guide/v0.3.2/grid/playback.png" alt="播放保护的 60 分钟上限"></a>
       <p>名单里的程序播放音频时暂缓自动关屏，默认保护上限 60 分钟。</p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <p><strong>快捷键关屏</strong></p>
-      <a href="support/docs/images/guide/v0.3.2/general-full-v032.png"><img src="support/docs/images/guide/v0.3.2/shortcut.png" alt="常规设置中的关屏快捷键 Ctrl+Alt+F10"></a>
+      <a href="support/docs/images/guide/v0.3.2/general-full-v032.png"><img src="support/docs/images/guide/v0.3.2/grid/shortcut.png" alt="常规设置中的关屏快捷键 Ctrl+Alt+F10"></a>
       <p>按 Ctrl+Alt+F10 立即关屏；快捷键可修改。</p>
     </td>
     <td width="50%" valign="top">
       <p><strong>按键亮屏</strong></p>
-      <a href="support/docs/images/guide/v0.3.2/about-full-v032.png"><img src="support/docs/images/guide/v0.3.2/wake.png" alt="关于页的防误触和按键亮屏说明"></a>
+      <a href="support/docs/images/guide/v0.3.2/about-full-v032.png"><img src="support/docs/images/guide/v0.3.2/grid/wake.png" alt="关于页的防误触和按键亮屏说明"></a>
       <p>保护期后，第一次实体按键或鼠标点击只负责亮屏。<a href="#wake-up">了解限制</a></p>
     </td>
   </tr>

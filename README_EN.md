@@ -19,24 +19,24 @@
   <tr>
     <td width="50%" valign="top">
       <p><strong>Idle display-off</strong></p>
-      <a href="support/docs/images/guide/v0.3.2/general-full-v032.png"><img src="support/docs/images/guide/v0.3.2/idle.png" alt="Idle timeout in General settings"></a>
+      <a href="support/docs/images/guide/v0.3.2/general-full-v032.png"><img src="support/docs/images/guide/v0.3.2/grid/idle.png" alt="Idle timeout in General settings"></a>
       <p>The default is 10 minutes; the image shows 11.</p>
     </td>
     <td width="50%" valign="top">
       <p><strong>Playback protection</strong></p>
-      <a href="support/docs/images/guide/v0.3.2/playback-full-v032.png"><img src="support/docs/images/guide/v0.3.2/playback.png" alt="Playback protection's 60-minute cap"></a>
+      <a href="support/docs/images/guide/v0.3.2/playback-full-v032.png"><img src="support/docs/images/guide/v0.3.2/grid/playback.png" alt="Playback protection's 60-minute cap"></a>
       <p>Listed apps playing audio delay automatic display-off, up to 60 minutes by default.</p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <p><strong>Shortcut</strong></p>
-      <a href="support/docs/images/guide/v0.3.2/general-full-v032.png"><img src="support/docs/images/guide/v0.3.2/shortcut.png" alt="Display-off shortcut Ctrl+Alt+F10 in General settings"></a>
+      <a href="support/docs/images/guide/v0.3.2/general-full-v032.png"><img src="support/docs/images/guide/v0.3.2/grid/shortcut.png" alt="Display-off shortcut Ctrl+Alt+F10 in General settings"></a>
       <p>Press Ctrl+Alt+F10 to turn off now; the shortcut can be changed.</p>
     </td>
     <td width="50%" valign="top">
       <p><strong>Wake by input</strong></p>
-      <a href="support/docs/images/guide/v0.3.2/about-full-v032.png"><img src="support/docs/images/guide/v0.3.2/wake.png" alt="About page explanation of wake input protection"></a>
+      <a href="support/docs/images/guide/v0.3.2/about-full-v032.png"><img src="support/docs/images/guide/v0.3.2/grid/wake.png" alt="About page explanation of wake input protection"></a>
       <p>After the guard period, the first physical key or mouse click only wakes the screen. <a href="#wake-up">See limits</a></p>
     </td>
   </tr>
