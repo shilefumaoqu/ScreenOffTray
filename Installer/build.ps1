@@ -46,6 +46,9 @@ $output = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) } els
 foreach ($directory in @($source,$payload,$checks,$output)) { New-Item -ItemType Directory -Path $directory -Force | Out-Null }
 # Use the verified archive, never a previous build's extracted executable.
 $unpackerRoot = Get-PinnedZip 'innounp-2.71.3-695694723.zip' 'https://raw.githubusercontent.com/jrathlev/InnoUnpacker-Windows-GUI/75ded58da3a81c029db4f73ab803b9b4154400e9/innounp-2/bin/innounp-2.zip' 'F8E45C9676BEBC7D7570108AB572673B541FCF7A7D3D24A04319AC6B5315B4E8' 'innounp-2.71.3-695694723' -Destination (Join-Path $checks 'innounp')
+$webviewVersion = '1.0.4370.26'
+$webviewArchive = "microsoft.web.webview2.$webviewVersion.nupkg"
+$webviewSdk = Get-PinnedZip $webviewArchive ("https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$webviewVersion/" + $webviewArchive) '1C0DACAC84B70109B3FD42F90C53A0BA942ABC3A87590D7A4E0CCD86E4A06CF4' "webview2-$webviewVersion" -Destination (Join-Path $checks 'webview2')
 function Copy-SourceFile([string]$Relative) {
     $from = [IO.Path]::GetFullPath((Join-Path $productRoot $Relative))
     if (!$from.StartsWith($productRoot.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Source path outside product.' }
@@ -68,7 +71,7 @@ foreach ($target in $targets) {
 }
 $msbuild = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\MSBuild.exe'
 foreach ($target in $targets) {
-    & $msbuild (Join-Path $source $target) /t:Rebuild /tv:4.0 /p:Configuration=Release /p:Platform=AnyCPU /p:DebugSymbols=false /p:DebugType=none ("/p:TargetFrameworkRootPath=" + (Join-Path $referenceRoot 'build\')) /nologo /v:minimal 2>&1 | Tee-Object -FilePath (Join-Path $checks ((Split-Path -Leaf $target) + '.log'))
+    & $msbuild (Join-Path $source $target) /t:Rebuild /tv:4.0 /p:Configuration=Release /p:Platform=AnyCPU /p:DebugSymbols=false /p:DebugType=none ("/p:WebViewSdkRoot=" + $webviewSdk) ("/p:TargetFrameworkRootPath=" + (Join-Path $referenceRoot 'build\')) /nologo /v:minimal 2>&1 | Tee-Object -FilePath (Join-Path $checks ((Split-Path -Leaf $target) + '.log'))
     if ($LASTEXITCODE -ne 0) { throw "Build failed: $target" }
 }
 Copy-Item -LiteralPath (Join-Path $source 'app_main\ScreenOffTray\bin\Release\ScreenOffTray.exe') -Destination $payload
@@ -79,6 +82,10 @@ foreach($name in @('ScreenOffTray.Settings.exe','ScreenOffTray.Settings.exe.conf
 Copy-Item -LiteralPath (Join-Path $productRoot $mediaDll) -Destination $payload
 if ((Get-FileHash -LiteralPath (Join-Path $payload 'screenoff_media.dll')).Hash -ne $mediaHash) { throw 'Staged media DLL differs' }
 
+foreach ($name in @('Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.Wpf.dll')) {
+    Copy-Item -LiteralPath (Join-Path $webviewSdk ('lib\net462\' + $name)) -Destination $payload
+}
+Copy-Item -LiteralPath (Join-Path $webviewSdk 'runtimes\win-x64\native\WebView2Loader.dll') -Destination $payload
 foreach ($subdir in @('Driver','Licenses','配置模板')) {
     New-Item -ItemType Directory -Path (Join-Path $payload $subdir) -Force | Out-Null
 }
@@ -96,6 +103,7 @@ foreach ($file in @(Get-ChildItem -LiteralPath (Join-Path $productRoot 'vendor\L
 }
 Copy-Item -LiteralPath (Join-Path $productRoot 'resources\配置模板\默认设置说明.json') -Destination (Join-Path $payload '配置模板')
 Copy-Item -LiteralPath (Join-Path $productRoot 'resources\帮助.html') -Destination $payload
+Copy-Item -LiteralPath (Join-Path $webviewSdk 'LICENSE.txt') -Destination (Join-Path $payload 'Licenses\WebView2-SDK-License.txt')
 Copy-Item -LiteralPath (Join-Path $innoPackage 'tools\license.txt') -Destination (Join-Path $payload 'Licenses\Inno-Setup-License.txt')
 
 $manifest = @(Get-ChildItem -LiteralPath $payload -Recurse -File | ForEach-Object {
@@ -104,7 +112,7 @@ $manifest = @(Get-ChildItem -LiteralPath $payload -Recurse -File | ForEach-Objec
 [IO.File]::WriteAllText((Join-Path $output '安装内容清单.json'), ($manifest | ConvertTo-Json -Depth 4), $utf8)
 & $iscc $mediaDefine ("--define=SourceRoot=" + $payload) ("--output-dir=" + $output) (Join-Path $PSScriptRoot 'ScreenOffTray.iss') 2>&1 | Tee-Object -FilePath (Join-Path $checks 'Inno-Setup.log')
 if ($LASTEXITCODE -ne 0) { throw 'Inno compilation failed.' }
-$setup = Join-Path $output 'ScreenOffTray-0.3.1-Setup-x64.exe'
+$setup = Join-Path $output 'ScreenOffTray-0.3.2-Setup-x64.exe'
 if (!(Test-Path -LiteralPath $setup)) { throw 'Expected setup output is missing.' }
 $extract = Join-Path $checks '实际安装包内容'
 & (Join-Path $unpackerRoot 'innounp.exe') -x -a -y ("-d" + $extract) $setup 2>&1 | Tee-Object -FilePath (Join-Path $checks '安装包解包.log')

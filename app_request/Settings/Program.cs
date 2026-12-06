@@ -1,9 +1,6 @@
 using System;
-using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
-using System.Linq;
-using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Threading;
 using ScreenOffTray.SettingsTransport;
@@ -16,33 +13,81 @@ namespace ScreenOffTray.SettingsUi
         private static SettingsClient client;
         private static SettingsWindow window;
         private static ViewState state;
-        private static bool saving,closing,changingLanguage,closingFromBackend,disconnected,listChanging;
+        private static bool saving,closing,closingFromBackend,disconnected,listChanging;
         private static string language;
         private static bool rendered,presented;
         private static long announcedSceneWarning;
         [STAThread] private static int Main(string[] args)
         {
-            if(args.Length!=5 || args[0]!="--connect")return 2;
+            bool tray = args.Length == 7 && args[0] == "--tray";
+            if (!tray && (args.Length != 5 || args[0] != "--connect")) return 2;
+            int x = 0, y = 0;
+            if (tray && (!Int32.TryParse(args[5], out x) || !Int32.TryParse(args[6], out y))) return 2;
+#if !TEMPLATE_UI
+            if (tray) return 2;
+#endif
             int parent;long ticks;if(!Int32.TryParse(args[2],out parent) || !Int64.TryParse(args[3],out ticks))return 2;
             BackendLifetime lifetime;
             try{lifetime=new BackendLifetime(parent,ticks);}catch{return 1;}
             language=args[4]=="en"?"en":"zh-CN";
             try {
-                var artwork=SettingsWindow.PreloadArtwork();
                 if(Environment.GetEnvironmentVariable("SCREENOFF_WPF_SOFTWARE_ONLY")=="1")
                     System.Windows.Media.RenderOptions.ProcessRenderMode=System.Windows.Interop.RenderMode.SoftwareOnly;
                 application=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
                 client=new SettingsClient(args[1],parent,ticks);
-                client.Received+=Receive;
-                client.Disconnected+=delegate {application.Dispatcher.BeginInvoke(new Action(delegate {disconnected=true;if(window!=null){window.SetDisconnected();window.SetError("连接已断开，请关闭后重新打开设置。 / Connection lost. Close and reopen Settings.");}}));};
-                client.StartReceiving();artwork.GetAwaiter().GetResult();Build(null);application.Run();return 0;
-            }catch(Exception ex){if(lifetime.IsAlive)MessageBox.Show(ex.Message,"ScreenOffTray",MessageBoxButton.OK,MessageBoxImage.Warning);return 1;}
+#if TEMPLATE_UI
+                if (tray || (!SystemParameters.HighContrast &&
+                    Environment.GetEnvironmentVariable("SCREENOFF_WPF_SOFTWARE_ONLY") != "1")) {
+                    application.Startup += async delegate {
+                        if (!await OpenTemplate(tray, x, y)) {
+                            if (tray) application.Shutdown(1);
+                            else StartWpf();
+                        }
+                    };
+                    return application.Run();
+                }
+#endif
+                StartWpf();
+                return application.Run();
+            }catch(Exception ex){if(lifetime.IsAlive && !tray)MessageBox.Show(ex.Message,"ScreenOffTray",MessageBoxButton.OK,MessageBoxImage.Warning);return 1;}
             finally {if(client!=null)client.Dispose();lifetime.Dispose();}
+        }
+#if TEMPLATE_UI
+        private static async System.Threading.Tasks.Task<bool> OpenTemplate(bool tray, int x, int y)
+        {
+            TemplateWindow surface;
+            try { surface = new TemplateWindow(client, tray, x, y); }
+            catch (Exception) { return false; }
+            surface.Closed += delegate { if (surface.WasPresented) application.Shutdown(); };
+            if (!await surface.Open(language)) {
+                state = surface.LastState;
+                disconnected = surface.IsDisconnected;
+                return false;
+            }
+            if (!application.Dispatcher.HasShutdownStarted) application.MainWindow = surface;
+            return true;
+        }
+#endif
+        private static void StartWpf()
+        {
+            var artwork = SettingsWindow.PreloadArtwork();
+            client.Received+=Receive;
+            client.Disconnected+=delegate {application.Dispatcher.BeginInvoke(new Action(delegate {disconnected=true;if(window!=null){window.SetDisconnected();window.SetError("连接已断开，请关闭后重新打开设置。 / Connection lost. Close and reopen Settings.");}}));};
+            client.StartReceiving();artwork.GetAwaiter().GetResult();Build();
+            if (disconnected && window != null) { window.SetDisconnected(); window.SetError("连接已断开，请关闭后重新打开设置。 / Connection lost. Close and reopen Settings."); }
         }
         private static void Receive(Packet packet)
         {
-            application.Dispatcher.BeginInvoke(new Action(delegate {
+            application.Dispatcher.BeginInvoke(new Action(async delegate {
                 if(window==null)return;
+                if(packet.Kind=="probeShortcut") {
+                    try {
+                        await window.Dispatcher.InvokeAsync(delegate { }, DispatcherPriority.ApplicationIdle);
+                        if(!disconnected && !closing && window.IsActive && !window.IsCaptureFocused)
+                            await client.Command(new Packet {Kind="shortcutOff",ShortcutTicket=packet.ShortcutTicket});
+                    } catch (IOException) { } catch (OperationCanceledException) { }
+                    return;
+                }
                 if(packet.Kind=="error"){window.SetError(packet.Error);return;}
                 if(packet.Kind=="reconnected"){
                     client.Notify(new Packet{Kind="capture",Flag=window.IsCaptureFocused});
@@ -53,15 +98,14 @@ namespace ScreenOffTray.SettingsUi
                     if(packet.State==null || (state!=null && packet.State.Version<=state.Version))return;
                     state=packet.State;
                     if(needsValues && state.Applied!=null)ApplyValues(state.Applied);
-                    Present();AnnouncePresented();if(closing && state.CanClose){window.Close();}
+                    Present();AnnouncePresented();if(closing && state.CanClose){window.CloseFromBackend();}
                 } else if(packet.Kind=="key")window.ObserveKey(packet.Key,packet.Modifiers,packet.Up);
                 else if(packet.Kind=="activate"){if(window.WindowState==WindowState.Minimized)window.WindowState=WindowState.Normal;window.Activate();}
-                else if(packet.Kind=="close"){closingFromBackend=true;window.Close();}
+                else if(packet.Kind=="close"){closingFromBackend=true;window.CloseFromBackend();}
             }));
         }
-        private static void Build(FormValues draft)
+        private static void Build()
         {
-            var previous=window;
             var next=new SettingsWindow(language=="en");rendered=false;window=next;application.MainWindow=next;
             next.SaveRequested+=Save;
             next.AddPathRequested+=Add;
@@ -81,18 +125,20 @@ namespace ScreenOffTray.SettingsUi
             next.ManualUpdateRequested+=delegate {Send("manualUpdate");};
             next.CaptureChanged+=focus=>client.Notify(new Packet{Kind="capture",Flag=focus});
             next.LanguageRequested+=delegate {
-                if(changingLanguage || window!=next)return;
+                if(window!=next)return;
                 language=next.UiLanguage;
                 if(state!=null)Present();
             };
             next.Closing+=Closing;
-            next.Closed+=delegate {if(window==next && !changingLanguage){client.Notify(new Packet{Kind="capture",Flag=false});window=null;application.Shutdown();}};
+            next.Closed+=delegate {if(window==next){client.Notify(new Packet{Kind="capture",Flag=false});window=null;application.Shutdown();}};
             next.ContentRendered+=delegate {if(window==next){rendered=true;AnnouncePresented();}};
             next.Activated+=delegate {AnnounceSetupNotice();};
             next.SetupNotice.IsVisibleChanged+=delegate {AnnounceSetupNotice();};
             next.PageScroll.ScrollChanged+=delegate {AnnounceSetupNotice();};
-            if(draft!=null)ApplyValues(draft);else if(state!=null && state.Applied!=null)ApplyValues(state.Applied);
-            if(state!=null)Present();else{next.SetBusy(true,true);next.SetStatus("正在读取设置… / Loading settings…","","","");}next.Show();if(previous!=null)previous.Close();
+            if(state!=null && state.Applied!=null)ApplyValues(state.Applied);
+            if(state!=null)Present();
+            else{next.SetBusy(true,true);next.SetStatus(language=="en"?"Loading settings…":"正在读取设置…","",false);}
+            next.Show();
         }
         private static void AnnouncePresented()
         {
@@ -113,16 +159,15 @@ namespace ScreenOffTray.SettingsUi
             }));
         }
         private static FormValues Draft()
-        {return new FormValues{Minutes=window.Minutes,Hotkey=window.Shortcut,HotkeyEdited=window.ShortcutEdited,Language=window.UiLanguage,Startup=window.Startup,AutomaticUpdates=window.Updates,LimitEnabled=window.Cap,LimitMinutes=window.ProtectionMinutes,InterfaceTheme=window.InterfaceTheme};}
+        {return new FormValues{Minutes=window.Minutes,Hotkey=window.Shortcut,HotkeyEdited=window.ShortcutEdited,Language=window.UiLanguage,Startup=window.Startup,AutomaticUpdates=window.Updates,IdleUpdateDownloads=window.IdleUpdateDownloads,LimitEnabled=window.Cap,LimitMinutes=window.ProtectionMinutes,InterfaceTheme=window.InterfaceTheme};}
         private static void ApplyValues(FormValues values)
-        {window.SetValues(values.Minutes,values.Hotkey,values.Language,values.Startup,values.AutomaticUpdates,values.LimitEnabled,values.LimitMinutes,values.InterfaceTheme);window.ShortcutEdited=values.HotkeyEdited;}
+        {window.SetValues(values.Minutes,values.Hotkey,values.Language,values.Startup,values.AutomaticUpdates,values.LimitEnabled,values.LimitMinutes,values.InterfaceTheme,values.IdleUpdateDownloads);}
         private static void Present()
         {
-            bool en=language=="en";var first=state.Sources==null?null:state.Sources.FirstOrDefault();
-            window.SetStatus(en?state.StatusEn:state.StatusZh,first==null?(en?"No apps playing":"暂无正在播放的程序"):first.Name,
-                first==null?"":(en?"Playing":"正在播放"),en?state.ProtectionEn:state.ProtectionZh);
+            bool en=language=="en";
+            window.SetStatus(en?state.StatusEn:state.StatusZh,en?state.ProtectionEn:state.ProtectionZh,state.AutoOffBlocked);
             window.SetPlaybackState(state.PlaybackLimitReached,state.UserPaused);
-            window.SetList(state.Whitelist??new string[0]);window.SetSources(state.Sources,state.AudioKnown);window.SetUpdate(en?state.UpdateEn:state.UpdateZh,state.UpdateAvailable,state.UpdatePhase,state.UpdatePercent,state.UpdateCanDownload);
+            window.SetList(state.Whitelist??new string[0]);window.SetSources(state.Sources,state.AudioKnown);window.SetUpdate(en?state.UpdateEn:state.UpdateZh,state.UpdateAvailable,state.UpdatePhase,state.UpdatePercent,state.UpdateCanDownload,state.UpdateUpToDate);
             window.SetMigrationChoices(state.MigrationChoices);window.SetListBusy(listChanging || state.SavingWhitelist);
             window.ShowSetup(state.Ready,state.Checking,state.Preparing,state.CanPrepare,en?state.DetailEn:state.DetailZh,state.Diagnostics,state.Settling,state.CanRecheck);
             if(disconnected)window.SetDisconnected();else window.SetBusy(saving || state.Saving || state.Applied==null,state.Applied==null);
@@ -138,7 +183,13 @@ namespace ScreenOffTray.SettingsUi
         private static async void Save()
         {
             if(saving || disconnected || state==null)return;FormValues draft=Draft();saving=true;window.SetBusy(true);
-            try {var result=await client.Command(new Packet{Kind="save",Values=draft});if(window==null)return;if(!String.IsNullOrEmpty(result.Error)){window.SetError(result.Error);return;}saving=false;window.Close();}
+            try {
+                var result = await client.Command(new Packet { Kind = "save", Values = draft });
+                if (window == null) return;
+                if (!String.IsNullOrEmpty(result.Error)) { window.SetError(result.Error); return; }
+                ApplyValues(result.Values ?? draft);
+                window.SetError("");
+            }
             catch(Exception ex){if(window!=null)window.SetError(ex.Message);}
             finally{saving=false;if(window!=null){if(disconnected)window.SetDisconnected();else window.SetBusy(false);}}
         }
@@ -146,7 +197,12 @@ namespace ScreenOffTray.SettingsUi
         {
             if(saving || disconnected || state==null)return;
             window.SetError("");
-            if(state.UpdatePhase!="ready"){Send("checkUpdate");return;}
+            if(state.UpdatePhase!="ready")
+            {
+                if(state.UpdateAvailable && !state.UpdateCanDownload)Send("manualUpdate");
+                else Send("checkUpdate");
+                return;
+            }
             var draft=Draft();saving=true;window.SetBusy(true);
             try {var result=await client.Command(new Packet{Kind="applyUpdate",Values=draft});if(window!=null && !String.IsNullOrEmpty(result.Error))window.SetError(result.Error);}
             catch(Exception ex){if(window!=null)window.SetError(ex.Message);}
@@ -168,7 +224,7 @@ namespace ScreenOffTray.SettingsUi
         {try{var result=await client.Command(new Packet{Kind=kind,State=context});if(window!=null && !String.IsNullOrEmpty(result.Error))window.SetError(result.Error);}catch(Exception ex){if(window!=null)window.SetError(ex.Message);}}
         private static void Closing(object sender,CancelEventArgs args)
         {
-            if(sender!=window || changingLanguage || closingFromBackend || disconnected)return;
+            if(sender!=window || closingFromBackend || disconnected)return;
             if(saving){args.Cancel=true;return;}
             if(state!=null && state.UpdatePhase=="applying"){args.Cancel=true;return;}
             if(state!=null && !state.CanClose){args.Cancel=true;if(!closing){closing=true;Send("cancelPrepare");}window.SetError("正在安全结束准备，请稍候。 / Finishing preparation safely.");}

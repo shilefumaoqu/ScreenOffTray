@@ -34,8 +34,10 @@ for project in projects:
 shared = {root / path for path in (
     'app_main/Shared/AssemblyInfo.cs',
     'app_main/Shared/HotkeyBinding.cs',
+    'app_main/Shared/ThemeMode.cs',
     'app_request/Settings/SettingsWire.cs',
     'app_tools/Windows/AudioSourceNames.cs',
+    'app_tools/Windows/ApplicationIconCache.cs',
     'app_tools/Windows/DisplayBackend.cs',
 )}
 assert shared == {p for p, count in owners.items() if count > 1}

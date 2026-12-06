@@ -29,6 +29,9 @@ namespace ScreenOffTray.Properties
         [UserScopedSetting, DefaultSettingValue("True")]
         public bool AutomaticUpdateChecks { get { return (bool)this["AutomaticUpdateChecks"]; } set { this["AutomaticUpdateChecks"] = value; } }
 
+        [UserScopedSetting, DefaultSettingValue("False")]
+        public bool IdleUpdateDownloads { get { return (bool)this["IdleUpdateDownloads"]; } set { this["IdleUpdateDownloads"] = value; } }
+
         [UserScopedSetting, DefaultSettingValue("True")]
         public bool PlaybackLimitEnabled { get { return (bool)this["PlaybackLimitEnabled"]; } set { this["PlaybackLimitEnabled"] = value; } }
 

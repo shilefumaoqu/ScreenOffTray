@@ -84,20 +84,21 @@ namespace ScreenOffTray.Tests
                 using (var editor = new SettingsPipeHost(a => a(), (p,c) => c(new Packet()), delegate {}, delegate {})) {
                     Set(tray, "_settingsHost", editor);
                     typeof(TrayApplicationContext).GetMethod("ShowSettings", Fields).Invoke(tray, null);
-                    Check(!(bool)typeof(TrayApplicationContext).GetField("_keepAwakeRequested", Fields).GetValue(tray),
-                        "opening Settings releases the pre-off idle power hold");
+                    Check((bool)typeof(TrayApplicationContext).GetField("_keepAwakeRequested", Fields).GetValue(tray),
+                        "opening Settings preserves an existing pre-off idle power hold");
                     poll();
                     Set(tray, "_settingsHost", null);
                 }
-                Check(requested == 1, "manual pause and open Settings both suspend multi-screen idle attempts");
+                Check(requested == 2, "an open Settings window still permits multi-screen idle preparation");
+                Set(tray, "_keepAwakeRequested", false);
                 activity.Observe(false);
                 poll();
-                Check(requested == 1, "fresh physical activity restarts the multi-screen idle minute");
+                Check(requested == 2, "fresh physical activity restarts the multi-screen idle minute");
                 time.Now += 60000;
                 setup.SignalTopologyChange();
                 Set(tray, "_keepAwakeRequested", false);
                 poll();
-                Check(requested == 1, "a changed layout cannot start an automatic multi-screen switch using old readiness");
+                Check(requested == 2, "a changed layout cannot start an automatic multi-screen switch using old readiness");
                 Set(setup, "verifiedTopologyVersion", setup.TopologyVersion);
                 Set(tray, "_keepAwakeRequested", true);
                 Set(session, "handoff", new RecoveryHandoff());
@@ -112,13 +113,42 @@ namespace ScreenOffTray.Tests
                 Check(started != null && started.Automatic && started.Cancelled &&
                     (bool)typeof(TrayApplicationContext).GetField("_triggeredForIdlePeriod", Fields).GetValue(tray),
                     "the unblocked minute starts one automatic preparation for the verified multi-screen layout");
+
+                Set(session, "flow", new SessionFlow());
+                Set(tray, "_manualOff", new ManualOffRequest(() => time.Now));
+                started = null;
+                using (var editor = new SettingsPipeHost(a => a(), (p,c) => c(new Packet()), delegate {}, delegate {})) {
+                    Set(tray, "_settingsHost", editor);
+                    var startOff = typeof(TrayApplicationContext).GetMethod("TryStartDisplayOffSession", Fields);
+                    Set(tray, "_savingSettings", true);
+                    Check(!(bool)startOff.Invoke(tray, new object[] { false }) && started == null,
+                        "saving still blocks a manual display-off request");
+                    Set(tray, "_savingSettings", false);
+                    typeof(TrayApplicationContext).GetMethod("TurnOffDisplaysNow", Fields).Invoke(tray, null);
+                    Check(started != null && !started.Automatic && started.Cancelled,
+                        "manual display off enters preparation with Settings open; worker stopped before display access");
+                    Set(tray, "_settingsHost", null);
+                }
             }
+        }
+
+        private static void CheckTrayStatus()
+        {
+            Check(TrayApplicationContext.GetTrayStatus(true, false, AutoOffPauseReason.None) == TrayStatus.Ready,
+                "ready tray uses green");
+            Check(TrayApplicationContext.GetTrayStatus(true, true, AutoOffPauseReason.UserPause) == TrayStatus.Paused,
+                "manual pause remains gray");
+            Check(TrayApplicationContext.GetTrayStatus(true, false, AutoOffPauseReason.Playback) == TrayStatus.Playing,
+                "active playback protection has its own status color");
+            Check(TrayApplicationContext.GetTrayStatus(false, false, AutoOffPauseReason.None) == TrayStatus.Warning,
+                "display check failures still use warning color");
         }
 
         private static int Main()
         {
             OledSession session=null;
             try {
+                CheckTrayStatus();
                 CheckMultiScreenIdleTimer();
                 session=(OledSession)FormatterServices.GetUninitializedObject(typeof(OledSession));
                 Set(session,"flow",new SessionFlow());Set(session,"hotkeys",new HotkeyRegistration(new Registrar(),HotkeyBinding.Default));
@@ -161,12 +191,58 @@ namespace ScreenOffTray.Tests
                     var export=typeof(TrayApplicationContext).GetMethod("CreateUiState",Fields);
                     var state=(ViewState)export.Invoke(root,null);
                     Check(state.Applied.Startup,"verified startup value is preserved in initial UI draft");
-                    Check(state.Version==51 && state.Sources[0].Name=="Player A" && state.Sources[0].Whitelisted && state.Sources[0].Protected,"export uses one published audio version and backend-confirmed protection");
+                    Check(state.Version==51 && state.AutoOffBlocked && state.Sources[0].Name=="Player A" && state.Sources[0].Whitelisted && state.Sources[0].Protected,"export uses one published audio version and backend-confirmed protection");
                     Check(state.ProtectionEn.Contains("Player A") && !state.ProtectionEn.Contains("producer changed"),"playback reason matches displayed source sample");
                     state.Whitelist[0]="mutated";state.Sources[0].Name="mutated";state.Applied.Minutes=100;
                     var again=(ViewState)export.Invoke(root,null);
                     Check(again.Whitelist[0]==options.WhitelistPaths[0] && again.Sources[0].Name=="Player A" && again.Applied.Minutes==3,"export mutations cannot change applied owner state");
                     Check(again.Ready && again.UpdateEn.Contains("not configured"),"display readiness and blank update source are explicit");
+                    Set(root,"_autoUpdatesEnabled",true);
+                    var queueIdleDownload=typeof(TrayApplicationContext).GetMethod("HasQueuedIdleUpdate",Fields);
+                    var startIdleDownload=typeof(TrayApplicationContext).GetMethod("CanStartIdleUpdateDownload",Fields);
+                    Set(root,"_manualOff",new ManualOffRequest(() => sceneClock.Now));
+                    var verifiedRelease=new UpdateCheckResult(UpdateCheckStatus.Available,new Version("0.3.2"),null,null,
+                        new Uri("https://github.com/shilefumaoqu/ScreenOffTray/releases/download/v0.3.2/ScreenOffTray-0.3.2-Setup-x64.exe"),12000,new string('a',64));
+                    Set(root,"_updateResult",verifiedRelease);
+                    Check(!(bool)queueIdleDownload.Invoke(root,null),"idle downloads are off until explicitly enabled");
+                    Set(root,"_idleUpdateDownloads",true);
+                    Check((bool)queueIdleDownload.Invoke(root,null) && ((ViewState)export.Invoke(root,null)).Applied.IdleUpdateDownloads,
+                        "the verified release is queued with the opt-in reflected in Settings");
+                    Check(!(bool)startIdleDownload.Invoke(root,new object[]{29999u}),"idle download waits at least thirty seconds");
+                    var autoState=typeof(TrayApplicationContext).GetField("_autoTimingState",Fields);
+                    var beforeIdleDownload=autoState.GetValue(root);
+                    Set(root,"_autoTimingState",new AutoOffTimingResult(30000,AutoOffPauseReason.None));
+                    Check((bool)startIdleDownload.Invoke(root,new object[]{30000u}),"an idle, settled desktop can start a download");
+                    Set(root,"_displaySessionLocked",true);
+                    Check(!(bool)startIdleDownload.Invoke(root,new object[]{30000u}),"a locked desktop defers a download");
+                    Set(root,"_displaySessionLocked",false);
+                    Set(root,"_autoTimingState",new AutoOffTimingResult(30000,AutoOffPauseReason.Playback));
+                    Check(!(bool)startIdleDownload.Invoke(root,new object[]{30000u}),"playback protection defers an idle download");
+                    autoState.SetValue(root,beforeIdleDownload);
+                    Set(root,"_idleDownloadAttempt",verifiedRelease);
+                    Check(!(bool)queueIdleDownload.Invoke(root,null),"one release response cannot trigger repeated downloads");
+                    Set(root,"_idleDownloadAttempt",null);
+                    Set(root,"_updateResult",new UpdateCheckResult(UpdateCheckStatus.Available,new Version("0.3.2"),null,null));
+                    Check(!(bool)queueIdleDownload.Invoke(root,null),"an unverified release is never queued automatically");
+                    Set(root,"_idleUpdateDownloads",false);Set(root,"_updateResult",null);
+                    Set(root,"_updates",updates);Set(root,"_autoUpdatesEnabled",false);
+                    var idleTiming = new AutoOffTimingResult(45000, AutoOffPauseReason.None);
+                    Set(root,"_runtimeSnapshot",new RuntimeSnapshot(52,"settings open",true,false,false,audio,options,idleTiming,45000,""));
+                    using (var editor = new SettingsPipeHost(_ => { }, (request, complete) => { }, () => { }, () => { })) {
+                        Set(root,"_settingsHost",editor);
+                        var editorState=(ViewState)export.Invoke(root,null);
+                        Check(editorState.Ready && !editorState.AutoOffBlocked && !editorState.UserPaused,
+                            "ready displays with Settings open still report automatic off as enabled");
+                        Set(root,"_paused",true);
+                        var manuallyPaused=(ViewState)export.Invoke(root,null);
+                        Check(manuallyPaused.UserPaused,
+                            "manual pause remains visible with Settings open");
+                        Set(root,"_paused",false);
+                    }
+                    Set(root,"_settingsHost",null);
+                    var afterClose=(ViewState)export.Invoke(root,null);
+                    Check(afterClose.Ready && !afterClose.AutoOffBlocked,
+                        "closing Settings leaves automatic off enabled");
                     Set(setup,"ready",false);
                     Set(setup,"<Result>k__BackingField",new DisplaySetupResult{SceneUnusable=true,En="Virtual endpoint unavailable",Zh="虚拟屏暂不可用"});
                     Set(setup,"settledGeneration",typeof(DisplaySetupState).GetField("generation",Fields).GetValue(setup));
@@ -421,12 +497,13 @@ namespace ScreenOffTray.Tests
                     using(var other=new SettingsPipeHost(a=>a(),(p,c)=>c(new Packet()),delegate{},delegate{},delegate{})) {
                         Set(root,"_settingsHost",first);
                         schedule.Invoke(root,new object[]{7u});
-                        Check(!retry.Pending,"an existing Settings editor pauses automatic retry before countdown");
-                        var trayDoubleClick=typeof(TrayApplicationContext).GetMethod("TrayIconDoubleClick",Fields);
+                        Check(retry.Pending,"an existing Settings editor permits automatic retry countdown");
+                        Check(TrayMenu.IsMenuClick(MouseButtons.Right) && !TrayMenu.IsMenuClick(MouseButtons.Left),
+                            "only right-click opens the tray menu");
+                        Check(TrayMenu.IsSettingsDoubleClick(MouseButtons.Left) && !TrayMenu.IsSettingsDoubleClick(MouseButtons.Right),
+                            "only left double-click opens Settings");
                         var replies=(System.Collections.Generic.Queue<Packet>)typeof(SettingsPipeHost).GetField("replies",Fields).GetValue(first);
-                        trayDoubleClick.Invoke(root,new object[]{null,new MouseEventArgs(MouseButtons.Right,2,0,0,0)});
-                        Check(replies.Count==0,"a right double-click leaves Settings activation to the tray menu");
-                        trayDoubleClick.Invoke(root,new object[]{null,new MouseEventArgs(MouseButtons.Left,2,0,0,0)});
+                        typeof(TrayApplicationContext).GetMethod("ShowSettings",Fields).Invoke(root,null);
                         Check(replies.Dequeue().Kind=="activate","double-clicking the tray opens or activates Settings through the existing route, including during recovery");
                         flow.Complete(0,false);flow.TryBegin(true,false);
                         var retryAttempt=new PreparationAttempt(1,0,true);
@@ -437,8 +514,9 @@ namespace ScreenOffTray.Tests
                         Set(session,"exitNotifications",new ExitNotifications());
                         Set(root,"_retryOffSession",true);
                         typeof(TrayApplicationContext).GetMethod("ShowSettings",Fields).Invoke(root,null);
-                        Check(replies.Dequeue().Kind=="activate" && !flow.Busy && retryAttempt.Cancelled && !retryAttempt.Commit(),
-                            "opening Settings without physical input cancels a dispatched but uncommitted retry");
+                        Check(replies.Dequeue().Kind=="activate" && flow.Busy && !retryAttempt.Cancelled,
+                            "opening Settings without physical input leaves a dispatched retry in progress");
+                        retryAttempt.Cancel();flow.Complete(0,false);
                         flow.TryBegin(true,false);flow.BeginSwitch();
                         var committedAttempt=new PreparationAttempt(2,0,true);committedAttempt.Commit();
                         Set(session,"preparation",committedAttempt);Set(root,"_retryOffSession",true);

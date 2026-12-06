@@ -24,6 +24,7 @@ namespace ScreenOffTray.SettingsUi
                 if (dark) ApplyDarkGlass(resources, usesBackdrop);
                 else ApplyLightGlass(resources, usesBackdrop);
             }
+            resources["AccentSoftForeground"] = resources["Accent"];
         }
 
         private static void ApplyLightGlass(ResourceDictionary r, bool backdrop)
@@ -51,6 +52,7 @@ namespace ScreenOffTray.SettingsUi
             r["FooterBackground"] = Brush(backdrop ? "#E6F6F8FC" : "#FFF6F8FC");
             r["TooltipBackground"] = Brush("#F2181A20");
             r["TooltipForeground"] = Brush("#FFF5F6F8");
+            r["ScrimBackground"] = Brush("#66000000");
             r["WindowShellBackground"] = Gradient(backdrop ? "#B8F7F8FB" : "#FFF7F8FB", backdrop ? "#B2EFF2F8" : "#FFF0F3F8");
             r["WindowShellBorder"] = EdgeBrush(false, false);
         }
@@ -80,6 +82,7 @@ namespace ScreenOffTray.SettingsUi
             r["FooterBackground"] = Brush(backdrop ? "#EA15171E" : "#FF15171E");
             r["TooltipBackground"] = Brush("#F5F3F4F6");
             r["TooltipForeground"] = Brush("#FF111318");
+            r["ScrimBackground"] = Brush("#99000000");
             r["WindowShellBackground"] = Gradient(backdrop ? "#BD17191F" : "#FF17191F", backdrop ? "#B812141A" : "#FF12141A");
             r["WindowShellBorder"] = EdgeBrush(true, false);
         }
@@ -109,6 +112,7 @@ namespace ScreenOffTray.SettingsUi
             r["FooterBackground"] = Brush("#FFFAFAFB");
             r["TooltipBackground"] = Brush("#FF111318");
             r["TooltipForeground"] = Brush("#FFFFFFFF");
+            r["ScrimBackground"] = Brush("#66000000");
             r["WindowShellBackground"] = Brush("#FFFFFFFF");
             r["WindowShellBorder"] = EdgeBrush(false, true);
         }
@@ -138,6 +142,7 @@ namespace ScreenOffTray.SettingsUi
             r["FooterBackground"] = Brush("#FF0E1014");
             r["TooltipBackground"] = Brush("#FFF5F6F8");
             r["TooltipForeground"] = Brush("#FF0A0B0E");
+            r["ScrimBackground"] = Brush("#99000000");
             r["WindowShellBackground"] = Brush("#FF0A0B0E");
             r["WindowShellBorder"] = EdgeBrush(true, true);
         }
@@ -150,6 +155,7 @@ namespace ScreenOffTray.SettingsUi
             r["Accent"] = SystemColors.HighlightBrush;
             r["AccentHover"] = SystemColors.HighlightBrush;
             r["AccentSoft"] = SystemColors.HighlightBrush;
+            r["AccentSoftForeground"] = SystemColors.HighlightTextBrush;
             r["AccentForeground"] = SystemColors.HighlightTextBrush;
             r["Success"] = SystemColors.WindowTextBrush;
             r["SuccessSurface"] = SystemColors.WindowBrush;
@@ -161,12 +167,13 @@ namespace ScreenOffTray.SettingsUi
             r["StrokeStrong"] = SystemColors.WindowTextBrush;
             r["CardBackground"] = SystemColors.WindowBrush;
             r["FillControl"] = SystemColors.ControlBrush;
-            r["FillHover"] = SystemColors.HighlightBrush;
-            r["FillSelected"] = SystemColors.HighlightBrush;
+            r["FillHover"] = SystemColors.ControlBrush;
+            r["FillSelected"] = SystemColors.ControlBrush;
             r["SidebarBackground"] = SystemColors.WindowBrush;
             r["FooterBackground"] = SystemColors.WindowBrush;
             r["TooltipBackground"] = SystemColors.InfoBrush;
             r["TooltipForeground"] = SystemColors.InfoTextBrush;
+            r["ScrimBackground"] = SystemColors.WindowBrush;
             r["WindowShellBackground"] = SystemColors.WindowBrush;
             r["WindowShellBorder"] = SystemColors.WindowTextBrush;
         }

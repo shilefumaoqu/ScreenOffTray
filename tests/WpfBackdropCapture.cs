@@ -17,6 +17,8 @@ namespace OledPrototype { internal static class Program { internal static void L
 // hooks, settings persistence or display operations are included in this host.
 internal sealed class GlassBackdropTest : Form
 {
+    private static readonly Color Blue = Color.FromArgb(22, 87, 178);
+    private static readonly Color Orange = Color.FromArgb(231, 113, 37);
     private readonly string binary, output, theme;
     private SettingsPipeHost host;
     private readonly Timer timer = new Timer { Interval = 1800 };
@@ -51,7 +53,7 @@ internal sealed class GlassBackdropTest : Form
                 delegate { ready = true; }, delegate { if (!complete) File.WriteAllText(Path.Combine(output, "failure.txt"), "Settings UI exited before both captures"); Close(); },
                 message => File.AppendAllText(Path.Combine(output, "pipe.log"), message + Environment.NewLine));
             host.Start(binary, "zh-CN");
-            host.Publish(new ViewState { Version = 1, Ready = true, CanClose = true, AudioKnown = true,
+            host.Publish(new ViewState { Version = 1, Ready = true, CanRecheck = true, CanClose = true, AudioKnown = true,
                 StatusZh = "✓ 显示已就绪", StatusEn = "✓ Display ready", Whitelist = new string[0], Sources = new PlayingSource[0],
                 Applied = new FormValues { Minutes = 3, Hotkey = "Ctrl+Alt+F10", Language = "zh-CN", AutomaticUpdates = true,
                     LimitEnabled = true, LimitMinutes = 60, InterfaceTheme = theme } });
@@ -63,8 +65,8 @@ internal sealed class GlassBackdropTest : Form
     {
         base.OnPaint(e);
         int split = ClientSize.Width / 2;
-        using (var blue = new SolidBrush(Color.FromArgb(22, 87, 178))) e.Graphics.FillRectangle(blue, 0, 0, split, ClientSize.Height);
-        using (var orange = new SolidBrush(Color.FromArgb(231, 113, 37))) e.Graphics.FillRectangle(orange, split, 0, ClientSize.Width - split, ClientSize.Height);
+        using (var blue = new SolidBrush(Blue)) e.Graphics.FillRectangle(blue, 0, 0, split, ClientSize.Height);
+        using (var orange = new SolidBrush(Orange)) e.Graphics.FillRectangle(orange, split, 0, ClientSize.Width - split, ClientSize.Height);
         using (var font = new Font("Segoe UI", 21, FontStyle.Bold, GraphicsUnit.Pixel))
         using (var title = new Font("Microsoft YaHei UI", 28, FontStyle.Bold, GraphicsUnit.Pixel))
         {
@@ -133,17 +135,30 @@ internal sealed class GlassBackdropTest : Form
     {
         DwmFlush(); RECT r; GetWindowRect(window, out r);
         if(!IsWindowVisible(window) || IsIconic(window))throw new Exception("The test window is not visible; do not accept this capture");
-        if(GetForegroundWindow()!=window){if(++focusRetries>3)throw new Exception("Foreground changed repeatedly; capture cancelled");host.Activate();SetForegroundWindow(window);return false;}
-        focusRetries=0;
+        if(GetForegroundWindow()!=window)return RetryCapture("Foreground changed repeatedly");
         int material;int result=DwmGetWindowAttribute(window,38,out material,4);
         if(result<0 || material!=3)throw new Exception("Desktop Acrylic is not attached; do not accept this as a glass capture");
-        File.AppendAllText(Path.Combine(output, "positions.txt"), name + " HWND=" + window.ToInt64() + " rect=" + r.Left + "," + r.Top + "," + r.Right + "," + r.Bottom + " visible=" + IsWindowVisible(window) + " minimized=" + IsIconic(window) + " foreground=" + GetForegroundWindow().ToInt64() + "\r\n");
         using (var bitmap = new Bitmap(screen.Width, screen.Height))
         {
             using (var graphics = Graphics.FromImage(bitmap)) graphics.CopyFromScreen(screen.Location, Point.Empty, screen.Size);
+            // Foreground HWND can be correct before its first frame reaches the desktop.
+            int sampleX = r.Right - screen.Left - width/10;
+            int sampleY = r.Bottom - screen.Top - height/14;
+            Color background = phase==0 ? Blue : Orange;
+            if (bitmap.GetPixel(sampleX,sampleY).ToArgb()==background.ToArgb())
+                return RetryCapture("Captured desktop frame did not contain the candidate");
             bitmap.Save(Path.Combine(output, name), ImageFormat.Png);
         }
+        focusRetries=0;
+        File.AppendAllText(Path.Combine(output, "positions.txt"), name + " HWND=" + window.ToInt64() + " rect=" + r.Left + "," + r.Top + "," + r.Right + "," + r.Bottom + " visible=" + IsWindowVisible(window) + " minimized=" + IsIconic(window) + " foreground=" + GetForegroundWindow().ToInt64() + "\r\n");
         return true;
+    }
+    private bool RetryCapture(string reason)
+    {
+        if(++focusRetries>3)throw new Exception(reason + "; capture cancelled");
+        host.Activate();
+        SetForegroundWindow(window);
+        return false;
     }
     [StructLayout(LayoutKind.Sequential)] private struct RECT { public int Left, Top, Right, Bottom; }
     [DllImport("user32.dll")] private static extern bool SetProcessDPIAware();

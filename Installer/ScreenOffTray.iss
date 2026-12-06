@@ -4,7 +4,7 @@
 #endif
 
 #ifndef ReleaseVersion
-#define ReleaseVersion "0.3.1"
+#define ReleaseVersion "0.3.2"
 #endif
 #ifndef RollbackOnly
 #define RollbackOnly "0"
@@ -27,6 +27,11 @@
 #if (HasSettingsUi == "0") && (RollbackOnly == "0")
 #error Normal installer requires the settings UI payload.
 #endif
+#if (RollbackOnly == "0")
+#if !FileExists(AddBackslash(SourceRoot) + "WebView2Loader.dll")
+#error Normal installer requires the WebView2 SDK payload.
+#endif
+#endif
 
 [Setup]
 AppId={{F8732557-3873-4D44-ABF7-D267AF16E126}
@@ -35,6 +40,7 @@ AppVersion={#ReleaseVersion}
 AppVerName=ScreenOffTray {#ReleaseVersion}
 VersionInfoVersion={#ReleaseVersion}
 DefaultDirName={autopf64}\ScreenOffTray
+DisableDirPage=no
 DefaultGroupName=ScreenOffTray
 DisableProgramGroupPage=yes
 PrivilegesRequired=admin
@@ -81,6 +87,10 @@ Source: "{#SourceRoot}\ScreenOffTray.Settings.exe.config"; DestDir: "{app}"; Fla
 #endif
 Source: "{#SourceRoot}\ScreenOffTray.DriverSetup.exe"; DestDir: "{app}"; Flags: ignoreversion
 #if RollbackOnly == "0"
+Source: "{#SourceRoot}\Microsoft.Web.WebView2.Core.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceRoot}\Microsoft.Web.WebView2.Wpf.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceRoot}\WebView2Loader.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceRoot}\Licenses\WebView2-SDK-License.txt"; DestDir: "{app}\Licenses"; Flags: ignoreversion
 Source: "{#SourceRoot}\screenoff_media.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceRoot}\Licenses\Rust-ThirdParty.txt"; DestDir: "{app}\Licenses"; Flags: ignoreversion
 Source: "{#SourceRoot}\Driver\MttVDD.inf"; DestDir: "{app}\Driver"; Flags: ignoreversion; Check: IsFreshInstall
@@ -160,8 +170,8 @@ begin
     if not GetVersionNumbers(AddBackslash(WizardDirValue)+'ScreenOffTray.exe',VersionMS,VersionLS) then begin
       Result := '无法核实旧程序版本，已停止升级。'; Exit;
     end;
-    { Numeric file version 0.3.1.0. }
-    if (VersionMS > 3) or ((VersionMS = 3) and (VersionLS > 65536)) then begin
+    { Numeric file version 0.3.2.0. }
+    if (VersionMS > 3) or ((VersionMS = 3) and (VersionLS > 131072)) then begin
       Result := '已安装版本更高，请使用对应版本安装包。'; Exit;
     end;
   end;
@@ -227,7 +237,7 @@ begin
 #if RollbackOnly == "1"
   Result := (HighVersion = 2) and (LowVersion = 393216);
 #else
-  Result := (HighVersion = 3) and (LowVersion = 65536);
+  Result := (HighVersion = 3) and (LowVersion = 131072);
 #endif
 end;
 
@@ -333,6 +343,11 @@ end;
 
 procedure CurPageChanged(CurPageID: Integer);
 begin
+  if (CurPageID = wpSelectDir) and IsUpgrade then begin
+    WizardForm.DirEdit.ReadOnly := True;
+    WizardForm.DirBrowseButton.Enabled := False;
+    WizardForm.SelectDirBrowseLabel.Caption := '升级和回退会沿用已登记的安装目录。';
+  end;
   if (CurPageID = wpFinished) and (HelperCode = 3010) then
     WizardForm.FinishedLabel.Caption := '驱动需要您手动重启。安装程序不会自动重启。重启后重新运行安装程序完成可用性检查。';
   if (CurPageID = wpFinished) and DriverReady and IsUpgrade and (not ResumeFirstInstall) then begin

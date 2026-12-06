@@ -52,6 +52,7 @@
     <Compile Include="..\..\app_request\Settings\SettingsPipeHost.cs" />
     <Compile Include="..\..\app_request\Settings\SettingsWire.cs" />
     <Compile Include="..\Shared\HotkeyBinding.cs" />
+    <Compile Include="..\Shared\ThemeMode.cs" />
     <Compile Include="HotkeyRegistration.cs" />
     <Compile Include="NativeMethods.cs" />
     <Compile Include="AutoOffTiming.cs" />
@@ -83,6 +84,12 @@
     <Compile Include="UpdateInstall.cs" />
     <Compile Include="TrayUpdates.cs" />
     <Compile Include="TrayMenu.cs" />
+    <Compile Include="..\..\app_tools\Windows\ApplicationIconCache.cs" />
+    <Compile Include="TrayStatusIcons.cs" />
+    <EmbeddedResource Include="TrayIconSheet.png"><LogicalName>ScreenOffTray.TrayIconSheet.png</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="TrayGlyphs.png">
+      <LogicalName>ScreenOffTray.Ui.TrayGlyphs.png</LogicalName>
+    </EmbeddedResource>
     <Compile Include="..\..\app_tools\Windows\DisplayBackend.cs" />
     <Compile Include="Oled\InputGate.cs" />
     <Compile Include="Oled\TransitionDeadline.cs" />

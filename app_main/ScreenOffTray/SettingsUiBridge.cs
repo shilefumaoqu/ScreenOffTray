@@ -6,6 +6,7 @@ using System.Windows.Forms;
 using ScreenOffTray.Playback;
 using ScreenOffTray.Properties;
 using ScreenOffTray.SettingsTransport;
+using ScreenOffTray.Shared;
 using ScreenOffTray.Ui;
 
 namespace ScreenOffTray
@@ -64,16 +65,22 @@ namespace ScreenOffTray
         private void ShowSettings()
         {
             if(_exiting)return;
-            ReleaseIdlePowerRequest();
-            CancelDisplayRetry("已打开设置，本次自动重关已取消。", "Settings was opened. Automatic screen-off for this incident was cancelled.");
             if(_settingsHost!=null){_settingsHost.Activate();return;}
             SettingsPipeHost host=null;
-            host=new SettingsPipeHost(PostSetupCompletion,HandleUiCommand,delegate{UiShown(host);},delegate{UiExited(host);});
+            host=new SettingsPipeHost(PostSetupCompletion,delegate(Packet request, Action<Packet> complete) {
+                if (request.Kind == "shortcutOff") {
+                    if (Object.ReferenceEquals(_settingsHost, host) && host.AcceptShortcut(request.ShortcutTicket, _session.PressVersion))
+                        TurnOffDisplaysNow();
+                    complete(new Packet());
+                    return;
+                }
+                HandleUiCommand(request,complete);
+            },delegate{UiShown(host);},delegate{UiExited(host);});
             _settingsHost=host;_uiShown=false;_uiFailure=null;_initialSetupRequested=false;
             _session.SettingsKey+=ObserveSettingsKey;
             try {
                 host.Start(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"ScreenOffTray.Settings.exe"),_text.English?"en":"zh-CN");
-                _initialSetupRequested=false;UpdateMenuState();_pendingUpdateNotice=false;
+                _initialSetupRequested=false;UpdateMenuState();
             }catch(Exception ex){
                 _uiFailure=ex.Message;OledPrototype.Program.Log("settings_process_start_failed: "+ex);
                 if(!host.IsAlive)UiExited(host);
@@ -160,7 +167,7 @@ namespace ScreenOffTray
             string[] whitelist=panel.AppliedOptions==null || panel.AppliedOptions.WhitelistPaths==null?new string[0]:(string[])panel.AppliedOptions.WhitelistPaths.Clone();
             bool playbackBlocks=panel.Timing.PauseReason==AutoOffPauseReason.Playback;
             string theme;
-            try { theme=NormalizeTheme(Settings.Default.InterfaceTheme); }
+            try { theme=ThemeMode.Normalize(Settings.Default.InterfaceTheme); }
             catch { theme="system"; }
             Func<bool,string> heading=en=>_settingsFailure!=null?(en?"Settings need attention":"设置需要处理"):
                 _migrationChoices!=null?(en?"Choose previous settings":"请选择旧设置"):
@@ -187,24 +194,21 @@ namespace ScreenOffTray
                 AudioKnown=panel.Audio!=null && panel.Audio.Known,
                 PlaybackLimitReached=panel.Timing.PlaybackLimitReached,
                 UserPaused=_paused,
+                AutoOffBlocked=panel.Timing.Blocked,
                 Sources=panel.Audio==null || !panel.Audio.Known || panel.Audio.Sources==null?new PlayingSource[0]:panel.Audio.Sources.Select(s=>{
                     bool listed=whitelist.Any(path=>String.Equals(path,s.ExePath,StringComparison.OrdinalIgnoreCase));
                     return new PlayingSource{Path=s.ExePath,Name=s.DisplayName,Whitelisted=listed,Protected=playbackBlocks && listed};
                 }).ToArray(),
                 Whitelist=whitelist,MigrationChoices=_migrationChoices==null?new int[0]:(int[])_migrationChoices.Clone(),
-                UpdateZh=UpdateText(false),UpdateEn=UpdateText(true),UpdateAvailable=_updateResult!=null && _updateResult.Status==UpdateCheckStatus.Available,
+                UpdateZh=UpdateText(false),UpdateEn=UpdateText(true),
+                UpdateUpToDate=!_updateChecking && String.IsNullOrEmpty(_updatePhase) &&
+                    _updateResult!=null && _updateResult.Status==UpdateCheckStatus.UpToDate,
+                UpdateAvailable=_updateResult!=null && _updateResult.Status==UpdateCheckStatus.Available,
                 UpdateCanDownload=_updateResult!=null && _updateResult.CanDownload,UpdatePhase=_updateChecking?"checking":_updatePhase,UpdatePercent=_downloadPercent,
                 Applied=loading?null:new FormValues{Minutes=_timeoutMinutes,Hotkey=_session.Hotkey.Serialize(),Language=_text.English?"en":"zh-CN",Startup=_startupEnabled,
-                    AutomaticUpdates=_autoUpdatesEnabled,LimitEnabled=_playbackOptions.PlaybackLimitEnabled,LimitMinutes=_playbackOptions.PlaybackLimitMinutes,
+                    AutomaticUpdates=_autoUpdatesEnabled,IdleUpdateDownloads=_idleUpdateDownloads,LimitEnabled=_playbackOptions.PlaybackLimitEnabled,LimitMinutes=_playbackOptions.PlaybackLimitMinutes,
                     InterfaceTheme=theme}
             };
-        }
-        private static string NormalizeTheme(string value)
-        {
-            string mode=(value??"system").Trim().ToLowerInvariant();
-            if(mode=="dark" || mode=="black")return "dark";
-            if(mode=="light" || mode=="geometry" || mode=="warm")return "light";
-            return "system";
         }
         private async void HandleUiCommand(Packet request,Action<Packet> completed)
         {
@@ -236,15 +240,24 @@ namespace ScreenOffTray
                     case "recheck":if(!TryRecheckDisplay())error="当前无法重新检查显示，请稍后再试。 / Displays cannot be checked right now. Try again shortly.";break;
                     case "cancelPrepare":_setup.CancelPreparation();break;
                     case "refresh":_audioMonitor.RequestRefresh();break;
-                    case "checkUpdate":if(_updateResult!=null && _updateResult.Status==UpdateCheckStatus.Available)DownloadUpdate();else CheckForUpdates(false);break;
+                    case "checkUpdate":
+                        int updateAction=SettingsUpdateAction();
+                        if(updateAction==UpdateActionManual)error=OpenManualUpdateError();
+                        else if(updateAction==UpdateActionDownload)DownloadUpdate();
+                        else CheckForUpdates(false);
+                        break;
                     case "cancelUpdate":CancelDownload();break;
-                    case "manualUpdate":if(!OpenUpdateRelease())error="无法打开下载页面 / Could not open the download page";break;
+                    case "manualUpdate":error=OpenManualUpdateError();break;
                     case "applyUpdate":error=await ApplyUpdate(request.Values);break;
                     case "displaySettings":System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ms-settings:display"){UseShellExecute=true});break;
                     default:error="Unsupported settings command";code="unsupported_command";break;
                 }
             }catch(Exception ex){error=ex.Message;code="operation_failed";OledPrototype.Program.Log("settings_command_failed; kind="+request.Kind+"; "+ex.GetType().Name);}
-            if(!_finishingExit && !_session.IsDisposed)UpdateMenuState();completed(new Packet{Error=error,Code=error==null?null:code??"operation_rejected"});
+            if (!_finishingExit && !_session.IsDisposed) UpdateMenuState();
+            completed(new Packet {
+                Error = error, Code = error == null ? null : code ?? "operation_rejected",
+                Values = error == null && request.Kind == "save" ? CreateUiState().Applied : null
+            });
         }
         private string UpdateText(bool en)
         {
@@ -271,7 +284,8 @@ namespace ScreenOffTray
             HotkeyBinding binding;string reason;
             if(!HotkeyBinding.TryParse(values.Hotkey,out binding,out reason))return Task.FromResult(reason);
             return SaveSettingsAsync(new SettingsValues{TimeoutMinutes=values.Minutes,Hotkey=binding,HotkeyEdited=values.HotkeyEdited,Language=values.Language,
-                Startup=values.Startup,AutomaticUpdateChecks=values.AutomaticUpdates,PlaybackLimitEnabled=values.LimitEnabled,PlaybackLimitMinutes=values.LimitMinutes,InterfaceTheme=values.InterfaceTheme});
+                Startup=values.Startup,AutomaticUpdateChecks=values.AutomaticUpdates,IdleUpdateDownloads=values.IdleUpdateDownloads,
+                PlaybackLimitEnabled=values.LimitEnabled,PlaybackLimitMinutes=values.LimitMinutes,InterfaceTheme=values.InterfaceTheme});
         }
         private void QueueExitPromptHistory()
         {
@@ -296,7 +310,7 @@ namespace ScreenOffTray
             if(migration.NeedsChoice){_migrationChoices=migration.Choices.ToArray();_initialSetupRequested=true;QueueInitialSetup();UpdateMenuState();return;}
             _timeoutMinutes=LoadTimeoutMinutes();_migrationDone=true;
             if(_initialSetupRequested)QueueInitialSetup();_setup.Recheck();UpdateMenuState();
-            if(_autoUpdatesEnabled && _updates.IsConfigured)CheckForUpdates(true);
+            PollAutomaticUpdates();
         }
     }
 }

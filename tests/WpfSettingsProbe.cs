@@ -36,7 +36,7 @@ internal static class WpfSettingsProbe
         window.SaveRequested+=()=>window.SetError(english?"Isolated draft validated; no files saved.":"隔离草稿已检查；未保存任何正式设置。");
         window.WhitelistAddRequested+=()=>window.SetError("Fake callback only");
         window.WhitelistRemoveRequested+=()=>window.SetError("Fake callback only");
-        window.RefreshRequested+=()=>window.SetStatus("✓ Display ready","Chrome","Playing","Isolated data");
+        window.RefreshRequested+=()=>window.SetStatus("✓ Display ready","Isolated data",false);
         System.Threading.Timer ping=null;int pending=0;var delays=new System.Collections.Generic.Queue<double>();int moves=0,sizes=0;
         window.SourceInitialized+=(s,e)=>{if(visible)((HwndSource)PresentationSource.FromVisual(window)).AddHook(delegate(IntPtr h,int message,IntPtr w,IntPtr l,ref bool handled){if(message==0x0231)moves++;if(message==0x0005)sizes++;return IntPtr.Zero;});};
         if(visible)ping=new System.Threading.Timer(delegate {

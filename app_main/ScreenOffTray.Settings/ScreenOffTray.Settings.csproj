@@ -29,12 +29,25 @@
     <Compile Include="SettingsWindow.cs"><DependentUpon>SettingsWindow.xaml</DependentUpon></Compile><Compile Include="WindowSizingPolicy.cs"/><Compile Include="ApplicationIcons.cs"/>
     <Compile Include="..\..\app_request\Settings\SettingsWire.cs"/><Compile Include="..\Shared\HotkeyBinding.cs"/><Compile Include="..\Shared\ThemeMode.cs"/><Compile Include="ThemePalette.cs"/><Compile Include="UiStrings.cs"/>
     <Compile Include="..\..\app_tools\Windows\AudioSourceNames.cs"/>
-    <Compile Include="ApplicationIconCache.cs"/>
+    <Compile Include="..\..\app_tools\Windows\ApplicationIconCache.cs"/>
     <Compile Include="..\Shared\AssemblyInfo.cs"/>
     <None Include="App.config"/>
     <Page Include="Theme.xaml"><Generator>MSBuild:Compile</Generator></Page>
     <Page Include="SettingsWindow.xaml"><Generator>MSBuild:Compile</Generator></Page>
     <Resource Include="Assets\app-icon.png"/>
+    <Compile Include="ReleaseHistory.cs"/>
+    <EmbeddedResource Include="Assets\ReleaseHistory.json"><LogicalName>ScreenOffTray.ReleaseHistory.json</LogicalName></EmbeddedResource>
+  </ItemGroup>
+  <PropertyGroup Condition="'$(WebViewSdkRoot)'!=''">
+    <DefineConstants>$(DefineConstants);TEMPLATE_UI</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(WebViewSdkRoot)'!=''">
+    <Reference Include="Microsoft.Web.WebView2.Core"><HintPath>$(WebViewSdkRoot)\lib\net462\Microsoft.Web.WebView2.Core.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Microsoft.Web.WebView2.Wpf"><HintPath>$(WebViewSdkRoot)\lib\net462\Microsoft.Web.WebView2.Wpf.dll</HintPath><Private>false</Private></Reference>
+    <Compile Include="Template\TemplateWindow.cs"/>
+    <EmbeddedResource Include="Template\Settings.html"><LogicalName>ScreenOffTray.Template.Settings.html</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="Template\Host.css"><LogicalName>ScreenOffTray.Template.Host.css</LogicalName></EmbeddedResource>
+    <EmbeddedResource Include="Template\Host.js"><LogicalName>ScreenOffTray.Template.Host.js</LogicalName></EmbeddedResource>
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets"/>
 </Project>

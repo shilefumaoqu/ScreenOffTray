@@ -13,6 +13,7 @@ namespace ScreenOffTray.SettingsTransport
         public string Language {get;set;}
         public bool Startup {get;set;}
         public bool AutomaticUpdates {get;set;}
+        public bool IdleUpdateDownloads {get;set;}
         public bool LimitEnabled {get;set;}
         public int LimitMinutes {get;set;}
         public string InterfaceTheme {get;set;}
@@ -24,8 +25,28 @@ namespace ScreenOffTray.SettingsTransport
         public bool Whitelisted {get;set;}
         public bool Protected {get;set;}
     }
+    internal sealed class TrayView
+    {
+        public string Title { get; set; }
+        public string Description { get; set; }
+        public string Tone { get; set; }
+        public string Hotkey { get; set; }
+        public string Theme { get; set; }
+        public string Playing { get; set; }
+        public string PlayingPath { get; set; }
+        public int Screens { get; set; }
+        public int Minutes { get; set; }
+        public bool Paused { get; set; }
+        public bool CanEdit { get; set; }
+        public bool CanPause { get; set; }
+        public bool CanTurnOff { get; set; }
+        public bool CanSettings { get; set; }
+        public bool CanExit { get; set; }
+    }
+
     internal sealed class ViewState
     {
+        public TrayView Tray {get;set;}
         public long Version {get;set;}
         public string StatusZh {get;set;}
         public string StatusEn {get;set;}
@@ -44,6 +65,7 @@ namespace ScreenOffTray.SettingsTransport
         public bool AudioKnown {get;set;}
         public bool PlaybackLimitReached {get;set;}
         public bool UserPaused {get;set;}
+        public bool AutoOffBlocked {get;set;}
         public string DetailZh {get;set;}
         public string DetailEn {get;set;}
         public string Diagnostics {get;set;}
@@ -51,6 +73,7 @@ namespace ScreenOffTray.SettingsTransport
         public string ProtectionEn {get;set;}
         public string UpdateZh {get;set;}
         public string UpdateEn {get;set;}
+        public bool UpdateUpToDate {get;set;}
         public bool UpdateAvailable {get;set;}
         public bool UpdateCanDownload {get;set;}
         public string UpdatePhase {get;set;}
@@ -64,6 +87,8 @@ namespace ScreenOffTray.SettingsTransport
         public int Protocol {get;set;}
         public string Kind {get;set;}
         public long RequestId {get;set;}
+        public long ShortcutTicket {get;set;}
+        public long WindowHandle {get;set;}
         public FormValues Values {get;set;}
         public string[] Paths {get;set;}
         public ViewState State {get;set;}

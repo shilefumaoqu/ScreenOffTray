@@ -7,6 +7,9 @@ function Read-Text([string]$relative) {
 function Expect([string]$text, [string]$pattern, [string]$name) {
     if ($text -notmatch $pattern) { throw "Release version mismatch: $name" }
 }
+function ExpectText([string]$text, [string]$value, [string]$name) {
+    if (!$text.Contains($value)) { throw "Release version mismatch: $name" }
+}
 
 $assembly = Read-Text 'app_main/Shared/AssemblyInfo.cs'
 $version = [regex]::Match($assembly, 'AssemblyFileVersion\("(\d+\.\d+\.\d+)\.0"\)').Groups[1].Value
@@ -27,8 +30,17 @@ if (!$installed.Success -or [uint32]$installed.Groups[1].Value -ne $expectedHigh
 if ($threshold -ne $expectedLow) { throw 'Installer upgrade threshold differs from release version.' }
 
 Expect (Read-Text 'app_main/ScreenOffTray.Settings/app.manifest') ('<assemblyIdentity version="'+[regex]::Escape($fullVersion)+'" name="ScreenOffTray.Settings"') 'settings manifest'
-Expect (Read-Text 'app_main/ScreenOffTray.Settings/SettingsWindow.xaml') ([regex]::Escape($version)+'.*Windows x64') 'settings UI'
-Expect (Read-Text 'app_main/ScreenOffTray.Settings/SettingsWindow.cs') ('Version '+[regex]::Escape($version)+'.*Windows x64') 'settings English UI'
+ExpectText (Read-Text 'app_main/ScreenOffTray.Settings/SettingsWindow.xaml') 'Text="{DynamicResource Str_VersionTag}"' 'settings version binding'
+$strings = Read-Text 'app_main/ScreenOffTray.Settings/UiStrings.cs'
+ExpectText $strings 'AssemblyFileVersionAttribute' 'settings version source'
+ExpectText $strings 'resources["Str_AboutVersion"] = AboutVersionText(english)' 'settings version resource'
+# Windows PowerShell 5.1 reads a UTF-8 script without BOM as the legacy code
+# page. Keep the expected Unicode code points ASCII-only so the product text
+# is checked exactly without depending on how this script itself is decoded.
+$chineseVersion = [string]::Concat([char]0x7248, [char]0x672C)
+ExpectText $strings ('(english ? "Version " : "' + $chineseVersion + ' ") + ShortVersion') 'localized settings version text'
+$fallback = [regex]::Match($strings, 'return "(\d+\.\d+\.\d+)";').Groups[1].Value
+if ($fallback -ne $version) { throw 'Settings version fallback differs from release version.' }
 Expect (Read-Text 'Installer/build.ps1') ('ScreenOffTray-'+[regex]::Escape($version)+'-Setup-x64\.exe') 'build output'
 $helpFiles = @(Get-ChildItem -LiteralPath (Join-Path $root 'resources') -Filter '*.html' -File)
 if ($helpFiles.Count -ne 1) { throw 'Expected one public help file.' }

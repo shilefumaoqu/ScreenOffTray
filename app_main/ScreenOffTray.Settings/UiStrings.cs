@@ -13,9 +13,7 @@ namespace ScreenOffTray.SettingsUi
 
         internal static string AboutVersionText(bool english)
         {
-            return english
-                ? "Version " + ShortVersion + " · Windows 64-bit"
-                : "版本 " + ShortVersion + " · Windows 64 位";
+            return (english ? "Version " : "版本 ") + ShortVersion;
         }
 
         internal static void Apply(ResourceDictionary resources, bool english)
@@ -46,17 +44,27 @@ namespace ScreenOffTray.SettingsUi
                 }
             }
             catch { }
-            return "0.3.1";
+            return "0.3.2";
         }
 
         private static readonly Dictionary<string, string> Chinese = new Dictionary<string, string>
         {
-            { "Str_WindowTitle", "ScreenOffTray · 设置" },
+            { "Str_WindowTitle", "ScreenOffTray" },
             { "Str_NavGeneral", "常规" },
             { "Str_NavPlayback", "播放保护" },
             { "Str_NavAppearance", "外观" },
             { "Str_NavAbout", "关于" },
             { "Str_BtnCheck", "检查" },
+            { "Str_BtnRecheck", "重新检查" },
+            { "Str_A11yMinutesDown", "减少空闲关屏分钟数" },
+            { "Str_A11yMinutesUp", "增加空闲关屏分钟数" },
+            { "Str_A11yLimitSwitch", "启用超时兜底" },
+            { "Str_A11yLimitDown", "减少超时兜底分钟数" },
+            { "Str_A11yLimitUp", "增加超时兜底分钟数" },
+            { "Str_CloseConfirmTitle", "还有未保存的更改" },
+            { "Str_CloseConfirmBody", "关闭设置会放弃这些更改。要返回继续编辑吗？" },
+            { "Str_BtnContinueEditing", "继续编辑" },
+            { "Str_BtnDiscardAndClose", "放弃并关闭" },
             { "Str_TipCheck", "重新检查屏幕连接与恢复状态" },
             { "Str_TipMinimize", "最小化" },
             { "Str_TipClose", "关闭设置 (Esc)" },
@@ -80,7 +88,8 @@ namespace ScreenOffTray.SettingsUi
             { "Str_LblStartup", "开机启动" },
             { "Str_SubStartup", "登录桌面后自动在托盘运行" },
             { "Str_LblUpdates", "自动检查更新" },
-            { "Str_SubUpdates", "发现新版本时提醒，不自动安装" },
+            { "Str_SubUpdates", "启动后检查，运行中每 24 小时再查，发现新版时提醒" },
+            { "Str_ReleaseHistory", "更新日志" },
             { "Str_SecPlaying", "正在发声" },
             { "Str_LblCurrentPlaying", "当前正在播放的软件" },
             { "Str_BtnRefresh", "刷新" },
@@ -89,6 +98,7 @@ namespace ScreenOffTray.SettingsUi
             { "Str_SubWhitelist", "下列软件放视频或音乐时不会自动关屏（修改立即生效）" },
             { "Str_SearchHint", "筛选应用或路径…" },
             { "Str_WhitelistEmpty", "白名单为空，可在上方将正在播放的软件加入" },
+            { "Str_WhitelistNoResults", "没有匹配的应用，试试其他名称或路径" },
             { "Str_SecLimit", "超时兜底" },
             { "Str_LblLimit", "长时间无人操作时依然关屏" },
             { "Str_SubLimit", "例如睡着忘关剧，到点依然会自动关屏保护屏幕" },
@@ -109,7 +119,8 @@ namespace ScreenOffTray.SettingsUi
             { "Str_OptSolid", "纯粹实色" },
             { "Str_LblLang", "界面语言" },
             { "Str_SubLang", "切换后整个界面立即生效" },
-            { "Str_AboutTagline", "只关显示器，后台任务照常运行" },
+            { "Str_LblIdleUpdates", "空闲时自动下载更新" },
+            { "Str_SubIdleUpdates", "启用自动检查后，空闲时下载并校验，安装时再确认" },
             { "Str_BtnCheckUpdate", "检查更新" },
             { "Str_BtnCancelUpdate", "取消下载" },
             { "Str_BtnManualUpdate", "手动下载" },
@@ -132,12 +143,22 @@ namespace ScreenOffTray.SettingsUi
 
         private static readonly Dictionary<string, string> English = new Dictionary<string, string>
         {
-            { "Str_WindowTitle", "ScreenOffTray · Settings" },
+            { "Str_WindowTitle", "ScreenOffTray" },
             { "Str_NavGeneral", "General" },
             { "Str_NavPlayback", "Playback" },
             { "Str_NavAppearance", "Appearance" },
             { "Str_NavAbout", "About" },
             { "Str_BtnCheck", "Check" },
+            { "Str_BtnRecheck", "Check again" },
+            { "Str_A11yMinutesDown", "Decrease idle screen-off minutes" },
+            { "Str_A11yMinutesUp", "Increase idle screen-off minutes" },
+            { "Str_A11yLimitSwitch", "Enable safety timeout" },
+            { "Str_A11yLimitDown", "Decrease safety timeout minutes" },
+            { "Str_A11yLimitUp", "Increase safety timeout minutes" },
+            { "Str_CloseConfirmTitle", "Unsaved changes" },
+            { "Str_CloseConfirmBody", "Closing Settings will discard these changes. Keep editing?" },
+            { "Str_BtnContinueEditing", "Keep editing" },
+            { "Str_BtnDiscardAndClose", "Discard and close" },
             { "Str_TipCheck", "Recheck screen connection and recovery state" },
             { "Str_TipMinimize", "Minimize" },
             { "Str_TipClose", "Close Settings (Esc)" },
@@ -161,7 +182,8 @@ namespace ScreenOffTray.SettingsUi
             { "Str_LblStartup", "Start with Windows" },
             { "Str_SubStartup", "Launch quietly in the system tray after sign-in" },
             { "Str_LblUpdates", "Check for updates" },
-            { "Str_SubUpdates", "Show a gentle tray notice when available; never auto-install" },
+            { "Str_SubUpdates", "Check on startup and every 24 hours while running. Show a reminder for new versions." },
+            { "Str_ReleaseHistory", "Release history" },
             { "Str_SecPlaying", "Now Playing" },
             { "Str_LblCurrentPlaying", "Apps currently playing audio" },
             { "Str_BtnRefresh", "Refresh" },
@@ -170,6 +192,7 @@ namespace ScreenOffTray.SettingsUi
             { "Str_SubWhitelist", "Apps below keep the screen awake while playing. Saves instantly." },
             { "Str_SearchHint", "Filter apps or paths…" },
             { "Str_WhitelistEmpty", "Allowlist is empty. Add any active app above." },
+            { "Str_WhitelistNoResults", "No matches. Try another name or path." },
             { "Str_SecLimit", "Safety timeout" },
             { "Str_LblLimit", "Still turn off after long inactivity" },
             { "Str_SubLimit", "If nobody touches the PC for too long, turn off anyway to protect OLED" },
@@ -190,7 +213,8 @@ namespace ScreenOffTray.SettingsUi
             { "Str_OptSolid", "Pure Solid" },
             { "Str_LblLang", "Language" },
             { "Str_SubLang", "Applies across the entire interface right away" },
-            { "Str_AboutTagline", "Turns off displays only; background tasks keep running." },
+            { "Str_LblIdleUpdates", "Download updates when idle" },
+            { "Str_SubIdleUpdates", "Requires automatic checks. Downloads and verifies in the background. Installation asks for approval." },
             { "Str_BtnCheckUpdate", "Check updates" },
             { "Str_BtnCancelUpdate", "Cancel" },
             { "Str_BtnManualUpdate", "Manual download" },

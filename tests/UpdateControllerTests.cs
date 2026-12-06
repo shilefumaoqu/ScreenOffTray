@@ -24,14 +24,40 @@ namespace ScreenOffTray
         private bool _exiting,_savingSettings,_savingWhitelist;
         private UpdateCheckResult _updateResult;
         private int saves,exits;private Task<string> saveResult=Task.FromResult<string>(null);
+        private int manualOpenAttempts;private bool manualOpenResult;
         private Task<string> SaveUiValues(FormValues values){saves++;return saveResult;}
-        private void RefreshUpdatePanel(){} private void Post(Action action){action();}private bool OpenUpdateRelease(){return false;}
+        private void RefreshUpdatePanel(){} private void Post(Action action){action();}private bool OpenUpdateRelease(){manualOpenAttempts++;return manualOpenResult;}
         private void ExitApplication(){if(!_updateHandedOff)throw new Exception("Exit before commit");exits++;_exiting=true;StopUpdateTransfer();}
         private static int checks;
         private static void Check(bool value,string name){if(!value)throw new Exception(name);checks++;Console.WriteLine("PASS "+name);}
         private static TrayApplicationContext Owner(){return new TrayApplicationContext{_updatePackage=new UpdatePackage{Directory="unused by fake installer"},_updatePhase="ready"};}
+        private static UpdateCheckResult Release(bool canDownload)
+        {
+            return new UpdateCheckResult(UpdateCheckStatus.Available,new Version("1.2.3"),
+                new Uri("https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v1.2.3"),null,
+                canDownload?new Uri("https://github.com/shilefumaoqu/ScreenOffTray/releases/download/v1.2.3/ScreenOffTray-1.2.3-Setup-x64.exe"):null,
+                canDownload?1024:0,canDownload?new string('A',64):null);
+        }
         private static async Task Run()
         {
+            var check=new TrayApplicationContext();
+            Check(check.SettingsUpdateAction()==UpdateActionCheck,"missing release keeps the normal check action");
+            check._updateResult=Release(false);
+            Check(check.SettingsUpdateAction()==UpdateActionManual,"unverifiable release selects manual download");
+            check._updateResult=Release(true);
+            Check(check.SettingsUpdateAction()==UpdateActionDownload,"verified release keeps the in-app download action");
+            check.manualOpenResult=true;
+            Check(check.OpenManualUpdateError()==null && check.manualOpenAttempts==1,"manual download reports success after opening the official release");
+            check.manualOpenResult=false;
+            Check(check.OpenManualUpdateError()!=null && check.manualOpenAttempts==2,"manual download reports a visible error when the browser cannot open");
+            var manualFailure=new TrayApplicationContext{_updateResult=Release(false)};
+            manualFailure.DownloadUpdate();
+            Check(manualFailure.manualOpenAttempts==1 && manualFailure._updatePhase=="failed" && !String.IsNullOrEmpty(manualFailure._downloadError),
+                "download fallback failure is not silently ignored");
+            var manualSuccess=new TrayApplicationContext{_updateResult=Release(false),manualOpenResult=true};
+            manualSuccess.DownloadUpdate();
+            Check(manualSuccess.manualOpenAttempts==1 && manualSuccess._updatePhase!="failed" && String.IsNullOrEmpty(manualSuccess._downloadError),
+                "download fallback success opens the official release without entering the installer path");
             var empty=new TrayApplicationContext();Check(await empty.ApplyUpdate(new FormValues())!=null && empty.saves==0 && empty.exits==0,"no package cannot save or exit");
             var reasons=new[]{"等待原屏","正在准备显示","正在保存设置","正在保存播放保护白名单"};
             for(int i=0;i<reasons.Length;i++) {

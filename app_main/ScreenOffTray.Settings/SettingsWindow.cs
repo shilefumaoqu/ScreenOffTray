@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using Shape = System.Windows.Shapes.Shape;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -29,6 +31,7 @@ namespace ScreenOffTray.SettingsUi
         {
             internal string Path;
             internal Image Icon;
+            internal Button Remove;
         }
 
         private sealed class AppliedSnapshot
@@ -38,6 +41,7 @@ namespace ScreenOffTray.SettingsUi
             internal string Language;
             internal bool Startup;
             internal bool Updates;
+            internal bool IdleUpdateDownloads;
             internal bool Cap;
             internal int CapMinutes;
             internal string Theme;
@@ -48,7 +52,10 @@ namespace ScreenOffTray.SettingsUi
         private readonly List<WhitelistRow> whitelistRows = new List<WhitelistRow>();
         private readonly ApplicationIcons icons;
         private bool settingValues, closed, migrationNeeded, listBusy, viewBusy, playbackLimitReached, userPaused;
+        private bool audioKnown, displayReady, displayWorking, displayCanRecheck, displayCanPrepare;
+        private bool closeConfirmed, closeBlocked, autoOffBlocked;
         private string migrationKey, listKey, sourcesKey;
+        private string displayProtection = "";
         private string currentPage = "general";
         private string colorMode = ThemeMode.ColorSystem;
         private string materialMode = ThemeMode.MaterialGlass;
@@ -58,6 +65,7 @@ namespace ScreenOffTray.SettingsUi
         private AppliedSnapshot appliedValues;
         private HwndSource backdropSource;
         internal bool UsesDesktopBackdrop { get; private set; }
+        internal bool HasUnsavedChanges { get { return IsDirty(); } }
 
         internal event Action<int> MigrationRequested;
         internal event Action DisplaySettingsRequested;
@@ -67,7 +75,7 @@ namespace ScreenOffTray.SettingsUi
         public event Action PrepareRequested, CancelPrepareRequested, LanguageRequested;
         internal event Action<string> AddPathRequested;
         internal event Action<string> RemovePathRequested;
-        internal bool ShortcutEdited { get; set; }
+        internal bool ShortcutEdited { get; private set; }
 
         public bool IsCaptureFocused { get { return HotkeyInput.IsKeyboardFocusWithin && IsActive; } }
         internal bool IsSetupNoticeVisible
@@ -81,9 +89,10 @@ namespace ScreenOffTray.SettingsUi
         }
         public int Minutes { get { int value; return Int32.TryParse(MinutesInput.Text, out value) ? Math.Max(1, Math.Min(1440, value)) : 3; } }
         public int ProtectionMinutes { get { int value; return Int32.TryParse(ProtectionMinutesInput.Text, out value) ? Math.Max(1, Math.Min(1440, value)) : 60; } }
-        public string Shortcut { get { return HotkeyInput.Text; } }
+        public string Shortcut { get { return HotkeyInput.Text.Replace(" + ", "+"); } }
         public bool Startup { get { return StartupSwitch.IsChecked == true; } }
         public bool Updates { get { return UpdatesSwitch.IsChecked == true; } }
+        public bool IdleUpdateDownloads { get { return IdleUpdatesSwitch.IsChecked == true; } }
         public bool Cap { get { return ProtectionLimitSwitch.IsChecked == true; } }
         public string UiLanguage { get { return EnglishChoice.IsChecked == true ? "en" : "zh-CN"; } }
         public string InterfaceTheme { get { return ThemeMode.Combine(colorMode, materialMode); } }
@@ -99,7 +108,7 @@ namespace ScreenOffTray.SettingsUi
 
             Size area = workArea ?? new Size(SystemParameters.WorkArea.Width, SystemParameters.WorkArea.Height);
             double availableWidth = Math.Max(420, area.Width - 32);
-            double availableHeight = Math.Max(360, area.Height - 32);
+            double availableHeight = Math.Max(328, area.Height - 32);
             MinWidth = Math.Min(660, availableWidth);
             MinHeight = Math.Min(480, availableHeight);
             Width = Math.Min(728, availableWidth);
@@ -114,8 +123,6 @@ namespace ScreenOffTray.SettingsUi
             Deactivated += delegate { if (CaptureChanged != null) CaptureChanged(false); };
             ChineseChoice.Click += OnLanguageChoice;
             EnglishChoice.Click += OnLanguageChoice;
-            ProtectionLimitSwitch.Checked += delegate { ProtectionMinutesInput.IsEnabled = true; };
-            ProtectionLimitSwitch.Unchecked += delegate { ProtectionMinutesInput.IsEnabled = false; };
             SizeChanged += delegate { ApplyResponsiveLayout(); ClipBackdrop(); };
 
             ApplyTheme(ThemeMode.ColorSystem, ThemeMode.MaterialGlass);
@@ -126,6 +133,9 @@ namespace ScreenOffTray.SettingsUi
             ApplyResponsiveLayout();
         }
 
+        private ReleaseHistoryEntry[] releaseHistory;
+        private bool latestUpdate;
+
         private string T(string zh, string en) { return english ? en : zh; }
 
         public void ApplyLanguage(bool isEnglish)
@@ -134,9 +144,11 @@ namespace ScreenOffTray.SettingsUi
             english = isEnglish;
             UiStrings.Apply(Resources, english);
             sourcesKey = null;
-            SetSources(currentSources, true);
+            SetSources(currentSources, audioKnown);
             RenderWhitelist();
             ShowPage(currentPage);
+            RenderReleaseHistory();
+            if (latestUpdate) UpdateStatusText.Text = T("已是最新", "Up to date");
             UpdateDirtyState();
         }
 
@@ -164,7 +176,12 @@ namespace ScreenOffTray.SettingsUi
 
         private void ClipBackdrop()
         {
-            if (backdropSource != null) NativeBackdrop.Clip(backdropSource.Handle, Shell.CornerRadius.TopLeft);
+            if (backdropSource == null) return;
+            const double radius = 16;
+            // DWM clips the whole HWND, including Acrylic. A second XAML radius shows
+            // the backdrop between the two contours when their radii differ.
+            Shell.CornerRadius = new CornerRadius(NativeBackdrop.UsesNativeCorners ? 0 : radius);
+            NativeBackdrop.Clip(backdropSource.Handle, radius);
         }
 
         public void ObserveKey(int key, uint modifiers, bool up)
@@ -174,7 +191,7 @@ namespace ScreenOffTray.SettingsUi
             string why;
             if (HotkeyBinding.TryCreate(modifiers, key, out binding, out why))
             {
-                HotkeyInput.Text = binding.DisplayText;
+                DisplayShortcut(binding.DisplayText);
                 ShortcutEdited = true;
                 SetError("");
                 UpdateDirtyState();
@@ -185,7 +202,10 @@ namespace ScreenOffTray.SettingsUi
         public void SetBusy(bool busy, bool allowCancel = false)
         {
             viewBusy = busy;
+            closeBlocked = busy && !allowCancel;
+            CloseButton.IsEnabled = !closeBlocked;
             ApplyBusy();
+            if (closeBlocked && CloseConfirmLayer.IsVisible) HideCloseConfirmation();
             if (allowCancel) CancelButton.IsEnabled = true;
         }
 
@@ -207,25 +227,60 @@ namespace ScreenOffTray.SettingsUi
 
         public void ShowSetup(bool ready, bool checking, bool preparing, bool canPrepare, string detail, string diagnostics, bool settling = false, bool canRecheck = false)
         {
-            bool working = checking || settling || preparing;
+            displayReady = ready;
+            displayWorking = checking || settling || preparing;
+            displayCanRecheck = canRecheck;
+            displayCanPrepare = canPrepare;
             bool showNotice = migrationNeeded || preparing || (!ready && !settling);
             SetupNotice.Visibility = showNotice ? Visibility.Visible : Visibility.Collapsed;
             ReadyStatusStrip.Visibility = showNotice ? Visibility.Collapsed : Visibility.Visible;
             NoticeTitle.Text = T("需要重新匹配屏幕", "Screen setup needs a quick sync");
-            NoticeBody.Text = migrationNeeded
-                ? T("发现不同的旧关闭时间，请选择要保留的值。", "Previous timeouts differ. Choose the value to keep.")
-                : (detail ?? "");
+            bool displayIssue = preparing || (!ready && !settling);
+            NoticeBody.Text = displayIssue && !String.IsNullOrWhiteSpace(detail)
+                ? detail
+                : migrationNeeded
+                    ? T("发现不同的旧关闭时间，请选择要保留的值。", "Previous timeouts differ. Choose the value to keep.")
+                    : (detail ?? "");
             DiagnosticText.Text = diagnostics ?? "";
-            SidebarStatusButton.IsEnabled = canRecheck && !working;
-            NoticeAction.IsEnabled = canPrepare && !working;
-            NoticeAction.Visibility = NoticeAction.IsEnabled ? Visibility.Visible : Visibility.Collapsed;
-            NoticeAction.Content = T("一键修复", "Fix now");
+            SetupDiagnostics.Visibility = String.IsNullOrWhiteSpace(diagnostics) ? Visibility.Collapsed : Visibility.Visible;
             CancelPrepareButton.Visibility = preparing ? Visibility.Visible : Visibility.Collapsed;
-            NoticeIcon.Text = (checking || preparing) ? "…" : "!";
-            if (settling)
+            NoticeIcon.Text = displayWorking ? "…" : "!";
+            string tone = displayWorking ? "Accent" : ready ? "Success" : "Warning";
+            SidebarStatusDot.SetResourceReference(Shape.FillProperty, tone);
+            TopStatusDot.SetResourceReference(Shape.FillProperty, tone);
+            NoticeIconSurface.SetResourceReference(Border.BackgroundProperty, displayWorking ? "Accent" : "Warning");
+            UpdateDisplayActions();
+            UpdateDisplaySummary();
+        }
+
+        private void UpdateDisplayActions()
+        {
+            bool available = !viewBusy && !migrationNeeded && !displayWorking;
+            bool recheck = available && displayCanRecheck;
+            SidebarStatusButton.IsEnabled = recheck;
+            TopRecheckButton.IsEnabled = recheck;
+            NoticeAction.IsEnabled = available && displayCanPrepare;
+            NoticeAction.Visibility = displayCanPrepare && !displayWorking ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        private void UpdateDisplaySummary()
+        {
+            bool verified = displayReady && !displayWorking && !migrationNeeded;
+            bool showAutoOff = verified && !autoOffBlocked;
+            TopStatusBadge.Visibility = showAutoOff ? Visibility.Visible : Visibility.Collapsed;
+            if (showAutoOff)
             {
-                SidebarStatusDot.Fill = (Brush)FindResource("Accent");
+                int minutes = Minutes;
+                TopStatusBadgeText.Text = appliedValues != null && minutes == appliedValues.Minutes
+                    ? T(minutes + " 分钟自动关屏", "Auto off · " + minutes + " min")
+                    : T("保存后 · " + minutes + " 分钟", "After saving · " + minutes + " min");
             }
+            TopStatusSub.Text = verified
+                ? (String.IsNullOrWhiteSpace(displayProtection)
+                    ? T("显示器已匹配 · 唤醒后窗口不乱", "Display matched · Windows stay in place on wake")
+                    : displayProtection)
+                : "";
+            TopStatusSub.Visibility = String.IsNullOrEmpty(TopStatusSub.Text) ? Visibility.Collapsed : Visibility.Visible;
         }
 
         public void SetList(string[] paths)
@@ -246,7 +301,6 @@ namespace ScreenOffTray.SettingsUi
             }
             RenderWhitelist();
             ApplyBusy();
-            UpdateSourceButtons();
         }
 
         private void RenderWhitelist()
@@ -271,16 +325,21 @@ namespace ScreenOffTray.SettingsUi
                 }
                 shown++;
                 var icon = new Image { Width = 26, Height = 26, Margin = new Thickness(0, 0, 10, 0), Stretch = Stretch.Uniform };
-                var title = new TextBlock { Text = display, FontSize = 13, Foreground = (Brush)FindResource("Text1"), TextTrimming = TextTrimming.CharacterEllipsis };
-                var sub = new TextBlock { Text = path, FontFamily = (FontFamily)FindResource("MonoFont"), FontSize = 11, Foreground = (Brush)FindResource("Text3"), TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = path, Margin = new Thickness(0, 2, 0, 0) };
+                var title = new TextBlock { Text = display, FontSize = 13, FontWeight = FontWeights.Medium, TextTrimming = TextTrimming.CharacterEllipsis };
+                var sub = new TextBlock { Text = path, FontFamily = (FontFamily)FindResource("MonoFont"), FontSize = 11, MaxWidth = 260,
+                    HorizontalAlignment = HorizontalAlignment.Left, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = path };
+                title.SetResourceReference(TextBlock.ForegroundProperty, "Text1");
+                sub.SetResourceReference(TextBlock.ForegroundProperty, "Text3");
                 var textStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
                 textStack.Children.Add(title);
                 textStack.Children.Add(sub);
 
                 string capturedPath = path;
-                var removeBtn = new Button { Content = T("移除", "Remove"), Style = (Style)FindResource("SecondaryButton"), MinHeight = 26, Padding = new Thickness(10, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center, IsEnabled = !viewBusy && !listBusy };
+                var removeBtn = new Button { Content = T("移除", "Remove"), Style = (Style)FindResource("SecondaryButton"),
+                    VerticalAlignment = VerticalAlignment.Center, IsEnabled = !viewBusy && !listBusy };
                 removeBtn.Click += delegate
                 {
+                    if (!removeBtn.IsEnabled) return;
                     selectedWhitelistPath = capturedPath;
                     if (RemovePathRequested != null) RemovePathRequested(capturedPath);
                     else if (WhitelistRemoveRequested != null) WhitelistRemoveRequested();
@@ -290,18 +349,22 @@ namespace ScreenOffTray.SettingsUi
                 grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36) });
                 grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                grid.Children.Add(icon);
+                grid.Children.Add(AppTile(icon, display));
+                textStack.Margin = new Thickness(0, 0, 14, 0);
                 Grid.SetColumn(textStack, 1);
                 grid.Children.Add(textStack);
                 Grid.SetColumn(removeBtn, 2);
                 grid.Children.Add(removeBtn);
 
-                var rowBorder = new Border { MinHeight = 48, Padding = new Thickness(14, 8, 14, 8), BorderBrush = (Brush)FindResource("Stroke"), BorderThickness = new Thickness(0, 1, 0, 0), Child = grid };
+                var rowBorder = new Border { MinHeight = 48, Padding = new Thickness(14, 11, 14, 11),
+                    BorderThickness = new Thickness(0, shown == 1 ? 0 : 1, 0, 0), Child = grid };
+                rowBorder.SetResourceReference(Border.BorderBrushProperty, "Stroke");
                 WhitelistRows.Children.Add(rowBorder);
-                whitelistRows.Add(new WhitelistRow { Path = capturedPath, Icon = icon });
+                whitelistRows.Add(new WhitelistRow { Path = capturedPath, Icon = icon, Remove = removeBtn });
             }
 
             WhitelistEmptyPanel.Visibility = shown == 0 ? Visibility.Visible : Visibility.Collapsed;
+            WhitelistEmptyMessage.SetResourceReference(TextBlock.TextProperty, appliedWhitelist.Length == 0 ? "Str_WhitelistEmpty" : "Str_WhitelistNoResults");
             UpdateIcons();
         }
 
@@ -312,13 +375,14 @@ namespace ScreenOffTray.SettingsUi
             if (sourcesKey == next) return;
             sourcesKey = next;
             currentSources = sources;
+            audioKnown = known;
 
             sourceRows.Clear();
             PlayingRows.Children.Clear();
             foreach (PlayingSource source in sources)
             {
                 var image = new Image { Width = 30, Height = 30, Margin = new Thickness(0, 0, 10, 0), Stretch = Stretch.Uniform };
-                var name = new TextBlock { Text = source.Name, FontSize = 13.5, FontWeight = FontWeights.Medium, Foreground = (Brush)FindResource("Text1"), TextTrimming = TextTrimming.CharacterEllipsis };
+                var name = new TextBlock { Text = source.Name, FontSize = 13.5, FontWeight = FontWeights.Medium, TextTrimming = TextTrimming.CharacterEllipsis };
                 var status = new TextBlock
                 {
                     Text = playbackLimitReached
@@ -327,18 +391,20 @@ namespace ScreenOffTray.SettingsUi
                         : userPaused && source.Whitelisted ? T("正在播放 · 自动关屏已手动暂停", "Playing · auto off manually paused")
                         : source.Whitelisted ? T("正在播放 · 白名单保护当前未生效", "Playing · protection currently inactive")
                         : T("正在播放 · 尚未加入白名单", "Playing · not allowlisted"),
-                    FontSize = 12,
-                    Foreground = (Brush)FindResource("Text2"),
-                    Margin = new Thickness(0, 2, 0, 0)
+                    Style = (Style)FindResource("RowSubtitle"),
+                    TextTrimming = TextTrimming.CharacterEllipsis
                 };
+                name.SetResourceReference(TextBlock.ForegroundProperty, "Text1");
+                status.SetResourceReference(TextBlock.ForegroundProperty, "Text2");
                 var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
                 text.Children.Add(name);
                 text.Children.Add(status);
 
-                var add = new Button { Content = T("加入", "Add"), Style = (Style)FindResource("SecondaryButton"), MinHeight = 28, VerticalAlignment = VerticalAlignment.Center };
+                var add = new Button { Content = T("加入", "Add"), Style = (Style)FindResource("SecondaryButton"), VerticalAlignment = VerticalAlignment.Center };
                 string identity = source.Path;
                 add.Click += delegate
                 {
+                    if (!add.IsEnabled) return;
                     if (AddPathRequested != null) AddPathRequested(identity);
                     else if (WhitelistAddRequested != null) WhitelistAddRequested();
                 };
@@ -347,18 +413,29 @@ namespace ScreenOffTray.SettingsUi
                 columns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(40) });
                 columns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 columns.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                columns.Children.Add(image);
+                columns.Children.Add(AppTile(image, source.Name));
+                text.Margin = new Thickness(0, 0, 14, 0);
                 Grid.SetColumn(text, 1);
                 columns.Children.Add(text);
-                Grid.SetColumn(add, 2);
-                columns.Children.Add(add);
+                var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                var label = new TextBlock { Text = source.Protected ? T("保护中", "Protected") : T("未保护", "Unprotected"),
+                    FontSize = 11, FontWeight = FontWeights.SemiBold };
+                label.SetResourceReference(TextBlock.ForegroundProperty, source.Protected ? "Success" : "Text2");
+                var badge = new Border { Child = label, Padding = new Thickness(8, 2, 8, 2), CornerRadius = new CornerRadius(9),
+                    Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
+                badge.SetResourceReference(Border.BackgroundProperty, source.Protected ? "SuccessSurface" : "FillHover");
+                actions.Children.Add(badge);
+                actions.Children.Add(add);
+                Grid.SetColumn(actions, 2);
+                columns.Children.Add(actions);
 
-                var root = new Border { MinHeight = 54, Padding = new Thickness(14, 9, 14, 9), BorderBrush = (Brush)FindResource("Stroke"), BorderThickness = new Thickness(0, 1, 0, 0), Child = columns };
+                var root = new Border { MinHeight = 52, Padding = new Thickness(14, 11, 14, 11), BorderThickness = new Thickness(0, 1, 0, 0), Child = columns };
+                root.SetResourceReference(Border.BorderBrushProperty, "Stroke");
                 PlayingRows.Children.Add(root);
                 sourceRows[identity] = new SourceRow { Root = root, Icon = image, Name = name, Add = add };
             }
 
-            PlaybackEmptyPanel.Visibility = sources.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            PlaybackEmptyPanel.Visibility = known && sources.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
             PlaybackSummary.Text = known
                 ? (sources.Length == 0 ? T("当前没有软件在播放声音", "No app is currently playing audio")
                     : playbackLimitReached ? T("已到超时兜底上限，不再暂缓自动关屏", "Safety timeout reached; automatic screen-off resumed")
@@ -372,20 +449,43 @@ namespace ScreenOffTray.SettingsUi
             UpdateSourceButtons();
         }
 
+        private Border AppTile(Image icon, string display)
+        {
+            double size = icon.Width;
+            var initials = new TextBlock { Text = String.IsNullOrWhiteSpace(display) ? "?" : System.Globalization.StringInfo.GetNextTextElement(display),
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+                FontSize = size == 30 ? 12 : 11, FontWeight = FontWeights.Bold };
+            initials.SetResourceReference(TextBlock.ForegroundProperty, "AccentSoftForeground");
+            var fallback = new Border { CornerRadius = new CornerRadius(8), Child = initials };
+            fallback.SetResourceReference(Border.BackgroundProperty, "AccentSoft");
+            var visibility = new Style(typeof(Border));
+            visibility.Setters.Add(new Setter(VisibilityProperty, Visibility.Collapsed));
+            var missing = new DataTrigger { Binding = new System.Windows.Data.Binding("Source") { Source = icon }, Value = null };
+            missing.Setters.Add(new Setter(VisibilityProperty, Visibility.Visible));
+            visibility.Triggers.Add(missing);
+            fallback.Style = visibility;
+            var tile = new Grid();
+            tile.Children.Add(fallback);
+            var margin = icon.Margin;
+            icon.Margin = new Thickness();
+            tile.Children.Add(icon);
+            return new Border { Width = size, Height = size, Margin = margin, VerticalAlignment = VerticalAlignment.Center, Child = tile };
+        }
+
         public void SetPlaybackState(bool limitReached, bool pausedByUser)
         {
             if (playbackLimitReached == limitReached && userPaused == pausedByUser) return;
             playbackLimitReached = limitReached;
             userPaused = pausedByUser;
             sourcesKey = null;
-            SetSources(currentSources, true);
+            SetSources(currentSources, audioKnown);
         }
 
         private void ApplyResponsiveLayout()
         {
             if (SidebarColumn == null) return;
             double width = ActualWidth > 0 ? ActualWidth : Width;
-            bool compact = width < 600;
+            bool compact = width <= 620;
             SidebarColumn.Width = new GridLength(compact ? 64 : 164);
             Visibility labels = compact ? Visibility.Collapsed : Visibility.Visible;
             BrandText.Visibility = labels;
@@ -394,40 +494,130 @@ namespace ScreenOffTray.SettingsUi
             AppearanceNavText.Visibility = labels;
             AboutNavText.Visibility = labels;
             SidebarStatusText.Visibility = labels;
-            SidebarStatusButton.Visibility = labels;
+            SidebarStatusCapsule.Padding = compact ? new Thickness(3, 6, 3, 6) : new Thickness(10, 9, 10, 9);
+            SidebarStatusIndicator.HorizontalAlignment = compact ? HorizontalAlignment.Center : HorizontalAlignment.Stretch;
+            SidebarStatusDot.Margin = compact ? new Thickness() : new Thickness(0, 0, 7, 0);
+            Grid.SetRow(SidebarStatusButton, compact ? 1 : 0);
+            Grid.SetColumn(SidebarStatusButton, compact ? 0 : 1);
+            SidebarStatusButton.Margin = compact ? new Thickness(0, 3, 0, 0) : new Thickness();
+            for (int column = 3; column < SwatchGrid.ColumnDefinitions.Count; column++)
+                SwatchGrid.ColumnDefinitions[column].Width = compact ? new GridLength(0) :
+                    column % 2 == 0 ? new GridLength(1, GridUnitType.Star) : new GridLength(8);
+            SwatchGrid.RowDefinitions[1].Height = new GridLength(compact ? 8 : 0);
+            Grid.SetColumn(SwatchLightSolid, compact ? 0 : 4);
+            Grid.SetColumn(SwatchDarkSolid, compact ? 2 : 6);
+            Grid.SetRow(SwatchLightSolid, compact ? 2 : 0);
+            Grid.SetRow(SwatchDarkSolid, compact ? 2 : 0);
+            IdleActions.Orientation = compact ? Orientation.Vertical : Orientation.Horizontal;
+            IdleActions.HorizontalAlignment = compact ? HorizontalAlignment.Right : HorizontalAlignment.Stretch;
+            HotkeyActions.Orientation = compact ? Orientation.Vertical : Orientation.Horizontal;
+            HotkeyActions.HorizontalAlignment = compact ? HorizontalAlignment.Right : HorizontalAlignment.Stretch;
+            LimitActions.Orientation = compact ? Orientation.Vertical : Orientation.Horizontal;
+            LimitActions.HorizontalAlignment = compact ? HorizontalAlignment.Right : HorizontalAlignment.Stretch;
+            if (compact)
+            {
+                HotkeyActions.Margin = new Thickness(0, 7, 0, 0);
+                LimitActions.Margin = new Thickness(0, 7, 0, 0);
+            }
+            else
+            {
+                HotkeyActions.Margin = new Thickness(0);
+                LimitActions.Margin = new Thickness(0);
+            }
         }
 
-        public void SetStatus(string ready, string source, string caption, string protection)
+        public void SetStatus(string ready, string protection, bool autoOffBlocked)
         {
             string status = (ready ?? "").Replace("✓ ", "");
             SidebarStatusText.Text = status;
             TopStatusTitle.Text = String.IsNullOrEmpty(status) ? T("屏幕已就绪", "Screen ready") : status;
-            TopStatusBadgeText.Text = T(Minutes + " 分钟自动关屏", "Auto off · " + Minutes + " min");
-            TopStatusSub.Text = T("显示器已匹配 · 唤醒后窗口不乱", "Display matched · Windows stay in place on wake");
-            bool success = status.IndexOf("已就绪", StringComparison.Ordinal) >= 0 || status.IndexOf("ready", StringComparison.OrdinalIgnoreCase) >= 0;
-            bool warning = status.IndexOf("检查", StringComparison.Ordinal) >= 0 || status.IndexOf("check", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                           status.IndexOf("需要", StringComparison.Ordinal) >= 0 || status.IndexOf("need", StringComparison.OrdinalIgnoreCase) >= 0;
-            Brush dotBrush = (Brush)FindResource(success ? "Success" : warning ? "Warning" : "Text3");
-            SidebarStatusDot.Fill = dotBrush;
-            TopStatusDot.Fill = dotBrush;
+            SidebarStatusText.ToolTip = status;
+            SidebarStatusDot.ToolTip = status;
+            TopStatusTitle.ToolTip = status;
+            displayProtection = protection ?? "";
+            this.autoOffBlocked = autoOffBlocked;
+            UpdateDisplaySummary();
         }
 
-        public void SetUpdate(string value, bool available, string phase = "", int percent = 0, bool canDownload = true)
+        public void SetUpdate(string value, bool available, string phase = "", int percent = 0, bool canDownload = true, bool upToDate = false)
         {
-            UpdateStatusText.Text = value ?? "";
-            UpdateStatusText.Visibility = String.IsNullOrEmpty(value) ? Visibility.Collapsed : Visibility.Visible;
+            latestUpdate = upToDate;
+            UpdateStatusText.Text = upToDate ? T("已是最新", "Up to date") : value ?? "";
+            UpdateStatusText.SetResourceReference(TextBlock.ForegroundProperty, upToDate ? "Success" : "Accent");
+            UpdateLatestDot.Visibility = upToDate ? Visibility.Visible : Visibility.Collapsed;
+            UpdateStatusText.Visibility = String.IsNullOrEmpty(UpdateStatusText.Text) ? Visibility.Collapsed : Visibility.Visible;
             bool transferring = phase == "downloading" || phase == "verifying";
             bool applying = phase == "applying";
-            UpdateButton.Content = phase == "ready" ? T("保存并重启更新", "Restart to update")
-                : transferring ? T("正在下载…", "Downloading…")
+            UpdateButton.Content = phase == "ready" ? T("保存并重启更新", "Save and restart to update")
+                : phase == "verifying" ? T("正在校验…", "Verifying…")
+                : phase == "downloading" ? T("正在下载…", "Downloading…")
+                : phase == "checking" ? T("正在检查…", "Checking…")
                 : applying ? T("正在准备…", "Preparing…")
-                : available ? (canDownload ? T("下载更新", "Download update") : T("手动下载", "Manual download"))
-                : T("检查更新", "Check updates");
+                : available ? (canDownload ? T("下载更新", "Download update") : T("手动下载", "Download manually"))
+                : FindResource("Str_BtnCheckUpdate");
             UpdateButton.IsEnabled = !transferring && !applying && phase != "checking";
             UpdateProgress.Visibility = transferring ? Visibility.Visible : Visibility.Collapsed;
             UpdateProgress.Value = Math.Max(0, Math.Min(100, percent));
             CancelUpdateButton.Visibility = transferring ? Visibility.Visible : Visibility.Collapsed;
-            ManualUpdateButton.Visibility = available && !transferring && !applying ? Visibility.Visible : Visibility.Collapsed;
+            ManualUpdateButton.Visibility = available && !transferring && !applying
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+        }
+
+
+        private void OnReleaseHistoryClick(object sender, RoutedEventArgs e)
+        {
+            if (releaseHistory == null) {
+                releaseHistory = ReleaseHistory.Read();
+                RenderReleaseHistory();
+            }
+            ReleaseHistoryCard.Visibility = ReleaseHistoryCard.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        private void RenderReleaseHistory()
+        {
+            if (releaseHistory == null) return;
+            var expanded = new HashSet<ReleaseHistoryEntry>(ReleaseVersions.Children.OfType<Expander>()
+                .Where(item => item.IsExpanded).Select(item => (ReleaseHistoryEntry)item.Tag));
+            bool firstRender = ReleaseVersions.Children.Count == 0;
+            ReleaseVersions.Children.Clear();
+            foreach (var release in releaseHistory) {
+                var title = new StackPanel();
+                title.Children.Add(ReleaseLine(release.Version + (release.Candidate ? T(" · 候选", " · Candidate") : ""), 13, true));
+                var summary = release.Sections.Select(section =>
+                    ReleaseSectionName(section.Kind) + " " + (english ? section.En.Length : section.Zh.Length) + T(" 项", ""));
+                title.Children.Add(ReleaseLine(String.Join(" · ", new[] { release.Date }.Concat(summary).Where(value => !String.IsNullOrEmpty(value))), 11.5));
+                var body = new StackPanel { Margin = new Thickness(23, 5, 0, 0) };
+                foreach (var section in release.Sections) {
+                    body.Children.Add(ReleaseLine(ReleaseSectionName(section.Kind), 12, true));
+                    foreach (string item in english ? section.En : section.Zh) {
+                        var bullet = ReleaseLine("•  " + item, 12);
+                        bullet.Margin = new Thickness(0, 3, 0, 4);
+                        body.Children.Add(bullet);
+                    }
+                }
+                ReleaseVersions.Children.Add(new Expander {
+                    Tag = release, Header = title, Content = body, Margin = new Thickness(0, 6, 0, 7),
+                    IsExpanded = firstRender ? ReleaseVersions.Children.Count == 0 : expanded.Contains(release)
+                });
+            }
+        }
+
+        private string ReleaseSectionName(string kind)
+        {
+            switch (kind) {
+                case "added": return T("新增", "Added");
+                case "improved": return T("改进", "Improved");
+                default: return T("修复", "Fixed");
+            }
+        }
+
+        private static TextBlock ReleaseLine(string value, double size, bool emphasized = false)
+        {
+            var line = new TextBlock { Text = value, FontSize = size, TextWrapping = TextWrapping.Wrap };
+            line.SetResourceReference(TextBlock.ForegroundProperty, emphasized ? "Text1" : "Text2");
+            if (emphasized) line.FontWeight = FontWeights.SemiBold;
+            return line;
         }
 
         public void SetError(string value)
@@ -436,29 +626,33 @@ namespace ScreenOffTray.SettingsUi
             ErrorBanner.Visibility = String.IsNullOrEmpty(value) ? Visibility.Collapsed : Visibility.Visible;
         }
 
-        public void SetValues(int minutes, string key, string lang, bool start, bool automatic, bool capped, int capMinutes, string theme)
+        public void SetValues(int minutes, string key, string lang, bool start, bool automatic, bool capped, int capMinutes, string theme, bool idleUpdateDownloads = false)
         {
             settingValues = true;
             try
             {
                 string normalizedTheme = ThemeMode.Normalize(theme);
+                minutes = NormalizeMinutes(minutes, 3);
+                capMinutes = NormalizeMinutes(capMinutes, 60);
                 MinutesInput.Text = minutes.ToString();
-                HotkeyInput.Text = key ?? "Ctrl + Alt + F10";
+                DisplayShortcut(key ?? HotkeyBinding.Default.DisplayText);
+                ShortcutEdited = false;
                 ChineseChoice.IsChecked = lang != "en";
                 EnglishChoice.IsChecked = lang == "en";
                 StartupSwitch.IsChecked = start;
                 UpdatesSwitch.IsChecked = automatic;
+                IdleUpdatesSwitch.IsChecked = idleUpdateDownloads;
                 ProtectionLimitSwitch.IsChecked = capped;
                 ProtectionMinutesInput.Text = capMinutes.ToString();
-                ProtectionMinutesInput.IsEnabled = capped;
                 ApplyTheme(ThemeMode.GetColor(normalizedTheme), ThemeMode.GetMaterial(normalizedTheme));
                 appliedValues = new AppliedSnapshot
                 {
                     Minutes = minutes,
-                    Shortcut = HotkeyInput.Text,
+                    Shortcut = Shortcut,
                     Language = lang == "en" ? "en" : "zh-CN",
                     Startup = start,
                     Updates = automatic,
+                    IdleUpdateDownloads = idleUpdateDownloads,
                     Cap = capped,
                     CapMinutes = capMinutes,
                     Theme = normalizedTheme
@@ -477,11 +671,12 @@ namespace ScreenOffTray.SettingsUi
         private bool IsDirty()
         {
             if (appliedValues == null) return false;
-            return appliedValues.Minutes != Minutes ||
+            return ShortcutEdited || appliedValues.Minutes != Minutes ||
                    !String.Equals(appliedValues.Shortcut, Shortcut, StringComparison.OrdinalIgnoreCase) ||
                    !String.Equals(appliedValues.Language, UiLanguage, StringComparison.OrdinalIgnoreCase) ||
                    appliedValues.Startup != Startup ||
                    appliedValues.Updates != Updates ||
+                   appliedValues.IdleUpdateDownloads != IdleUpdateDownloads ||
                    appliedValues.Cap != Cap ||
                    appliedValues.CapMinutes != ProtectionMinutes ||
                    !String.Equals(appliedValues.Theme, InterfaceTheme, StringComparison.OrdinalIgnoreCase);
@@ -494,15 +689,19 @@ namespace ScreenOffTray.SettingsUi
             FooterBar.Visibility = (dirty || viewBusy) && !migrationNeeded ? Visibility.Visible : Visibility.Collapsed;
             SaveButton.IsEnabled = dirty && !viewBusy && !migrationNeeded;
             CancelButton.IsEnabled = !viewBusy;
+            UpdateDisplaySummary();
         }
 
         private void ApplyBusy()
         {
-            GeneralPage.IsEnabled = !viewBusy && !migrationNeeded;
+            GeneralPage.IsEnabled = !viewBusy;
+            GeneralControls.IsEnabled = !migrationNeeded;
             PlaybackPage.IsEnabled = !viewBusy;
             AppearancePage.IsEnabled = !viewBusy;
             AboutPage.IsEnabled = !viewBusy;
+            UpdateDisplayActions();
             UpdateSourceButtons();
+            foreach (var row in whitelistRows) row.Remove.IsEnabled = !viewBusy && !listBusy;
             UpdateDirtyState();
         }
 
@@ -531,6 +730,7 @@ namespace ScreenOffTray.SettingsUi
             Brush accentSoft = (Brush)FindResource("AccentSoft");
             Brush stroke = (Brush)FindResource("Stroke");
             Brush text2 = (Brush)FindResource("Text2");
+            Brush selectedText = (Brush)FindResource("AccentSoftForeground");
             foreach (var btn in presets)
             {
                 if (btn == null) continue;
@@ -538,7 +738,7 @@ namespace ScreenOffTray.SettingsUi
                 bool active = val == current;
                 btn.Background = active ? accentSoft : Brushes.Transparent;
                 btn.BorderBrush = active ? accent : stroke;
-                btn.Foreground = active ? accent : text2;
+                btn.Foreground = active ? selectedText : text2;
                 btn.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
             }
         }
@@ -552,14 +752,35 @@ namespace ScreenOffTray.SettingsUi
 
         private void OnWindowKeyDown(object sender, KeyEventArgs e)
         {
-            if (e.Key == Key.Escape) { e.Handled = true; Close(); return; }
-            if (e.Key == Key.S && Keyboard.Modifiers.HasFlag(ModifierKeys.Control)) { OnSaveClick(sender, e); e.Handled = true; return; }
-            if (Keyboard.Modifiers.HasFlag(ModifierKeys.Alt) && e.Key >= Key.D1 && e.Key <= Key.D4)
+            if (CloseConfirmLayer.IsVisible)
             {
-                string[] pages = { "general", "playback", "appearance", "about" };
-                ShowPage(pages[e.Key - Key.D1]);
+                if (e.Key == Key.Escape) { HideCloseConfirmation(); e.Handled = true; }
+                return;
+            }
+            if (e.Key == Key.Escape)
+            {
+                e.Handled = true;
+                if (HotkeyInput.IsKeyboardFocusWithin) { MoveFocusFromHotkey(); return; }
+                Close();
+                return;
+            }
+            if (e.Key == Key.S && Keyboard.Modifiers.HasFlag(ModifierKeys.Control)) { OnSaveClick(sender, e); e.Handled = true; return; }
+            string page;
+            if (TryGetPageShortcut(e.Key, e.SystemKey, Keyboard.Modifiers, out page))
+            {
+                ShowPage(page);
                 e.Handled = true;
             }
+        }
+
+        internal static bool TryGetPageShortcut(Key key, Key systemKey, ModifierKeys modifiers, out string page)
+        {
+            page = null;
+            Key resolved = key == Key.System ? systemKey : key;
+            if (!modifiers.HasFlag(ModifierKeys.Alt) || resolved < Key.D1 || resolved > Key.D4) return false;
+            string[] pages = { "general", "playback", "appearance", "about" };
+            page = pages[resolved - Key.D1];
+            return true;
         }
 
         private void OnHeaderMouseDown(object sender, MouseButtonEventArgs e)
@@ -575,7 +796,9 @@ namespace ScreenOffTray.SettingsUi
 
         private void ShowPage(string page)
         {
-            currentPage = (page ?? "general").ToLowerInvariant();
+            string nextPage = (page ?? "general").ToLowerInvariant();
+            if (currentPage != nextPage) PageScroll.ScrollToTop();
+            currentPage = nextPage;
             GeneralPage.Visibility = currentPage == "general" ? Visibility.Visible : Visibility.Collapsed;
             PlaybackPage.Visibility = currentPage == "playback" ? Visibility.Visible : Visibility.Collapsed;
             AppearancePage.Visibility = currentPage == "appearance" ? Visibility.Visible : Visibility.Collapsed;
@@ -629,7 +852,7 @@ namespace ScreenOffTray.SettingsUi
 
         private void OnSwatchClick(object sender, RoutedEventArgs e)
         {
-            var btn = sender as Button;
+            var btn = sender as RadioButton;
             if (btn == null) return;
             string preset = btn.Tag as string;
             ApplyTheme(ThemeMode.GetColor(preset), ThemeMode.GetMaterial(preset));
@@ -669,7 +892,7 @@ namespace ScreenOffTray.SettingsUi
             {
                 backdropSource.CompositionTarget.BackgroundColor = UsesDesktopBackdrop
                     ? Colors.Transparent
-                    : ThemePalette.FallbackWindowColor(dark, solid);
+                    : highContrast ? SystemColors.WindowColor : ThemePalette.FallbackWindowColor(dark, solid);
             }
 
             ThemePalette.Apply(Resources, dark, solid, UsesDesktopBackdrop, highContrast);
@@ -690,6 +913,10 @@ namespace ScreenOffTray.SettingsUi
             SwatchDarkGlass.BorderBrush = (dark && !solid) ? accent : stroke;
             SwatchLightSolid.BorderBrush = (!dark && solid) ? accent : stroke;
             SwatchDarkSolid.BorderBrush = (dark && solid) ? accent : stroke;
+            SwatchLightGlass.IsChecked = !dark && !solid;
+            SwatchDarkGlass.IsChecked = dark && !solid;
+            SwatchLightSolid.IsChecked = !dark && solid;
+            SwatchDarkSolid.IsChecked = dark && solid;
         }
 
         private static bool IsSystemDark()
@@ -709,7 +936,8 @@ namespace ScreenOffTray.SettingsUi
         private void OnDisplaySettings(object sender, RoutedEventArgs e) { if (DisplaySettingsRequested != null) DisplaySettingsRequested(); }
         private void OnMigrationApply(object sender, RoutedEventArgs e)
         {
-            if (MigrationChoices.SelectedItem is int && MigrationRequested != null) MigrationRequested((int)MigrationChoices.SelectedItem);
+            if (MigrationApply.IsEnabled && MigrationChoices.SelectedItem is int && MigrationRequested != null)
+                MigrationRequested((int)MigrationChoices.SelectedItem);
         }
         private void OnCheckClick(object sender, RoutedEventArgs e) { if (((Button)sender).IsEnabled && RecheckRequested != null) RecheckRequested(); }
         private void OnRefreshPlayback(object sender, RoutedEventArgs e) { if (RefreshRequested != null) RefreshRequested(); }
@@ -721,16 +949,21 @@ namespace ScreenOffTray.SettingsUi
             string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "帮助.html");
             if (File.Exists(path)) Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
         }
-        private void OnSaveClick(object sender, RoutedEventArgs e) { if (SaveRequested != null) SaveRequested(); }
+        private void OnSaveClick(object sender, RoutedEventArgs e)
+        {
+            NormalizeMinuteInputs();
+            if (SaveButton.IsEnabled && SaveRequested != null) SaveRequested();
+        }
         private void OnDiscardClick(object sender, RoutedEventArgs e)
         {
             if (appliedValues != null)
             {
+                bool languageChanged = UiLanguage != appliedValues.Language;
                 SetValues(appliedValues.Minutes, appliedValues.Shortcut, appliedValues.Language, appliedValues.Startup,
-                    appliedValues.Updates, appliedValues.Cap, appliedValues.CapMinutes, appliedValues.Theme);
+                    appliedValues.Updates, appliedValues.Cap, appliedValues.CapMinutes, appliedValues.Theme, appliedValues.IdleUpdateDownloads);
                 ApplyLanguage(appliedValues.Language == "en");
-                ShortcutEdited = false;
                 SetError("");
+                if (languageChanged && LanguageRequested != null) LanguageRequested();
             }
         }
         private void OnCancelClick(object sender, RoutedEventArgs e) { Close(); }
@@ -746,13 +979,106 @@ namespace ScreenOffTray.SettingsUi
         {
             if (!MinutesInput.IsKeyboardFocusWithin && MinutesInput.Focus()) e.Handled = true;
         }
+        private void OnMinuteInputLostFocus(object sender, KeyboardFocusChangedEventArgs e) { NormalizeMinuteInputs(); }
+        private void OnMinuteInputPreviewKeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.Key != Key.Enter) return;
+            e.Handled = true;
+            NormalizeMinuteInputs();
+            Keyboard.ClearFocus();
+        }
         private void OnHotkeyGotFocus(object sender, KeyboardFocusChangedEventArgs e) { HotkeyInput.SelectAll(); }
-        private void OnHotkeyPreviewKeyDown(object sender, KeyEventArgs e) { e.Handled = true; }
+        private void OnHotkeyPreviewKeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.Key == Key.Escape) { e.Handled = true; MoveFocusFromHotkey(); return; }
+            if (e.Key != Key.Tab) e.Handled = true;
+        }
         private void OnResetHotkey(object sender, RoutedEventArgs e)
         {
-            HotkeyInput.Text = "Ctrl + Alt + F10";
+            DisplayShortcut(HotkeyBinding.Default.DisplayText);
             ShortcutEdited = true;
             UpdateDirtyState();
+        }
+
+        protected override void OnClosing(CancelEventArgs e)
+        {
+            if (!closeConfirmed && closeBlocked)
+            {
+                e.Cancel = true;
+                return;
+            }
+            if (!closeConfirmed && HasUnsavedChanges)
+            {
+                e.Cancel = true;
+                ShowCloseConfirmation();
+                return;
+            }
+            base.OnClosing(e);
+            if (e.Cancel) closeConfirmed = false;
+        }
+
+        private void DisplayShortcut(string shortcut)
+        {
+            HotkeyInput.Text = String.Join(" + ", shortcut.Split('+').Select(part => part.Trim()));
+        }
+
+        internal void CloseFromBackend()
+        {
+            closeConfirmed = true;
+            Close();
+        }
+
+        private void ShowCloseConfirmation()
+        {
+            CloseConfirmLayer.Visibility = Visibility.Visible;
+            ContinueEditingButton.Focus();
+        }
+
+        private void HideCloseConfirmation()
+        {
+            CloseConfirmLayer.Visibility = Visibility.Collapsed;
+            SaveButton.Focus();
+        }
+
+        private void OnContinueEditing(object sender, RoutedEventArgs e) { HideCloseConfirmation(); }
+
+        private void OnDiscardAndClose(object sender, RoutedEventArgs e)
+        {
+            if (closeBlocked || !CloseConfirmLayer.IsVisible) return;
+            if (appliedValues != null)
+            {
+                bool languageChanged = UiLanguage != appliedValues.Language;
+                SetValues(appliedValues.Minutes, appliedValues.Shortcut, appliedValues.Language, appliedValues.Startup,
+                    appliedValues.Updates, appliedValues.Cap, appliedValues.CapMinutes, appliedValues.Theme, appliedValues.IdleUpdateDownloads);
+                ApplyLanguage(appliedValues.Language == "en");
+                if (languageChanged && LanguageRequested != null) LanguageRequested();
+            }
+            closeConfirmed = true;
+            Close();
+        }
+
+        private void MoveFocusFromHotkey()
+        {
+            ResetHotkeyButton.Focus();
+            if (CaptureChanged != null) CaptureChanged(false);
+        }
+
+        private void NormalizeMinuteInputs()
+        {
+            settingValues = true;
+            try
+            {
+                MinutesInput.Text = Minutes.ToString();
+                ProtectionMinutesInput.Text = ProtectionMinutes.ToString();
+            }
+            finally { settingValues = false; }
+            UpdatePresetHighlight();
+            UpdateDirtyState();
+        }
+
+        private static int NormalizeMinutes(int value, int fallback)
+        {
+            return value >= 1 && value <= 1440 ? value : fallback;
         }
 
         private static T FindAncestor<T>(DependencyObject value) where T : DependencyObject

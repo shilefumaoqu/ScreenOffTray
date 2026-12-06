@@ -45,6 +45,19 @@ namespace ScreenOffTray.SettingsUi
             return !(value is int) || (int)value != 0;
         }
 
+        internal static bool CloakPopup(IntPtr window)
+        {
+            int enabled = 1;
+            DwmSetWindowAttribute(window, 3, ref enabled, sizeof(int)); // DWMWA_TRANSITIONS_FORCEDISABLED
+            return SetPopupCloak(window, true);
+        }
+
+        internal static bool SetPopupCloak(IntPtr window, bool cloak)
+        {
+            int value = cloak ? 1 : 0;
+            return DwmSetWindowAttribute(window, 13, ref value, sizeof(int)) >= 0; // DWMWA_CLOAK
+        }
+
         internal static void Clip(IntPtr window, double radius)
         {
             if (nativeCornersSupported)

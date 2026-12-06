@@ -26,6 +26,8 @@ namespace OledPrototype
         private readonly Stopwatch clock = Stopwatch.StartNew();
         private readonly PhysicalActivityClock physicalActivity;
         private uint physicalInputVersion;
+        private uint pressVersion;
+        private long lastFocusGesture = -1000;
         private readonly HashSet<int> swallowed = new HashSet<int>();
         private readonly HashSet<int> wakePairsObservedUp = new HashSet<int>();
         private readonly ExitNotifications exitNotifications = new ExitNotifications();
@@ -84,8 +86,7 @@ namespace OledPrototype
         private readonly Func<PlaybackProtectionState> automaticProtection;
         internal event Action Changed;
         internal event Action OffSceneRejected;
-        internal Func<bool> ShortcutInSettings;
-        internal Action<bool> ManualRequested;
+        internal Func<Action> PrepareShortcutRequest;
         internal Action PulseObserved;
         internal Action<InputKind,int,bool> PhysicalObserved;
         internal event Action<string> Problem;
@@ -210,6 +211,8 @@ namespace OledPrototype
         internal void RestartIdleCountdown() { flow.RestartIdle(clock.ElapsedMilliseconds); }
         internal uint PhysicalIdleMilliseconds { get { return physicalActivity.IdleMilliseconds; } }
         internal uint PhysicalInputVersion { get { return physicalInputVersion; } }
+        internal uint PressVersion { get { return pressVersion; } }
+        internal bool FocusGestureSettled { get { return clock.ElapsedMilliseconds - lastFocusGesture >= 250; } }
         internal bool VerifiedOff { get { return flow.Phase == SessionPhase.Off && offOutput.Armed; } }
         internal bool CanRecheckOffOutput { get { return VerifiedOff && !rescue && offOutput.WasExternal && !offOutput.CanWake(sceneVersion()); } }
         internal bool MultiScreenRecovery { get { return DisplayReadinessPolicy.IsMultiProfile(recoveryProfile); } }
@@ -910,11 +913,13 @@ namespace OledPrototype
             try { observer(reason); }
             catch (Exception ex) { Program.Log("automatic_protection_observer_failed: " + ex.Message); }
         }
-        private void ObservePhysicalActivity(InputKind kind, bool injected, int id = 0)
+        private void ObservePhysicalActivity(InputKind kind, bool injected, int id = 0, bool pairedRepeat = false)
         {
             // Reuse the existing physical/injected classification; observing the
             // idle clock never changes wake, swallow or pairing decisions.
             physicalActivity.Observe(injected);
+            if (kind == InputKind.ButtonDown || (kind == InputKind.KeyDown && id == 9)) lastFocusGesture = clock.ElapsedMilliseconds;
+            if (!pairedRepeat && (kind == InputKind.KeyDown || kind == InputKind.ButtonDown)) pressVersion = unchecked(pressVersion + 1);
             if (PhysicalObserved != null) { try { PhysicalObserved(kind,id,injected); } catch { } }
             if (!injected) physicalInputVersion = unchecked(physicalInputVersion + 1);
             PreparationAttempt attempt = preparation;
@@ -1101,7 +1106,8 @@ namespace OledPrototype
                     catch { /* UI observation must never affect input/session handling. */ }
                 }
                 hotkeyInput.Observe((int)e.vkCode, up, injected);
-                ObservePhysicalActivity(up ? InputKind.KeyUp : InputKind.KeyDown, injected, (int)e.vkCode);
+                bool pairedRepeat = !up && !injected && hotkeyInput.HeldShortcutKey == (int)e.vkCode;
+                ObservePhysicalActivity(up ? InputKind.KeyUp : InputKind.KeyDown, injected, (int)e.vkCode, pairedRepeat);
                 if (hotkeyInput.ConsumePairedShortcut((int)e.vkCode, up, injected)) {
                     wakePairsObservedUp.Remove((int)e.vkCode);
                     if (!up && flow.CanRecheckWakeRelease) flow.ObserveBlockedRepeat();
@@ -1110,10 +1116,11 @@ namespace OledPrototype
                 if (!injected && e.vkCode == Hotkey.Key) {
                     if (Supported && inputReady && !hotkeys.Changing && gate.CanStartHotkey(Hotkey.Key) &&
                         hotkeyInput.Matches(Hotkey, (int)e.vkCode, up, injected, CurrentModifiers())) {
-                        bool inSettings = ShortcutInSettings != null && ShortcutInSettings();
+                        Action request = PrepareShortcutRequest == null ? null : PrepareShortcutRequest();
                         wakePairsObservedUp.Remove((int)e.vkCode);
                         hotkeyInput.HoldShortcut((int)e.vkCode);
-                        BeginInvoke(new Action(delegate { if(ManualRequested!=null) ManualRequested(inSettings); })); return new IntPtr(1);
+                        if (request != null) BeginInvoke(request);
+                        return new IntPtr(1);
                     }
                 }
                 return Decide(up ? InputKind.KeyUp : InputKind.KeyDown, (int)e.vkCode, injected, keyboardHook, code, w, l);
