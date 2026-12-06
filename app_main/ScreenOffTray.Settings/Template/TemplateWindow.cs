@@ -216,7 +216,8 @@ namespace ScreenOffTray.SettingsUi
                         if (shown) Activate();
                         break;
                     case "displayReturned":
-                        if (!tray) RecoverSettingsSurface();
+                        if (recovering) recoveryQueued = true;
+                        else RecoverSettingsSurface();
                         break;
                     case "reconnected":
                         if (tray) { CloseNow(); break; }
@@ -553,6 +554,7 @@ namespace ScreenOffTray.SettingsUi
             } finally {
                 repainted = null;
                 recovering = false;
+                if (recoveryQueued) RecoverSettingsSurface();
             }
         }
 
