@@ -61,6 +61,8 @@
 
 升级沿用原目录并保留设置，安装器拒绝覆盖运行中的程序。日常使用无需管理员权限；安装器和主程序目前未签名，虚拟显示驱动保留上游签名。
 
+**用户数据。** 关屏时间、快捷键、外观和播放白名单保存在 `%LOCALAPPDATA%\ScreenOffTray` 子目录里的 `user.config`。日志和显示恢复快照位于 `%LOCALAPPDATA%\ScreenOffTray\运行记录`。手动升级时，请保留 `user.config` 及其所在目录。
+
 <a id="settings"></a>
 
 ## 配置说明
