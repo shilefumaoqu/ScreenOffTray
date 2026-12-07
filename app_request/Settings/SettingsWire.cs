@@ -24,6 +24,7 @@ namespace ScreenOffTray.SettingsTransport
         public string Name {get;set;}
         public bool Whitelisted {get;set;}
         public bool Protected {get;set;}
+        public bool PlaybackUnconfirmed {get;set;}
     }
     internal sealed class TrayView
     {

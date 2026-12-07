@@ -91,7 +91,7 @@ namespace OledPrototype
         internal Action<InputKind,int,bool> PhysicalObserved;
         internal event Action<string> Problem;
         internal event Action ExitReady;
-        internal event Action<AutoOffPauseReason> AutomaticProtectionObserved;
+        internal event Action<PlaybackProtectionState> AutomaticProtectionObserved;
         // Settings-only observation. A subscriber queues the key snapshot for its
         // focused capture box; it cannot change hook blocking or session decisions.
         internal event Action<int, uint, bool> SettingsKey;
@@ -342,7 +342,7 @@ namespace OledPrototype
             if (automatic) {
                 PlaybackProtectionState protection = PlaybackProtection.Read(automaticProtection);
                 displayRequired = protection.Blocked;
-                if (displayRequired) NotifyAutomaticProtection(protection.PauseReason);
+                if (displayRequired) NotifyAutomaticProtection(protection);
             }
             if (!flow.TryBegin(Supported && inputReady && !rescue, displayRequired, automatic)) return false;
             verifiedReturn = null;
@@ -444,7 +444,7 @@ namespace OledPrototype
                 if (automaticRequest) {
                     PlaybackProtectionState protection = PlaybackProtection.Read(automaticProtection);
                     if (protection.Blocked) {
-                        NotifyAutomaticProtection(protection.PauseReason);
+                        NotifyAutomaticProtection(protection);
                         throw new InvalidOperationException(AutoOffStatusText.Format(protection.PauseReason, 0, false) +
                             "，已取消自动关屏。 / " + AutoOffStatusText.Format(protection.PauseReason, 0, true) + "; automatic display off cancelled.");
                     }
@@ -906,11 +906,11 @@ namespace OledPrototype
             }
         }
 
-        private void NotifyAutomaticProtection(AutoOffPauseReason reason)
+        private void NotifyAutomaticProtection(PlaybackProtectionState protection)
         {
-            Action<AutoOffPauseReason> observer = AutomaticProtectionObserved;
+            Action<PlaybackProtectionState> observer = AutomaticProtectionObserved;
             if (observer == null) return;
-            try { observer(reason); }
+            try { observer(protection); }
             catch (Exception ex) { Program.Log("automatic_protection_observer_failed: " + ex.Message); }
         }
         private void ObservePhysicalActivity(InputKind kind, bool injected, int id = 0, bool pairedRepeat = false)

@@ -244,9 +244,21 @@ internal static class WpfSettingsLayoutTests
                 Check(summary.Text.Contains(english?"allowlist an app":"加入白名单后"),tag+" does not claim an unlisted playing app is protected");
                 window.SetSources(new[]{new PlayingSource{Path=paths[0],Name="Fixture player",Whitelisted=true,Protected=true}},true);
                 Check(summary.Text.Contains(english?"paused":"已暂缓"),tag+" reports a backend-confirmed protected app");
+                window.SetSources(new[]{new PlayingSource{Path=paths[0],Name="Fixture player",Whitelisted=true,Protected=true,PlaybackUnconfirmed=true}},true);
+                var playbackColumns=(Grid)((Border)Field<StackPanel>(window,"PlayingRows").Children[0]).Child;
+                var playbackText=(StackPanel)playbackColumns.Children[1];
+                Check(summary.Text.Contains(english?"unconfirmed":"发声状态待确认") && summary.Text.Contains(english?"paused":"已暂缓") &&
+                      ((TextBlock)playbackText.Children[1]).Text.Contains(english?"unconfirmed":"发声状态待确认"),
+                      tag+" refreshes unconfirmed playback in the row and protected summary");
                 window.SetSources(new[]{new PlayingSource{Path=paths[0],Name="Fixture player",Whitelisted=true,Protected=false}},true);
                 window.SetPlaybackState(false,true);
                 Check(summary.Text.Contains(english?"manually paused":"手动暂停"),tag+" distinguishes manual pause from an unlisted app");
+                window.SetSources(new[]{
+                    new PlayingSource{Path=paths[0],Name="Fixture allowlisted app",Whitelisted=true,PlaybackUnconfirmed=true},
+                    new PlayingSource{Path=paths[1],Name="Fixture playing app"}
+                },true);
+                Check(summary.Text==(english?"Auto off is manually paused":"自动关屏已被手动暂停"),
+                    tag+" manual pause does not attribute confirmed playback to an unconfirmed allowlisted app");
                 window.SetPlaybackState(true,false);
                 Check(summary.Text.Contains(english?"timeout reached":"已到超时兜底上限"),tag+" reports that the playback limit ended protection");
 
@@ -401,8 +413,8 @@ internal static class WpfSettingsLayoutTests
                 var firstRelease=(Expander)releaseList.Children[0];
                 var previousRelease=(Expander)releaseList.Children[1];
                 Check(releaseList.Children.Count>=16 && firstRelease.IsExpanded && !previousRelease.IsExpanded &&
-                    ((TextBlock)((StackPanel)firstRelease.Header).Children[0]).Text.Contains("0.3.3") &&
-                    ((TextBlock)((StackPanel)previousRelease.Header).Children[0]).Text.Contains("0.3.2"),tag+" history shows this version and preserves the previous release");
+                    ((TextBlock)((StackPanel)firstRelease.Header).Children[0]).Text.Contains("0.3.4") &&
+                    ((TextBlock)((StackPanel)previousRelease.Header).Children[0]).Text.Contains("0.3.3"),tag+" history shows this version and preserves the previous release");
                 previousRelease.IsExpanded=true;
                 Check(previousRelease.IsExpanded && ((StackPanel)previousRelease.Content).Children.Count>0,tag+" published release expands to an offline changelog");
                 history.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -482,7 +494,7 @@ internal static class WpfSettingsLayoutTests
                     const string edge=@"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe";
                     window.SetList(new[]{@"C:\Program Files\NetEase\CloudMusic\cloudmusic.exe",
                         @"C:\Program Files\DAUM\PotPlayer\PotPlayerMini64.exe",edge,@"C:\Program Files\VideoLAN\VLC\vlc.exe"});
-                    window.SetSources(new[]{new PlayingSource{Path=@"C:\Users\Me\AppData\Roaming\Spotify\Spotify.exe",Name="Spotify"},
+                    window.SetSources(new[]{new PlayingSource{Path=@"C:\Fixture\AppData\Roaming\Spotify\Spotify.exe",Name="Spotify"},
                         new PlayingSource{Path=edge,Name="Microsoft Edge",Whitelisted=true,Protected=true}},true);
                     window.SetPlaybackState(false,false);
                     ShowPage(window,"playback");

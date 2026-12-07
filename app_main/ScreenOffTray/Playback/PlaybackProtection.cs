@@ -13,22 +13,36 @@ namespace ScreenOffTray.Playback
                 return new PlaybackProtectionState(AutoOffPauseReason.PlaybackSettingsUnknown, false, null);
             if (audio == null || !audio.Known)
                 return new PlaybackProtectionState(AutoOffPauseReason.AudioUnknown, false, null);
-            string[] paths = options == null ? new string[0] : options.WhitelistPaths;
-            if (audio.Sources != null && paths != null)
-                foreach (AudioSource source in audio.Sources) {
-                    if (source == null) continue;
-                    string path = ExeIdentity.Normalize(source.ExePath);
-                    if (path == null) continue;
-                    foreach (string allowed in paths) {
-                        if (!String.Equals(path, allowed, StringComparison.OrdinalIgnoreCase)) continue;
-                        int minutes = options.PlaybackLimitMinutes;
-                        if (minutes < 1 || minutes > 1440) minutes = 60;
-                        bool limit = options.PlaybackLimitEnabled && physicalIdle >= (uint)minutes * 60000U;
-                        return new PlaybackProtectionState(limit ? AutoOffPauseReason.None : AutoOffPauseReason.Playback,
-                            limit, source.DisplayName);
-                    }
+            string[] paths = options.WhitelistPaths;
+            if (paths == null || paths.Length == 0) return default(PlaybackProtectionState);
+
+            int minutes = options.PlaybackLimitMinutes;
+            if (minutes < 1 || minutes > 1440) minutes = 60;
+            bool limit = options.PlaybackLimitEnabled && physicalIdle >= (uint)minutes * 60000U;
+            AudioSource selected = null;
+            bool selectedIsPending = false;
+            foreach (AudioSource source in audio.Sources ?? new AudioSource[0])
+            {
+                if (source == null) continue;
+                string path = ExeIdentity.Normalize(source.ExePath);
+                if (path == null || !Array.Exists(paths, allowed =>
+                    String.Equals(path, allowed, StringComparison.OrdinalIgnoreCase))) continue;
+
+                bool pending = source.Evidence == AudioPlaybackEvidence.Unconfirmed && audio.IsTransientRecheck(source);
+                if (selected == null || source.Evidence == AudioPlaybackEvidence.Signal || (selectedIsPending && !pending))
+                {
+                    selected = source;
+                    selectedIsPending = pending;
                 }
-            return new PlaybackProtectionState(AutoOffPauseReason.None, false, null);
+                if (source.Evidence == AudioPlaybackEvidence.Signal) break;
+            }
+            if (selected != null)
+                return new PlaybackProtectionState(limit ? AutoOffPauseReason.None : AutoOffPauseReason.Playback,
+                    limit, selected.DisplayName, selected.Evidence != AudioPlaybackEvidence.Signal, !limit && selectedIsPending);
+            if (audio.IsRecheckingSessions && !limit)
+                return new PlaybackProtectionState(AutoOffPauseReason.Playback, false, null,
+                    playbackUnconfirmed: true, recheckingAudio: true);
+            return default(PlaybackProtectionState);
         }
 
         // The session consults this at both automatic boundaries; a missing or

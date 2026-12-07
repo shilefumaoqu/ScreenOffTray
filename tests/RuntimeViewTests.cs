@@ -49,11 +49,13 @@ namespace ScreenOffTray.Tests
                 Set(session, "hotkeys", new HotkeyRegistration(new Registrar(), HotkeyBinding.Default));
                 Set(session, "displayReady", new Func<bool>(() => setup.IsReady));
                 int requested = 0;
-                // Stand in for playback starting between the timer tick and the session:
+                int pendingVetoes = 0;
+                session.AutomaticProtectionObserved += state => { if (state.RecheckingAudio) pendingVetoes++; };
+                // Stand in for a notification between the timer tick and the session:
                 // the real automatic session entry is reached, then stops before native work.
                 Set(session, "automaticProtection", new Func<PlaybackProtectionState>(() => {
                     requested++;
-                    return new PlaybackProtectionState(AutoOffPauseReason.Playback, false, "Player");
+                    return new PlaybackProtectionState(AutoOffPauseReason.Playback, false, "Player", true, true);
                 }));
                 Set(tray, "_session", session);
                 Set(tray, "_setup", setup);
@@ -77,7 +79,8 @@ namespace ScreenOffTray.Tests
                 typeof(TrayApplicationContext).GetMethod("PollDisplayRetry", Fields).Invoke(tray, null);
                 Check(!retry.Pending && requested == 0, "a pending retry from a previous layout is cancelled on a verified multi-screen layout");
                 poll();
-                Check(requested == 1 && !session.IsBusy, "verified two-screen idle reaches automatic session entry at one minute and honors a late playback veto");
+                Check(requested == 1 && pendingVetoes == 1 && !session.IsBusy,
+                    "automatic session entry vetoes a late audio recheck and returns the same pending verdict");
                 Set(tray, "_paused", true);
                 poll();
                 Set(tray, "_paused", false);
@@ -132,6 +135,63 @@ namespace ScreenOffTray.Tests
             }
         }
 
+        private static void CheckPlaybackEvidenceAndCountdown()
+        {
+            var clock = new Clock();
+            var countdown = new AutoOffTiming(() => clock.Now);
+            var quietApp = new AudioSource {
+                ExePath = @"C:\Fixture\quiet.exe", DisplayName = "Quiet app",
+                Evidence = AudioPlaybackEvidence.Unconfirmed
+            };
+            var playingApp = new AudioSource {
+                ExePath = @"C:\Fixture\playing.exe", DisplayName = "Playing app",
+                Evidence = AudioPlaybackEvidence.Signal
+            };
+            var options = new PlaybackOptions { WhitelistPaths = new[] { quietApp.ExePath } };
+            var audio = new AudioSnapshot { Known = true, Sources = new[] { quietApp, playingApp } };
+            var pending = countdown.EvaluatePlayback(60000, PlaybackProtection.Classify(audio, options, 60000, false));
+            Check(pending.Blocked && pending.PlaybackUnconfirmed &&
+                AutoOffStatusText.Format(pending, 1, true).Contains("Sound unconfirmed"),
+                "an allowlisted source with unconfirmed sound preserves protection and reports uncertainty");
+
+            quietApp.Evidence = AudioPlaybackEvidence.MediaPlaying;
+            var reportedPlaying = PlaybackProtection.Classify(audio, options, 60000, false);
+            Check(reportedPlaying.Blocked && reportedPlaying.PlaybackUnconfirmed,
+                "a player report retains protection without confirming that audio has a signal");
+
+            clock.Now = 5000;
+            // The confirmed-silent source has been filtered out of the monitor's snapshot.
+            audio.Sources = new[] { playingApp };
+            var released = countdown.EvaluatePlayback(65000, PlaybackProtection.Classify(audio, options, 65000, false));
+            Check(!released.Blocked && released.IdleMilliseconds == 0,
+                "removing the silent allowlisted source restarts idle time while unlisted audio remains");
+            clock.Now += 1000;
+            var later = countdown.EvaluatePlayback(66000, PlaybackProtection.Classify(audio, options, 66000, false));
+            Check(!later.Blocked && later.IdleMilliseconds == 1000, "the new idle countdown advances normally");
+
+            quietApp.Evidence = AudioPlaybackEvidence.Signal;
+            audio.Sources = new[] { quietApp, playingApp };
+            var resumed = countdown.EvaluatePlayback(66000, PlaybackProtection.Classify(audio, options, 66000, false));
+            Check(resumed.Blocked && !resumed.PlaybackUnconfirmed && resumed.IdleMilliseconds == 0,
+                "an allowlisted source regains protection when audio resumes");
+
+            options.WhitelistPaths = new[] { quietApp.ExePath, playingApp.ExePath };
+            quietApp.Evidence = AudioPlaybackEvidence.Unconfirmed;
+            var preferred = PlaybackProtection.Classify(audio, options, 66000, false);
+            Check(preferred.Blocked && preferred.SourceName == playingApp.DisplayName && !preferred.PlaybackUnconfirmed,
+                "a later allowlisted signal takes precedence over an earlier unconfirmed source");
+            clock.Now += 15000;
+            audio.Sources = new[] { playingApp };
+            var oneStillPlaying = countdown.EvaluatePlayback(81000, PlaybackProtection.Classify(audio, options, 81000, false));
+            Check(oneStillPlaying.Blocked && oneStillPlaying.IdleMilliseconds == 0,
+                "stopping one of two allowlisted sources does not release protection");
+            clock.Now += 15000;
+            audio.Sources = new AudioSource[0];
+            var bothStopped = countdown.EvaluatePlayback(96000, PlaybackProtection.Classify(audio, options, 96000, false));
+            Check(!bothStopped.Blocked && bothStopped.IdleMilliseconds == 0,
+                "the last allowlisted source leaving starts a fresh countdown");
+        }
+
         private static void CheckTrayStatus()
         {
             Check(TrayApplicationContext.GetTrayStatus(true, false, AutoOffPauseReason.None) == TrayStatus.Ready,
@@ -144,11 +204,59 @@ namespace ScreenOffTray.Tests
                 "display check failures still use warning color");
         }
 
+        private static void CheckAudioRecheckCountdown()
+        {
+            var clock = new Clock();
+            var countdown = new AutoOffTiming(() => clock.Now);
+            var source = new AudioSource { ExePath = @"C:\Fixture\quiet.exe", DisplayName = "Quiet app", IsTransientRecheck = true };
+            var audible = new AudioSource { ExePath = @"C:\Fixture\other.exe", DisplayName = "Other app", Evidence = AudioPlaybackEvidence.Signal };
+            var options = new PlaybackOptions { WhitelistPaths = new[] { source.ExePath, audible.ExePath } };
+            var fallback = new AudioSnapshot { Known = true, IsRecheckingSessions = true, Sources = new[] { source } };
+            var pending = PlaybackProtection.Classify(fallback, options, 10000, false);
+            var clear = PlaybackProtection.Classify(new AudioSnapshot { Known = true }, options, 10000, false);
+            clock.Now = 4000;
+            Check(pending.RecheckingAudio && countdown.EvaluatePlayback(10000, pending).Blocked,
+                "an unattributed audio notification still vetoes screen-off");
+            var unlistedRevoked = new AudioSource {
+                ExePath = @"C:\Fixture\unlisted.exe", DisplayName = "Unlisted app", IsLocallyInvalidated = true
+            };
+            fallback.Sources = new[] { unlistedRevoked, source };
+            Check(PlaybackProtection.Classify(fallback, options, 10000, false).RecheckingAudio,
+                "a revoked unlisted source does not turn a pending allowlisted recheck into a permanent block");
+            clock.Now += 300;
+            Check(countdown.EvaluatePlayback(10000, clear).IdleMilliseconds == 4000,
+                "rechecking an unrelated notification preserves the elapsed countdown");
+
+            clock.Now += 1000;
+            countdown.EvaluatePlayback(10000, pending);
+            fallback.Sources = new[] { source, audible };
+            var signal = PlaybackProtection.Classify(fallback, options, 10000, false);
+            Check(signal.Blocked && !signal.RecheckingAudio && !signal.PlaybackUnconfirmed,
+                "a confirmed allowlisted signal wins over another pending source");
+            clock.Now += 300;
+            countdown.EvaluatePlayback(10000, signal);
+            clock.Now += 300;
+            Check(countdown.EvaluatePlayback(10000, clear).IdleMilliseconds == 0,
+                "real playback during the recheck requires a fresh idle countdown");
+
+            clock.Now += 4000;
+            countdown.EvaluatePlayback(10000, pending);
+            clock.Now += 300;
+            var failed = PlaybackProtection.Classify(AudioSnapshot.Unknown("fixture timeout"), options, 10000, false);
+            Check(countdown.EvaluatePlayback(10000, failed).PauseReason == AutoOffPauseReason.AudioUnknown,
+                "a read timeout remains a regular protection pause");
+            clock.Now += 300;
+            Check(countdown.EvaluatePlayback(10000, clear).IdleMilliseconds == 0,
+                "recovery after a failed read requires a fresh countdown");
+        }
+
         private static int Main()
         {
             OledSession session=null;
             try {
                 CheckTrayStatus();
+                CheckPlaybackEvidenceAndCountdown();
+                CheckAudioRecheckCountdown();
                 CheckMultiScreenIdleTimer();
                 session=(OledSession)FormatterServices.GetUninitializedObject(typeof(OledSession));
                 Set(session,"flow",new SessionFlow());Set(session,"hotkeys",new HotkeyRegistration(new Registrar(),HotkeyBinding.Default));
@@ -162,7 +270,7 @@ namespace ScreenOffTray.Tests
                 using(var updates=new UpdateChecker("",new Version("0.1.9.11"),new Http(),TimeSpan.FromSeconds(2),4096)) {
                     Set(setup,"ready",true);
                     var options=new PlaybackOptions{WhitelistPaths=new[]{@"C:\Fixture\player.exe"}};
-                    var audio=new AudioSnapshot{Known=true,Sources=new[]{new AudioSource{ExePath=options.WhitelistPaths[0],DisplayName="Player A"}}};
+                    var audio=new AudioSnapshot{Known=true,Sources=new[]{new AudioSource{ExePath=options.WhitelistPaths[0],DisplayName="Player A",Evidence=AudioPlaybackEvidence.Signal}}};
                     var timing=new AutoOffTimingResult(45000,new PlaybackProtectionState(AutoOffPauseReason.Playback,false,"Player A"));
                     Set(root,"_session",session);Set(root,"_setup",setup);Set(root,"_updates",updates);Set(root,"_migrationDone",true);Set(root,"_text",new UiText("zh-CN"));Set(root,"_timeoutMinutes",3);Set(root,"_playbackOptions",options);Set(root,"_snapshotVersion",51L);
                     Set(root,"_startupEnabled",true);
@@ -188,15 +296,26 @@ namespace ScreenOffTray.Tests
                     Set(root,"_snapshotVersion",51L);
                     Set(root,"_runtimeSnapshot",new RuntimeSnapshot(51,"test",true,false,false,audio,options,timing,45000,""));
                     audio.Sources[0].DisplayName="producer changed";
+                    audio.Sources[0].Evidence=AudioPlaybackEvidence.Unconfirmed;
                     var export=typeof(TrayApplicationContext).GetMethod("CreateUiState",Fields);
                     var state=(ViewState)export.Invoke(root,null);
                     Check(state.Applied.Startup,"verified startup value is preserved in initial UI draft");
-                    Check(state.Version==51 && state.AutoOffBlocked && state.Sources[0].Name=="Player A" && state.Sources[0].Whitelisted && state.Sources[0].Protected,"export uses one published audio version and backend-confirmed protection");
+                    Check(state.Version==51 && state.AutoOffBlocked && state.Sources[0].Name=="Player A" && state.Sources[0].Whitelisted && state.Sources[0].Protected && !state.Sources[0].PlaybackUnconfirmed,
+                        "export uses one published audio version, including playback evidence and protection");
                     Check(state.ProtectionEn.Contains("Player A") && !state.ProtectionEn.Contains("producer changed"),"playback reason matches displayed source sample");
                     state.Whitelist[0]="mutated";state.Sources[0].Name="mutated";state.Applied.Minutes=100;
                     var again=(ViewState)export.Invoke(root,null);
                     Check(again.Whitelist[0]==options.WhitelistPaths[0] && again.Sources[0].Name=="Player A" && again.Applied.Minutes==3,"export mutations cannot change applied owner state");
                     Check(again.Ready && again.UpdateEn.Contains("not configured"),"display readiness and blank update source are explicit");
+                    var signalSnapshot = snapshotField.GetValue(root);
+                    audio.Sources[0].DisplayName = "Player A";
+                    audio.Sources[0].Evidence = AudioPlaybackEvidence.MediaPlaying;
+                    var mediaOnly = new AutoOffTimingResult(0, PlaybackProtection.Classify(audio, options, 45000, false));
+                    Set(root,"_runtimeSnapshot",new RuntimeSnapshot(51,"test",true,false,false,audio,options,mediaOnly,45000,""));
+                    var mediaView = (ViewState)export.Invoke(root,null);
+                    Check(mediaView.AutoOffBlocked && mediaView.Sources[0].PlaybackUnconfirmed && mediaView.ProtectionEn.Contains("Sound unconfirmed"),
+                        "settings and countdown both show that system playback has yet to be confirmed by audio");
+                    snapshotField.SetValue(root, signalSnapshot);
                     Set(root,"_autoUpdatesEnabled",true);
                     var queueIdleDownload=typeof(TrayApplicationContext).GetMethod("HasQueuedIdleUpdate",Fields);
                     var startIdleDownload=typeof(TrayApplicationContext).GetMethod("CanUseIdleUpdateWindow",Fields);
@@ -513,8 +632,15 @@ namespace ScreenOffTray.Tests
                         Set(root,"_settingsHost",first);
                         schedule.Invoke(root,new object[]{7u});
                         Check(retry.Pending,"an existing Settings editor permits automatic retry countdown");
-                        Check(TrayMenu.IsMenuClick(MouseButtons.Right) && !TrayMenu.IsMenuClick(MouseButtons.Left),
-                            "only right-click opens the tray menu");
+                        var trayAudio = new AudioSnapshot { Known = true, Sources = new[] {
+                            new AudioSource { ExePath = @"C:\Fixture\Live.exe", DisplayName = "Live", Evidence = AudioPlaybackEvidence.Signal },
+                            new AudioSource { ExePath = @"C:\Fixture\Pending.exe", Evidence = AudioPlaybackEvidence.Unconfirmed },
+                            new AudioSource { ExePath = @"C:\Fixture\Silent.exe", DisplayName = "Silent", Evidence = AudioPlaybackEvidence.Silent }
+                        } };
+                        Check(TrayApplicationContext.DescribeTrayPlayback(trayAudio, new UiText("en")) == "Playback activity · Live, Pending (unconfirmed)",
+                            "the tray displays live and unconfirmed sources without declaring quiet audio");
+                        Check(TrayApplicationContext.DescribeTrayPlayback(AudioSnapshot.Unknown("fixture"), new UiText("zh-CN")) == "",
+                            "unknown audio does not add an empty tray row");
                         Check(TrayMenu.IsSettingsDoubleClick(MouseButtons.Left) && !TrayMenu.IsSettingsDoubleClick(MouseButtons.Right),
                             "only left double-click opens Settings");
                         var replies=(System.Collections.Generic.Queue<Packet>)typeof(SettingsPipeHost).GetField("replies",Fields).GetValue(first);

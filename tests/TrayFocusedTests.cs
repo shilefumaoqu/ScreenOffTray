@@ -61,7 +61,32 @@ internal static class TrayFocusedTests
                 Check(menu.QuickAllow.Available, "allowlist action available with a fallback icon");
                 menu.SetDetails("", "", 0, 10, TrayStatus.Ready, true, null, null, false);
                 Check(!menu.QuickAllow.Available, "old row hidden");
+                var playback = Field<ToolStripLabel>(menu, "playback");
+                Check(!playback.Available, "no empty playback row");
+                string activity = english ? "Playback activity · Cloudy, Chrome" : "播放活动 · Cloudy、Chrome";
+                menu.SetDetails("", "", 0, 10, TrayStatus.Ready, false, null, null, false, activity);
+                Check(playback.Available && playback.AccessibleName == activity && !menu.QuickAllow.Available,
+                    "reading playback is independent of editing the allowlist");
+                menu.SetDetails("", "", 0, 10, TrayStatus.Ready, true, "Cloudy", null, false, activity);
+                Size editableSize = menu.Menu.GetPreferredSize(Size.Empty);
+                string allowText = menu.QuickAllow.Text;
+                Check(menu.QuickAllow.Available && menu.QuickAllow.Enabled, "quick allow can be used with settings closed");
+                menu.SetDetails("", "", 0, 10, TrayStatus.Ready, false, "Cloudy", null, false, activity);
+                Check(menu.QuickAllow.Available && !menu.QuickAllow.Enabled && menu.QuickAllow.Text == allowText &&
+                    menu.Menu.GetPreferredSize(Size.Empty) == editableSize,
+                    "opening settings preserves the quick-allow row and menu size while disabling writes");
+                menu.SetDetails("", "", 0, 10, TrayStatus.Ready, true, "Cloudy", null, false, activity);
+                Check(menu.QuickAllow.Available && menu.QuickAllow.Enabled, "closing settings re-enables the same row");
+                menu.SetDetails("", "", 0, 10, TrayStatus.Ready, false, null, null, false);
+                Check(!playback.Available, "playback row disappears when there are no sources");
             }
+        }
+        using (var notifyIcon = new NotifyIcon()) {
+            using (var menu = TrayMenu.Create(new UiText("en"), () => {}, () => {}, () => {}, () => {}, n => {}, () => {})) {
+                menu.Attach(notifyIcon, () => {});
+                Check(Object.ReferenceEquals(notifyIcon.ContextMenuStrip, menu.Menu), "Windows owns the right-click popup");
+            }
+            Check(notifyIcon.ContextMenuStrip == null, "disposing the popup removes its tray attachment");
         }
         using (var started = new ManualResetEvent(false))
         using (var release = new ManualResetEvent(false))
@@ -93,6 +118,6 @@ internal static class TrayFocusedTests
             var renewed = (ApplicationIconCache)field.GetValue(menu);
             Check(!Object.ReferenceEquals(renewed, cache) && !renewed.IsFull, "closing a menu with a full cache lets new icons load");
         }
-        Console.WriteLine("132 bilingual tray layout cases, asynchronous cache with renewal, and real executable icon passed");
+        Console.WriteLine("132 bilingual tray layout cases, playback and popup attachment checks, and asynchronous icon cache passed");
     }
 }

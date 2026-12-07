@@ -25,6 +25,7 @@ namespace ScreenOffTray.SettingsUi
     internal sealed class TemplateWindow : Window
     {
         private const string DocumentUri = "https://screenofftray.invalid/ui";
+        private const int SettingsCompositorTimeoutMilliseconds = 2200;
         private readonly SettingsClient client;
         private readonly bool tray;
         private readonly int anchorX, anchorY;
@@ -100,7 +101,7 @@ namespace ScreenOffTray.SettingsUi
                 browserLanguage = language;
                 browserProfile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                     "ScreenOffTray", "WebView2");
-                var start = InitializeBrowser(browserProfile, browserLanguage);
+                var start = InitializeBrowser(browserProfile, browserLanguage, !tray);
                 if (await Task.WhenAny(start, Task.Delay(8000)) != start) { CloseNow(); return false; }
                 await start;
                 if (closed) return false;
@@ -123,14 +124,20 @@ namespace ScreenOffTray.SettingsUi
         private static WebView2CompositionControl CreateBrowserControl()
         { return new WebView2CompositionControl { DefaultBackgroundColor = System.Drawing.Color.Transparent }; }
 
-        private async Task InitializeBrowser(string profile, string language)
+        private async Task InitializeBrowser(string profile, string language, bool startingSettings = false)
         {
             var control = web;
             var documentLoaded = loaded;
             var options = new CoreWebView2EnvironmentOptions { AllowSingleSignOnUsingOSPrimaryAccount = false };
             var environment = await CoreWebView2Environment.CreateAsync(null, profile, options);
             if (closed || web != control) return;
-            await control.EnsureCoreWebView2Async(environment);
+            Task compositor = control.EnsureCoreWebView2Async(environment);
+            // A rapid reopen can wait for the previous composition controller even after its window closes.
+            if (startingSettings && await Task.WhenAny(compositor, Task.Delay(SettingsCompositorTimeoutMilliseconds)) != compositor) {
+                ObserveLateCompositorFailure(compositor);
+                throw new TimeoutException("Settings composition controller did not become ready");
+            }
+            await compositor;
             if (closed || web != control) return;
             var browser = control.CoreWebView2;
             browser.Settings.AreDefaultContextMenusEnabled = false;
@@ -185,6 +192,12 @@ namespace ScreenOffTray.SettingsUi
         {
             using (var stream = typeof(TemplateWindow).Assembly.GetManifestResourceStream("ScreenOffTray.Template." + name))
             using (var reader = new StreamReader(stream)) return reader.ReadToEnd();
+        }
+
+        private static void ObserveLateCompositorFailure(Task compositor)
+        {
+            compositor.ContinueWith(failed => failed.Exception.Handle(error => true),
+                System.Threading.CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
         }
 
         private void Receive(Packet packet)
