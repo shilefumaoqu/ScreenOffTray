@@ -383,6 +383,10 @@ namespace ScreenOffTray.SettingsUi
                     string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "帮助.html");
                     if (File.Exists(path)) Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
                     return;
+                case "repo":
+                    try { Process.Start(new ProcessStartInfo("https://github.com/shilefumaoqu/ScreenOffTray") { UseShellExecute = true }); }
+                    catch (Exception) { }
+                    return;
                 case "capture":
                     capture = message.value is bool && (bool)message.value;
                     client.Notify(new Packet { Kind = "capture", Flag = capture });

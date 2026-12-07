@@ -24,6 +24,10 @@
       i18n["zh-CN"].sub_idle_updates = "空闲时后台下载并校验，安装前仍需确认";
       i18n["zh-CN"].about_tagline = "屏幕熄屏与防烧屏，后台任务照常运行";
       i18n["en"].about_tagline = "Monitor off & OLED guard, background tasks keep running";
+      i18n["zh-CN"].repo_t = "项目主页";
+      i18n["zh-CN"].repo_s = "github.com/shilefumaoqu/ScreenOffTray";
+      i18n["en"].repo_t = "Project homepage";
+      i18n["en"].repo_s = "github.com/shilefumaoqu/ScreenOffTray";
       const idleUpdatesRow = !tray && $("swIdleUpdates") ? $("swIdleUpdates").closest(".row") : null;
       if (idleUpdatesRow) idleUpdatesRow.classList.add("sub-row");
       let aboutTagline = $("aboutTagline");
@@ -33,6 +37,29 @@
         aboutTagline.className = "about-tagline";
         aboutTagline.dataset.i18n = "about_tagline";
         $("updateStatusLine").parentNode.insertBefore(aboutTagline, $("updateStatusLine"));
+      }
+      if (!tray && !$("btnOpenRepo") && $("btnOpenHelp")) {
+        const helpRow = $("btnOpenHelp").closest(".row");
+        if (helpRow && helpRow.parentNode) {
+          const repoRow = document.createElement("div");
+          repoRow.className = "row";
+          const repoInfo = document.createElement("div");
+          repoInfo.className = "row-info";
+          const repoTitle = document.createElement("div");
+          repoTitle.className = "row-title";
+          repoTitle.dataset.i18n = "repo_t";
+          const repoSub = document.createElement("div");
+          repoSub.className = "row-sub";
+          repoSub.dataset.i18n = "repo_s";
+          repoInfo.append(repoTitle, repoSub);
+          const repoBtn = document.createElement("button");
+          repoBtn.className = "link-btn";
+          repoBtn.id = "btnOpenRepo";
+          repoBtn.type = "button";
+          repoBtn.dataset.i18n = "btn_open";
+          repoRow.append(repoInfo, repoBtn);
+          helpRow.parentNode.appendChild(repoRow);
+        }
       }
 
       function renderTheme(value) {
@@ -366,7 +393,7 @@
           else send("update");
         };
         for (const [id, action] of [["btnRecheck", "recheck"], ["sidebarCheckBtn", "recheck"],
-            ["btnDisplaySettings", "displaySettings"], ["btnRefreshPlaying", "refresh"], ["btnOpenHelp", "help"],
+            ["btnDisplaySettings", "displaySettings"], ["btnRefreshPlaying", "refresh"], ["btnOpenHelp", "help"], ["btnOpenRepo", "repo"],
             ["updateCancel", "cancelUpdate"], ["updateManual", "manualUpdate"], ["btnWinMin", "minimize"]])
           $(id).onclick = () => send(action);
         $("btnOneClickFix").onclick = () => send("prepare", String(live.ModePreparationId));
