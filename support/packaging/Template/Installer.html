@@ -1,0 +1,499 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ScreenOffTray 安装程序</title>
+  <!-- APP_STYLE -->
+  <style>
+    :root {
+      --font-sans: "MiSans VF", "PingFang SC", "Microsoft YaHei UI", "Segoe UI Variable Text", system-ui, sans-serif;
+      --font-mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+
+      /* Light Frosted Acrylic */
+      --bg-desktop:
+        radial-gradient(circle at 20% 20%, #C8DBFF 0%, rgba(200, 219, 255, 0) 46%),
+        radial-gradient(circle at 82% 78%, #D4E0F7 0%, rgba(212, 224, 247, 0) 50%),
+        linear-gradient(135deg, #E8EEF9 0%, #F4F7FC 52%, #E3EAF7 100%);
+
+      --card-bg: rgba(255, 255, 255, 0.78);
+      --card-border: rgba(255, 255, 255, 0.92);
+      --card-outer-ring: rgba(15, 23, 42, 0.08);
+      --card-shadow:
+        0 32px 72px -18px rgba(24, 42, 82, 0.24),
+        0 8px 20px -6px rgba(24, 42, 82, 0.08),
+        inset 0 1px 0 rgba(255, 255, 255, 0.95);
+
+      --pill-bg: rgba(15, 23, 42, 0.038);
+      --pill-hover: rgba(15, 23, 42, 0.065);
+      --pill-border: rgba(15, 23, 42, 0.075);
+
+      --text-1: #0F1218;
+      --text-2: #555D6D;
+      --text-3: #8B93A3;
+
+      --accent: #3B66D4;
+      --accent-2: #527CE8;
+      --accent-shadow: rgba(59, 102, 212, 0.38);
+      --accent-glow: rgba(91, 134, 245, 0.28);
+      --accent-fg: #FFFFFF;
+
+      --success: #1F9D55;
+      --success-glow: rgba(31, 157, 85, 0.24);
+      --warning: #D97706;
+      --warning-glow: rgba(217, 119, 6, 0.24);
+    }
+
+    [data-theme="dark"] {
+      --bg-desktop:
+        radial-gradient(circle at 22% 18%, #213054 0%, rgba(33, 48, 84, 0) 48%),
+        radial-gradient(circle at 80% 82%, #18233C 0%, rgba(24, 35, 60, 0) 50%),
+        linear-gradient(145deg, #0D1017 0%, #090B10 100%);
+
+      --card-bg: rgba(22, 25, 34, 0.78);
+      --card-border: rgba(255, 255, 255, 0.13);
+      --card-outer-ring: rgba(0, 0, 0, 0.55);
+      --card-shadow:
+        0 38px 86px -16px rgba(0, 0, 0, 0.80),
+        0 8px 24px -6px rgba(0, 0, 0, 0.50),
+        inset 0 1px 0 rgba(255, 255, 255, 0.14);
+
+      --pill-bg: rgba(255, 255, 255, 0.055);
+      --pill-hover: rgba(255, 255, 255, 0.09);
+      --pill-border: rgba(255, 255, 255, 0.09);
+
+      --text-1: #F5F7FA;
+      --text-2: #9AA3B5;
+      --text-3: #656E80;
+
+      --accent: #5C85F2;
+      --accent-2: #769BFF;
+      --accent-shadow: rgba(92, 133, 242, 0.36);
+      --accent-glow: rgba(107, 147, 255, 0.30);
+      --accent-fg: #FFFFFF;
+
+      --success: #34D399;
+      --success-glow: rgba(52, 211, 153, 0.26);
+      --warning: #FBBF24;
+      --warning-glow: rgba(251, 191, 36, 0.26);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%;
+      font-family: var(--font-sans);
+      -webkit-font-smoothing: antialiased;
+      background: var(--bg-desktop);
+      color: var(--text-1);
+      overflow: hidden;
+      user-select: none;
+    }
+
+    .shell { width: 100%; height: 100%; display: flex; flex-direction: column; }
+
+    /* Standalone Preview Controls (hidden when data-surface="installer") */
+    .toolbar {
+      height: 44px; padding: 0 16px;
+      background: rgba(14, 17, 24, 0.86);
+      backdrop-filter: blur(12px);
+      color: #F3F4F6;
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      flex-shrink: 0;
+      border-bottom: 1px solid rgba(255,255,255,0.08);
+    }
+    .tb-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .tb-title { font-size: 12.5px; font-weight: 600; }
+    .pill-group { display: inline-flex; padding: 2px; border-radius: 7px; background: rgba(255,255,255,0.09); }
+    .pill-btn {
+      border: 0; background: transparent; color: rgba(255,255,255,0.72);
+      font-family: inherit; font-size: 11.5px; padding: 4px 10px; border-radius: 5px; cursor: pointer;
+    }
+    .pill-btn.active { background: #FFFFFF; color: #111318; font-weight: 600; }
+
+    .step-strip {
+      display: flex; align-items: center; justify-content: center; gap: 6px;
+      padding: 16px 16px 2px;
+    }
+    .step-chip {
+      border: 1px solid var(--pill-border); background: var(--card-bg); color: var(--text-2);
+      backdrop-filter: blur(12px);
+      font-family: inherit; font-size: 12px; padding: 5px 13px; border-radius: 999px;
+      cursor: pointer; transition: all 0.15s ease;
+    }
+    .step-chip.active { background: var(--accent); border-color: transparent; color: #FFFFFF; font-weight: 600; }
+
+    .stage {
+      flex: 1; display: flex; align-items: center; justify-content: center;
+      padding: 10px 20px 30px;
+    }
+
+    /* 1:1 Frosted Glass Installer Card (432px) */
+    .card-win {
+      position: relative;
+      width: 432px;
+      border-radius: 22px;
+      background: var(--card-bg);
+      backdrop-filter: blur(32px) saturate(165%);
+      -webkit-backdrop-filter: blur(32px) saturate(165%);
+      border: 1px solid var(--card-border);
+      box-shadow: var(--card-shadow), 0 0 0 1px var(--card-outer-ring);
+      padding: 36px 32px 32px;
+      overflow: hidden;
+      transition: background 0.25s ease, border-color 0.25s ease, box-shadow 0.25s ease;
+    }
+
+    /* Subtle Ambient Aura Behind Top Icon */
+    .card-aura {
+      position: absolute;
+      left: 50%; top: -38px;
+      transform: translateX(-50%);
+      width: 240px; height: 160px;
+      border-radius: 50%;
+      background: radial-gradient(circle, var(--accent-glow) 0%, transparent 72%);
+      pointer-events: none;
+      transition: background 0.35s ease;
+    }
+    .card-win.state-done .card-aura {
+      background: radial-gradient(circle, var(--success-glow) 0%, transparent 72%);
+    }
+    .card-win.state-warn .card-aura {
+      background: radial-gradient(circle, var(--warning-glow) 0%, transparent 72%);
+    }
+
+    /* Minimal Floating Close Button */
+    .win-close {
+      position: absolute; top: 14px; right: 14px; z-index: 5;
+      width: 28px; height: 28px; border-radius: 50%; border: 0;
+      background: transparent; color: var(--text-3);
+      display: inline-flex; align-items: center; justify-content: center;
+      cursor: pointer; font-size: 13px;
+      transition: background 0.14s, color 0.14s;
+    }
+    .win-close:hover { background: var(--pill-hover); color: var(--text-1); }
+
+    .pane { display: none; position: relative; z-index: 2; }
+    .pane.active {
+      display: flex; flex-direction: column; align-items: center; text-align: center;
+      animation: cardIn 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    @keyframes cardIn {
+      from { opacity: 0; transform: translateY(7px) scale(0.985); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+
+    /* Sculptural Centered Icon */
+    .icon-stage {
+      position: relative;
+      width: 76px; height: 76px;
+      display: flex; align-items: center; justify-content: center;
+      margin-bottom: 18px;
+    }
+    .icon-stage img {
+      width: 68px; height: 68px;
+      filter: drop-shadow(0 12px 22px rgba(45, 78, 155, 0.26));
+      position: relative; z-index: 2;
+    }
+
+    /* Installing Shimmer Ring */
+    .ring-spin {
+      position: absolute; inset: -6px; border-radius: 24px;
+      padding: 2px;
+      background: conic-gradient(from 0deg, transparent 0%, var(--accent) 40%, var(--accent-2) 60%, transparent 100%);
+      -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+      -webkit-mask-composite: xor;
+      mask-composite: exclude;
+      animation: spinGlow 1.6s linear infinite;
+    }
+    @keyframes spinGlow {
+      to { transform: rotate(360deg); }
+    }
+
+    /* Done / Warning Badge */
+    .status-seal {
+      position: absolute; right: -2px; bottom: -2px; z-index: 3;
+      width: 24px; height: 24px; border-radius: 50%;
+      background: var(--success); color: #FFFFFF;
+      border: 3px solid var(--card-bg);
+      display: flex; align-items: center; justify-content: center;
+      box-shadow: 0 4px 10px rgba(31, 157, 85, 0.35);
+    }
+    .status-seal.warn { background: var(--warning); box-shadow: 0 4px 10px rgba(217, 119, 6, 0.35); }
+    .status-seal svg { width: 12px; height: 12px; stroke: #FFFFFF; fill: none; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+
+    .title {
+      font-size: 21px; font-weight: 700; color: var(--text-1);
+      letter-spacing: -0.025em; line-height: 1.25;
+    }
+    .subtitle {
+      margin-top: 7px; font-size: 13px; color: var(--text-2);
+      line-height: 1.55; max-width: 340px;
+    }
+
+    /* Sleek Single-Line Path Pill */
+    .path-pill {
+      width: 100%;
+      margin-top: 22px;
+      height: 40px;
+      padding: 0 6px 0 13px;
+      border-radius: 12px;
+      background: var(--pill-bg);
+      border: 1px solid var(--pill-border);
+      display: flex; align-items: center; gap: 9px;
+      transition: border-color 0.16s, background 0.16s;
+    }
+    .path-pill:focus-within {
+      border-color: var(--accent);
+      background: var(--card-bg);
+    }
+    .path-pill svg {
+      width: 15px; height: 15px; flex-shrink: 0;
+      stroke: var(--text-3); fill: none; stroke-width: 1.8;
+      stroke-linecap: round; stroke-linejoin: round;
+    }
+    .path-input {
+      flex: 1; min-width: 0; border: 0; background: transparent;
+      color: var(--text-1); font-family: var(--font-mono); font-size: 11.5px;
+      outline: none; text-overflow: ellipsis;
+    }
+    .path-input:read-only { color: var(--text-2); cursor: default; }
+    .path-change {
+      height: 28px; padding: 0 10px; border-radius: 8px; border: 0;
+      background: transparent; color: var(--accent);
+      font-family: inherit; font-size: 12px; font-weight: 600;
+      cursor: pointer; flex-shrink: 0;
+      transition: background 0.14s;
+    }
+    .path-change:hover:not(:disabled) { background: var(--pill-hover); }
+    .path-change:disabled { color: var(--text-3); font-weight: 500; cursor: default; }
+
+    /* Full-Width Luminous Primary CTA */
+    .cta {
+      width: 100%;
+      margin-top: 16px;
+      height: 42px;
+      border-radius: 12px;
+      border: 0;
+      background: linear-gradient(180deg, var(--accent-2) 0%, var(--accent) 100%);
+      color: var(--accent-fg);
+      font-family: inherit; font-size: 14px; font-weight: 600;
+      letter-spacing: 0.01em;
+      cursor: pointer;
+      box-shadow: 0 10px 22px -8px var(--accent-shadow), inset 0 1px 0 rgba(255,255,255,0.22);
+      transition: transform 0.14s ease, box-shadow 0.16s ease, filter 0.16s ease;
+    }
+    .cta:hover:not(:disabled) { filter: brightness(1.05); transform: translateY(-1px); box-shadow: 0 14px 26px -8px var(--accent-shadow), inset 0 1px 0 rgba(255,255,255,0.26); }
+    .cta:active:not(:disabled) { transform: scale(0.985); }
+    .cta:disabled { opacity: 0.55; cursor: default; }
+
+    /* Installing Progress */
+    .prog-track {
+      width: 100%;
+      height: 5px;
+      margin-top: 24px;
+      border-radius: 999px;
+      background: var(--pill-bg);
+      overflow: hidden;
+    }
+    .prog-bar {
+      height: 100%; width: 32%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, var(--accent), var(--accent-2));
+      transition: width 0.4s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .prog-status {
+      width: 100%;
+      margin-top: 12px;
+      display: flex; align-items: center; justify-content: space-between;
+      font-size: 12px; color: var(--text-2);
+    }
+    .prog-pct {
+      font-variant-numeric: tabular-nums;
+      font-weight: 600; color: var(--accent);
+    }
+
+    /* Keyboard focus & reduced motion */
+    button:focus-visible, input:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell" id="app" data-theme="light">
+    <div class="toolbar">
+      <div class="tb-group">
+        <span class="tb-title">ScreenOffTray 安装程序 · 1:1 UI 模板</span>
+        <div class="pill-group">
+          <button class="pill-btn active" id="btnLight" type="button">浅色磨砂</button>
+          <button class="pill-btn" id="btnDark" type="button">深色磨砂</button>
+        </div>
+        <div class="pill-group">
+          <button class="pill-btn active" id="btnFresh" type="button">首次安装</button>
+          <button class="pill-btn" id="btnUpgrade" type="button">覆盖升级</button>
+          <button class="pill-btn" id="btnReboot" type="button">需重启态</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="step-strip">
+      <button class="step-chip active" data-step="0" type="button">1. 安装</button>
+      <button class="step-chip" data-step="1" type="button">2. 安装中</button>
+      <button class="step-chip" data-step="2" type="button">3. 完成</button>
+    </div>
+
+    <div class="stage">
+      <div class="card-win" id="cardWin">
+        <div class="card-aura"></div>
+        <button class="win-close" id="btnClose" type="button" title="关闭">✕</button>
+
+        <!-- STEP 0: INSTALL -->
+        <div class="pane active" id="pane-0">
+          <div class="icon-stage">
+            <img src="../../../app_main/ScreenOffTray.Settings/Assets/app-icon.png" alt="ScreenOffTray" />
+          </div>
+          <div class="title" id="t0">ScreenOffTray</div>
+          <div class="subtitle" id="s0">只熄屏省电与防烧屏，下载和后台任务照常运行</div>
+
+          <div class="path-pill">
+            <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+            <input class="path-input" id="dirInput" type="text" value="C:\Program Files\ScreenOffTray" />
+            <button class="path-change" id="btnBrowse" type="button">更改</button>
+          </div>
+
+          <button class="cta" id="btnInstall" type="button">立即安装</button>
+        </div>
+
+        <!-- STEP 1: INSTALLING -->
+        <div class="pane" id="pane-1">
+          <div class="icon-stage">
+            <div class="ring-spin"></div>
+            <img src="../../../app_main/ScreenOffTray.Settings/Assets/app-icon.png" alt="ScreenOffTray" />
+          </div>
+          <div class="title" id="t1">正在安装</div>
+          <div class="subtitle" id="s1">正在准备程序文件与显示组件…</div>
+
+          <div class="prog-track"><div class="prog-bar" id="progBar"></div></div>
+          <div class="prog-status">
+            <span id="progPhase">正在写入程序文件…</span>
+            <span class="prog-pct" id="progPct">62%</span>
+          </div>
+        </div>
+
+        <!-- STEP 2: FINISHED -->
+        <div class="pane" id="pane-2">
+          <div class="icon-stage">
+            <img src="../../../app_main/ScreenOffTray.Settings/Assets/app-icon.png" alt="ScreenOffTray" />
+            <span class="status-seal" id="doneSeal">
+              <svg id="sealSvg" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>
+            </span>
+          </div>
+          <div class="title" id="t2">已准备就绪</div>
+          <div class="subtitle" id="s2">点击下方按钮自动检查显示器并启动；单屏自动匹配，期间可能短暂闪屏</div>
+
+          <button class="cta" id="btnFinish" type="button" style="margin-top:24px;">完成并配置</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      /* APP_SCRIPT */
+      if (document.documentElement.dataset.surface === "installer") return;
+
+      const $ = id => document.getElementById(id);
+      let step = 0;
+      let mode = "fresh";
+      let timer = null;
+
+      function render() {
+        document.querySelectorAll(".step-chip").forEach(b => b.classList.toggle("active", Number(b.dataset.step) === step));
+        for (let i = 0; i < 3; i++) $("pane-" + i).classList.toggle("active", i === step);
+
+        const isUp = mode === "upgrade";
+        const isRb = mode === "reboot";
+
+        $("cardWin").classList.toggle("state-done", step === 2 && !isRb);
+        $("cardWin").classList.toggle("state-warn", step === 2 && isRb);
+
+        $("t0").textContent = isUp ? "升级 ScreenOffTray" : "ScreenOffTray";
+        $("s0").textContent = isUp
+          ? "保留现有显示驱动与全部个人设置"
+          : "只熄屏省电与防烧屏，下载和后台任务照常运行";
+        $("dirInput").readOnly = isUp;
+        $("btnBrowse").disabled = isUp;
+        $("btnBrowse").textContent = isUp ? "已锁定" : "更改";
+        $("btnInstall").textContent = isUp ? "立即升级" : "立即安装";
+
+        $("t1").textContent = isUp ? "正在升级" : "正在安装";
+
+        if (isRb) {
+          $("doneSeal").className = "status-seal warn";
+          $("sealSvg").innerHTML = '<line x1="12" y1="8" x2="12" y2="13"/><circle cx="12" cy="17" r="1" fill="#FFFFFF" stroke="none"/>';
+          $("t2").textContent = "请重启电脑";
+          $("s2").textContent = "显示驱动需手动重启后生效，重启后再次运行安装包即可完成检查";
+          $("btnFinish").textContent = "知道了";
+        } else if (isUp) {
+          $("doneSeal").className = "status-seal";
+          $("sealSvg").innerHTML = '<polyline points="20 6 9 17 4 12"/>';
+          $("t2").textContent = "升级完成";
+          $("s2").textContent = "原有显示驱动、白名单与外观设置均已保留";
+          $("btnFinish").textContent = "完成并启动";
+        } else {
+          $("doneSeal").className = "status-seal";
+          $("sealSvg").innerHTML = '<polyline points="20 6 9 17 4 12"/>';
+          $("t2").textContent = "已准备就绪";
+          $("s2").textContent = "点击下方按钮自动检查显示器并启动；单屏自动匹配，期间可能短暂闪屏";
+          $("btnFinish").textContent = "完成并配置";
+        }
+
+        clearInterval(timer);
+        if (step === 1) {
+          const stages = [
+            [24, "正在校验组件完整性…"],
+            [62, "正在写入主程序与设置界面…"],
+            [88, isUp ? "正在核实新版程序版本…" : "正在配置虚拟显示驱动…"],
+            [100, "收尾完成"]
+          ];
+          let idx = 0;
+          const tick = () => {
+            const [pct, phase] = stages[idx];
+            $("progBar").style.width = pct + "%";
+            $("progPct").textContent = pct + "%";
+            $("progPhase").textContent = phase;
+            idx++;
+            if (idx >= stages.length) {
+              clearInterval(timer);
+              setTimeout(() => { if (step === 1) { step = 2; render(); } }, 520);
+            }
+          };
+          tick();
+          timer = setInterval(tick, 700);
+        }
+      }
+
+      $("btnLight").onclick = () => { $("app").dataset.theme = "light"; $("btnLight").classList.add("active"); $("btnDark").classList.remove("active"); };
+      $("btnDark").onclick = () => { $("app").dataset.theme = "dark"; $("btnDark").classList.add("active"); $("btnLight").classList.remove("active"); };
+      for (const [id, m] of [["btnFresh", "fresh"], ["btnUpgrade", "upgrade"], ["btnReboot", "reboot"]]) {
+        $(id).onclick = () => {
+          mode = m;
+          ["btnFresh", "btnUpgrade", "btnReboot"].forEach(k => $(k).classList.toggle("active", k === id));
+          render();
+        };
+      }
+      document.querySelectorAll(".step-chip").forEach(b => b.onclick = () => { step = Number(b.dataset.step); render(); });
+      $("btnInstall").onclick = () => { step = 1; render(); };
+      $("btnFinish").onclick = () => { step = 0; render(); };
+      $("btnClose").onclick = () => { step = 0; render(); };
+      render();
+    })();
+  </script>
+</body>
+</html>
