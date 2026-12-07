@@ -135,6 +135,35 @@ namespace ScreenOffTray.Tests
             }
         }
 
+        private static void CheckPreparedOffPlaybackVeto()
+        {
+            var session = (OledSession)FormatterServices.GetUninitializedObject(typeof(OledSession));
+            GC.SuppressFinalize(session);
+            Set(session, "displayReady", new Func<bool>(() => true));
+            var allowed = new PlaybackOptions { WhitelistPaths = new[] { @"C:\Fixture\player.exe" } };
+            AudioSnapshot latest = new AudioSnapshot { Known = true, Sources = new AudioSource[0] };
+            int reads = 0;
+            Set(session, "automaticCommitProtection", new Func<uint, PlaybackProtectionState>(idle => {
+                reads++;
+                return PlaybackProtection.Classify(latest, allowed, idle, false);
+            }));
+            Check(!PlaybackProtection.Classify(latest, allowed, 60000, false).Blocked,
+                "the early check permits automatic preparation before audio starts");
+            latest = new AudioSnapshot { Known = true, Sources = new[] { new AudioSource {
+                ExePath = allowed.WhitelistPaths[0], DisplayName = "Player", Evidence = AudioPlaybackEvidence.Signal
+            } } };
+            var automatic = new PreparationAttempt(1, 0, true);
+            PlaybackProtectionState protection;
+            Check(!session.TryCommitPreparedOff(automatic, 60000, out protection) && protection.Blocked && automatic.Pending,
+                "late allowlisted audio vetoes the actual APPLY boundary before the attempt commits");
+            var manual = new PreparationAttempt(2, 0, false);
+            Check(session.TryCommitPreparedOff(manual, 60000, out protection) && !manual.Pending && reads == 1,
+                "manual off commits without consulting the final audio check");
+            latest = new AudioSnapshot { Known = true, Sources = new AudioSource[0] };
+            Check(session.TryCommitPreparedOff(new PreparationAttempt(3, 0, true), 60000, out protection) && !protection.Blocked,
+                "the APPLY boundary permits a fresh automatic request in silence");
+        }
+
         private static void CheckPlaybackEvidenceAndCountdown()
         {
             var clock = new Clock();
@@ -258,6 +287,7 @@ namespace ScreenOffTray.Tests
                 CheckPlaybackEvidenceAndCountdown();
                 CheckAudioRecheckCountdown();
                 CheckMultiScreenIdleTimer();
+                CheckPreparedOffPlaybackVeto();
                 session=(OledSession)FormatterServices.GetUninitializedObject(typeof(OledSession));
                 Set(session,"flow",new SessionFlow());Set(session,"hotkeys",new HotkeyRegistration(new Registrar(),HotkeyBinding.Default));
                 Set(session,"stopBarrier",new RecoveryStopBarrier());

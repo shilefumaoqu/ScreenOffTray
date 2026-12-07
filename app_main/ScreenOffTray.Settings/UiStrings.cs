@@ -44,7 +44,7 @@ namespace ScreenOffTray.SettingsUi
                 }
             }
             catch { }
-            return "0.3.4";
+            return "0.3.5";
         }
 
         private static readonly Dictionary<string, string> Chinese = new Dictionary<string, string>
@@ -135,6 +135,7 @@ namespace ScreenOffTray.SettingsUi
             { "Str_BadgeLocal", "本地" },
             { "Str_HelpTitle", "使用说明" },
             { "Str_HelpSub", "查看完整帮助文档与常见问题" },
+            { "Str_ProjectHomepage", "项目主页" },
             { "Str_BtnOpen", "打开" },
             { "Str_UnsavedHint", "有未保存的更改" },
             { "Str_BtnDiscard", "放弃" },
@@ -229,6 +230,7 @@ namespace ScreenOffTray.SettingsUi
             { "Str_BadgeLocal", "Local" },
             { "Str_HelpTitle", "User guide" },
             { "Str_HelpSub", "Open the full local help page and FAQ" },
+            { "Str_ProjectHomepage", "Project homepage" },
             { "Str_BtnOpen", "Open" },
             { "Str_UnsavedHint", "You have unsaved changes" },
             { "Str_BtnDiscard", "Discard" },

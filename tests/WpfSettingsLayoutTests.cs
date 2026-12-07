@@ -413,8 +413,8 @@ internal static class WpfSettingsLayoutTests
                 var firstRelease=(Expander)releaseList.Children[0];
                 var previousRelease=(Expander)releaseList.Children[1];
                 Check(releaseList.Children.Count>=16 && firstRelease.IsExpanded && !previousRelease.IsExpanded &&
-                    ((TextBlock)((StackPanel)firstRelease.Header).Children[0]).Text.Contains("0.3.4") &&
-                    ((TextBlock)((StackPanel)previousRelease.Header).Children[0]).Text.Contains("0.3.3"),tag+" history shows this version and preserves the previous release");
+                    ((TextBlock)((StackPanel)firstRelease.Header).Children[0]).Text.Contains("0.3.5") &&
+                    ((TextBlock)((StackPanel)previousRelease.Header).Children[0]).Text.Contains("0.3.4"),tag+" history shows this version and preserves the previous release");
                 previousRelease.IsExpanded=true;
                 Check(previousRelease.IsExpanded && ((StackPanel)previousRelease.Content).Children.Count>0,tag+" published release expands to an offline changelog");
                 history.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

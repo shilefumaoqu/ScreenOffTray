@@ -39,7 +39,7 @@ namespace ScreenOffTray
         private bool _savingSettings, _savingPromptHistory, _drainingSettings, _settingsDrained, _sessionExitReady;
         private AutoOffTimingResult _autoTimingState = new AutoOffTimingResult(0, AutoOffPauseReason.AudioUnknown);
         private readonly IAudioMonitor _audioMonitor;
-        private PlaybackOptions _playbackOptions;
+        private volatile PlaybackOptions _playbackOptions;
         private string _playbackWhitelistWarning, _playbackLimitWarning;
         private AutoOffPauseReason? _lastLoggedAutoPause;
         private bool _finishingExit;
@@ -59,7 +59,8 @@ namespace ScreenOffTray
         private long _lastManualNoticeAt;
         private string _lastManualNotice;
         private int _timeoutMinutes;
-        private bool _paused, _exiting;
+        private volatile bool _paused;
+        private bool _exiting;
         private bool _triggeredForIdlePeriod, _keepAwakeRequested;
         private uint _lastPhysicalInputVersion;
         private readonly UpdateChecker _updates;
@@ -105,7 +106,8 @@ namespace ScreenOffTray
             _session = new OledSession(delegate { return _migrationDone && !_exiting && !_savingSettings && !_savingWhitelist && !_updateApplying && _settingsFailure==null && _setup != null && _setup.IsReady; }, binding, ReadAutomaticProtection,
                 commit => _setup != null && _setup.TryCommitOff(commit),
                 () => _setup == null ? 0 : _setup.TopologyVersion,
-                (version, apply) => _setup != null && _setup.TryUseScene(version, apply));
+                (version, apply) => _setup != null && _setup.TryUseScene(version, apply),
+                idle => PlaybackProtection.Classify(_audioMonitor.Latest, _playbackOptions, idle, _paused));
             _setup = new DisplaySetupState(Post, PostSetupCompletion);
             _setup.RecoveryStopConfirmationAvailable += _session.TrackRecoveryStop;
             _session.PrepareShortcutRequest = PrepareShortcutRequest;

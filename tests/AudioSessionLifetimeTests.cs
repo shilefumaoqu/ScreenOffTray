@@ -61,6 +61,7 @@ namespace ScreenOffTray.Tests
                 SilenceLeaseChecks();
                 SessionScopedSilenceChecks();
                 LeaseBeforeSelectiveChecks();
+                ExpiredLeaseRetainsResumedInactiveSource();
                 EpochPairRaceChecks();
                 SamplingVersionCaptureChecks();
                 StoppedSessionCallbackChecks();
@@ -555,6 +556,36 @@ namespace ScreenOffTray.Tests
                     latest.Sources[0].Evidence == AudioPlaybackEvidence.Unconfirmed &&
                     latest.Sources[1].Evidence == AudioPlaybackEvidence.Unconfirmed,
                     "expired global silence evidence restores every source before selective recovery");
+            }
+            finally
+            {
+                monitor.Dispose();
+                JoinMonitor(monitor);
+            }
+        }
+
+        private static void ExpiredLeaseRetainsResumedInactiveSource()
+        {
+            var version = new AudioEvidenceVersion();
+            var snapshot = InactiveSources(version);
+            const string unrelatedPath = @"C:\fake-audio\unrelated.exe";
+            snapshot.Sources = new[] { new AudioSource {
+                ExePath = unrelatedPath, DisplayName = "Unrelated", SessionCount = 1,
+                ProcessIds = new[] { 42 }, Evidence = AudioPlaybackEvidence.Silent
+            } };
+            var reader = new FixedAudioReader(MediaPauseFilter.Apply(snapshot, null, null, 0));
+            var monitor = new AudioMonitor(() => reader, 60000, 10000);
+            try
+            {
+                Check(SpinWait.SpinUntil(() => monitor.HasSnapshot, 3000),
+                    "the inactive source and unrelated silent source are published");
+                Thread.Sleep(1100);
+                version.Invalidate();
+                AudioSnapshot latest = monitor.Latest;
+                var options = new PlaybackOptions { WhitelistPaths = new[] { snapshot.InactiveEvidenceBySource[0].ExePath } };
+                Check(FindSource(latest, unrelatedPath) != null &&
+                    PlaybackProtection.Classify(latest, options, 10000, false).Blocked,
+                    "an expired silence lease retains the resumed allowlisted source beside the unrelated fallback");
             }
             finally
             {

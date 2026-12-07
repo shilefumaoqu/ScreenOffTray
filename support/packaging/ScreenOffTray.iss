@@ -4,7 +4,7 @@
 #endif
 
 #ifndef ReleaseVersion
-#define ReleaseVersion "0.3.4"
+#define ReleaseVersion "0.3.5"
 #endif
 #ifndef RollbackOnly
 #define RollbackOnly "0"
@@ -115,6 +115,7 @@ Name: "{group}\使用帮助"; Filename: "{app}\帮助.html"
 [Code]
 var
   HelperCode: Integer;
+  LastLoggedProgress: Integer;
   DriverReady: Boolean;
   PostInstallFailed: Boolean;
   IsUpgrade: Boolean;
@@ -170,8 +171,8 @@ begin
     if not GetVersionNumbers(AddBackslash(WizardDirValue)+'ScreenOffTray.exe',VersionMS,VersionLS) then begin
       Result := '无法核实旧程序版本，已停止升级。'; Exit;
     end;
-    { Numeric file version 0.3.4.0. }
-    if (VersionMS > 3) or ((VersionMS = 3) and (VersionLS > 262144)) then begin
+    { Numeric file version 0.3.5.0. }
+    if (VersionMS > 3) or ((VersionMS = 3) and (VersionLS > 327680)) then begin
       Result := '已安装版本更高，请使用对应版本安装包。'; Exit;
     end;
   end;
@@ -244,7 +245,7 @@ begin
 #if RollbackOnly == "1"
   Result := (HighVersion = 2) and (LowVersion = 393216);
 #else
-  Result := (HighVersion = 3) and (LowVersion = 262144);
+  Result := (HighVersion = 3) and (LowVersion = 327680);
 #endif
 end;
 
@@ -293,6 +294,17 @@ begin
     MsgBox('需要预先离线安装 .NET Framework 4.8。安装程序不会联网下载依赖，请安装完成后重试。', mbError, MB_OK);
 end;
 
+procedure CurInstallProgressChanged(CurProgress, MaxProgress: Integer);
+var Percent: Integer;
+begin
+  if MaxProgress <= 0 then Exit;
+  Percent := 1 + Round(89 * (CurProgress / MaxProgress));
+  if Percent > LastLoggedProgress then begin
+    LastLoggedProgress := Percent;
+    Log('SCREENOFFTRAY_PROGRESS=' + IntToStr(Percent));
+  end;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Started: Boolean;
@@ -302,6 +314,7 @@ var
 #endif
 begin
   if CurStep = ssPostInstall then begin
+    Log('SCREENOFFTRAY_PROGRESS=95');
     DriverReady := False;
     PostInstallFailed := True;
     MediaFile := ExpandConstant('{app}\screenoff_media.dll');
@@ -342,7 +355,7 @@ begin
       RaiseException('驱动安装失败（退出码 ' + IntToStr(HelperCode) + '）。未启动关屏功能。请保留 ProgramData\ScreenOffTray\DriverSetup 中的收据、配置和恢复材料。');
     DriverReady := HelperCode = 0;
     PostInstallFailed := False;
-    if HelperCode = 3010 then
+    if (HelperCode = 3010) and (not WizardSilent) then
       MsgBox('驱动报告需要重新启动。安装程序不会自动重启，也不会现在启动关屏功能。请自行重启后重新运行安装程序完成可用性检查。', mbInformation, MB_OK);
   end;
   if CurStep = ssDone then FinishLaunch;
@@ -364,6 +377,10 @@ begin
     WizardForm.FinishedLabel.Caption := '程序文件已安装。点击“完成并配置”后会先检查显示条件；符合条件的单屏会自动准备，期间可能短暂闪屏；独立扩展屏进行只读预检。需要确认时，将在设置窗口中提示。';
     WizardForm.NextButton.Caption := '完成并配置';
   end;
+  if (CurPageID = wpFinished) and DriverReady and (ExpandConstant('{param:SOTNONATIVELAUNCH|0}') = '1') then begin
+    WizardForm.FinishedLabel.Caption := '程序文件已安装。请从开始菜单打开 ScreenOffTray。';
+    WizardForm.NextButton.Caption := '完成';
+  end;
 end;
 
 procedure FinishLaunch;
@@ -371,6 +388,7 @@ var
   Code: Integer;
   Arguments: String;
 begin
+  if ExpandConstant('{param:SOTNONATIVELAUNCH|0}') = '1' then Exit;
   if DriverReady and (not WizardSilent) then begin
     if IsUpgrade and (not ResumeFirstInstall) then Arguments := '' else Arguments := '--setup';
 #if HasSettingsUi == "1"

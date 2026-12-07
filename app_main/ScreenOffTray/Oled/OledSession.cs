@@ -84,6 +84,7 @@ namespace OledPrototype
         private readonly Func<long> sceneVersion;
         private readonly Func<long, Func<bool>, bool> useScene;
         private readonly Func<PlaybackProtectionState> automaticProtection;
+        private readonly Func<uint, PlaybackProtectionState> automaticCommitProtection;
         internal event Action Changed;
         internal event Action OffSceneRejected;
         internal Func<Action> PrepareShortcutRequest;
@@ -141,7 +142,8 @@ namespace OledPrototype
 
         internal OledSession(Func<bool> readiness, HotkeyBinding binding,
             Func<PlaybackProtectionState> automaticProtection = null, Func<Func<bool>, bool> commitOff = null,
-            Func<long> sceneVersion = null, Func<long, Func<bool>, bool> useScene = null)
+            Func<long> sceneVersion = null, Func<long, Func<bool>, bool> useScene = null,
+            Func<uint, PlaybackProtectionState> automaticCommitProtection = null)
         {
             if (readiness == null) throw new ArgumentNullException("readiness");
             if (binding == null) throw new ArgumentNullException("binding");
@@ -150,6 +152,7 @@ namespace OledPrototype
             this.sceneVersion = sceneVersion ?? (() => 0);
             this.useScene = useScene ?? ((version, operation) => operation());
             this.automaticProtection = automaticProtection;
+            this.automaticCommitProtection = automaticCommitProtection;
             physicalActivity = new PhysicalActivityClock(delegate { return clock.ElapsedMilliseconds; });
             Visible = false;
             IntPtr window = Handle;
@@ -461,8 +464,10 @@ namespace OledPrototype
                 deadline.Start(clock.ElapsedMilliseconds);
                 long operation = ++displayVersion;
                 Notify();
+                uint idleAtPreparation = PhysicalIdleMilliseconds;
                 displayWork.Enqueue(delegate {
                     bool committed = false;
+                    PlaybackProtectionState finalProtection = default(PlaybackProtectionState);
                     try {
                         // Keep cancellation open through native validation. Only the
                         // final APPLY gate transfers ownership to normal recovery.
@@ -472,14 +477,18 @@ namespace OledPrototype
                             try { layout = WindowLayoutSnapshot.Capture(windowRestore.InteractionVersion); }
                             catch (Exception ex) { Program.Log("window_layout_capture_failed: " + ex.GetType().Name); }
                             return commitOff(delegate {
-                                if (!displayReady() || !attempt.Commit()) return false;
+                                if (!TryCommitPreparedOff(attempt, idleAtPreparation, out finalProtection)) return false;
                                 System.Threading.Interlocked.Exchange(ref windowLayout, layout);
                                 committed = true;
                                 apply();
                                 return true;
                             });
                         }, RuntimeMaintenance.OffProofPath(snapshot), sceneVersion)) {
-                            Post(delegate { CancelPreparation(attempt, null); });
+                            Post(delegate {
+                                if (finalProtection.Blocked && attempt.IsCurrent(preparation))
+                                    NotifyAutomaticProtection(finalProtection);
+                                CancelPreparation(attempt, null);
+                            });
                             return;
                         }
                         var inspect = CreateOffObservation(prepared, verifyScene);
@@ -523,6 +532,21 @@ namespace OledPrototype
             attempt.Cancel(); preparation = null;
             flow.Complete(clock.ElapsedMilliseconds, HasInputToDrain);
             Report("未执行关屏：" + message); Notify();
+        }
+
+        internal bool TryCommitPreparedOff(PreparationAttempt attempt, uint idleAtPreparation,
+            out PlaybackProtectionState protection)
+        {
+            protection = default(PlaybackProtectionState);
+            if (!displayReady() || !attempt.Pending) return false;
+            if (attempt.Automatic) {
+                // The display worker rechecks the published audio at APPLY.
+                // Physical input still cancels the same attempt atomically.
+                protection = PlaybackProtection.Read(automaticCommitProtection == null
+                    ? null : (Func<PlaybackProtectionState>)(() => automaticCommitProtection(idleAtPreparation)));
+                if (protection.Blocked) return false;
+            }
+            return attempt.Commit();
         }
 
         private bool CancelPreparation(PreparationAttempt attempt, string message)

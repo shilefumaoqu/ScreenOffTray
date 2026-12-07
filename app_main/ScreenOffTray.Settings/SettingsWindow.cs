@@ -955,6 +955,15 @@ namespace ScreenOffTray.SettingsUi
         private void OnUpdateClick(object sender, RoutedEventArgs e) { if (UpdateRequested != null) UpdateRequested(); }
         private void OnCancelUpdateClick(object sender, RoutedEventArgs e) { if (CancelUpdateRequested != null) CancelUpdateRequested(); }
         private void OnManualUpdateClick(object sender, RoutedEventArgs e) { if (ManualUpdateRequested != null) ManualUpdateRequested(); }
+        private void OnProjectHomepageClick(object sender, RoutedEventArgs e)
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo("https://github.com/shilefumaoqu/ScreenOffTray") { UseShellExecute = true });
+            }
+            catch (System.ComponentModel.Win32Exception) { }
+        }
+
         private void OnHelpClick(object sender, RoutedEventArgs e)
         {
             string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "帮助.html");

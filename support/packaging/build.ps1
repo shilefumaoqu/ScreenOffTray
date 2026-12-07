@@ -1,4 +1,4 @@
-﻿param([string]$ToolsRoot = (Join-Path $env:LOCALAPPDATA 'ScreenOffTray-Build\Tools'), [string]$RollbackSetup = '', [string]$OutputDirectory = '')
+param([string]$ToolsRoot = (Join-Path $env:LOCALAPPDATA 'ScreenOffTray-Build\Tools'), [string]$RollbackSetup = '', [string]$OutputDirectory = '')
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 $productRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
@@ -111,12 +111,62 @@ $manifest = @(Get-ChildItem -LiteralPath $payload -Recurse -File | ForEach-Objec
     [pscustomobject]@{ Path=$_.FullName.Substring($payload.Length+1); Length=$_.Length; SHA256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }
 })
 [IO.File]::WriteAllText((Join-Path $output '安装内容清单.json'), ($manifest | ConvertTo-Json -Depth 4), $utf8)
-& $iscc $mediaDefine ("--define=SourceRoot=" + $payload) ("--output-dir=" + $output) (Join-Path $PSScriptRoot 'ScreenOffTray.iss') 2>&1 | Tee-Object -FilePath (Join-Path $checks 'Inno-Setup.log')
+$innerDirectory = Join-Path $stage 'installer-native'
+New-Item -ItemType Directory -Path $innerDirectory -Force | Out-Null
+& $iscc $mediaDefine ("--define=SourceRoot=" + $payload) ("--output-dir=" + $innerDirectory) (Join-Path $PSScriptRoot 'ScreenOffTray.iss') 2>&1 | Tee-Object -FilePath (Join-Path $checks 'Inno-Setup.log')
 if ($LASTEXITCODE -ne 0) { throw 'Inno compilation failed.' }
-$setup = Join-Path $output 'ScreenOffTray-0.3.4-Setup-x64.exe'
-if (!(Test-Path -LiteralPath $setup)) { throw 'Expected setup output is missing.' }
+$setupFileName = 'ScreenOffTray-0.3.5-Setup-x64.exe'
+$innerSetup = Join-Path $innerDirectory $setupFileName
+$setup = Join-Path $output $setupFileName
+if (!(Test-Path -LiteralPath $innerSetup)) { throw 'Expected native installer is missing.' }
+
+$launcherRelative = 'support/packaging/Installer'
+$launcherInputs = @("$launcherRelative/InstallerProgram.cs", "$launcherRelative/InstallerWindow.cs",
+    "$launcherRelative/InstallerBridge.js", "$launcherRelative/app.manifest",
+    'support/packaging/Template/Installer.html', 'support/packaging/Template/InstallerHost.css',
+    'app_main/ScreenOffTray.Settings/Assets/app-icon.png', 'support/resources/图标/ScreenOffTray.ico')
+foreach ($item in $launcherInputs) { Copy-SourceFile $item }
+$launcherResources = [ordered]@{
+    'InnoSetup.exe' = $innerSetup
+    'Microsoft.Web.WebView2.Core.dll' = Join-Path $payload 'Microsoft.Web.WebView2.Core.dll'
+    'Microsoft.Web.WebView2.Wpf.dll' = Join-Path $payload 'Microsoft.Web.WebView2.Wpf.dll'
+    'WebView2Loader.dll' = Join-Path $payload 'WebView2Loader.dll'
+    'Installer.html' = Join-Path $source 'support/packaging/Template/Installer.html'
+    'InstallerHost.css' = Join-Path $source 'support/packaging/Template/InstallerHost.css'
+    'InstallerBridge.js' = Join-Path $source "$launcherRelative/InstallerBridge.js"
+    'app-icon.png' = Join-Path $source 'app_main/ScreenOffTray.Settings/Assets/app-icon.png'
+}
+$references = @('/reference:System.Drawing.dll', '/reference:System.Windows.Forms.dll', '/reference:System.Web.Extensions.dll')
+foreach ($name in @('PresentationCore.dll','PresentationFramework.dll','WindowsBase.dll','System.Xaml.dll')) {
+    $references += '/reference:'+(Join-Path $referenceRoot "build/.NETFramework/v4.8/$name")
+}
+$references += @(('/reference:'+$launcherResources['Microsoft.Web.WebView2.Core.dll']),
+    ('/reference:'+$launcherResources['Microsoft.Web.WebView2.Wpf.dll']))
+$embedded = @($launcherResources.GetEnumerator() | ForEach-Object { '/resource:'+$_.Value+','+$_.Key })
+$csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+& $csc /nologo /utf8output /target:winexe /platform:x64 /optimize+ /langversion:5 /codepage:65001 @references @embedded (
+    '/out:'+$setup) ('/win32manifest:'+(Join-Path $source "$launcherRelative/app.manifest")) (
+    '/win32icon:'+(Join-Path $source 'support/resources/图标/ScreenOffTray.ico')) (
+    Join-Path $source "$launcherRelative/InstallerProgram.cs") (Join-Path $source "$launcherRelative/InstallerWindow.cs") (
+    Join-Path $source 'app_main/ScreenOffTray.Settings/NativeBackdrop.cs') (Join-Path $source 'app_main/Shared/AssemblyInfo.cs') 2>&1 |
+    Tee-Object -FilePath (Join-Path $checks 'Installer-Launcher.log')
+if ($LASTEXITCODE -ne 0) { throw 'Installer launcher compilation failed.' }
+
+$launcherAssembly = [Reflection.Assembly]::LoadFile($setup)
+if ($launcherAssembly.GetManifestResourceNames().Count -ne $launcherResources.Count) { throw 'Unexpected installer launcher resources.' }
+$embeddedHashes = [ordered]@{}
+foreach ($entry in $launcherResources.GetEnumerator()) {
+    $stream = $launcherAssembly.GetManifestResourceStream($entry.Key)
+    if (!$stream) { throw "Missing launcher resource: $($entry.Key)" }
+    try {
+        $embeddedHash = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash
+        $expectedHash = (Get-FileHash -LiteralPath $entry.Value -Algorithm SHA256).Hash
+        if ($embeddedHash -ne $expectedHash) { throw "Launcher resource differs: $($entry.Key)" }
+        $embeddedHashes[$entry.Key] = $embeddedHash
+    } finally { $stream.Dispose() }
+}
 $extract = Join-Path $checks '实际安装包内容'
-& (Join-Path $unpackerRoot 'innounp.exe') -x -a -y ("-d" + $extract) $setup 2>&1 | Tee-Object -FilePath (Join-Path $checks '安装包解包.log')
+& (Join-Path $unpackerRoot 'innounp.exe') -x -a -y ("-d" + $extract) $innerSetup 2>&1 | Tee-Object -FilePath (Join-Path $checks '安装包解包.log')
 if ($LASTEXITCODE -ne 0) { throw 'Setup extraction failed.' }
 $app = Join-Path $extract '{app}'
 $actual = @(Get-ChildItem -LiteralPath $app -Recurse -File)
@@ -159,6 +209,6 @@ if ($RollbackSetup) {
     Verify-TemporaryHelper $oldExtract $oldVerifier
     $oldManifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $output '回退内容清单.json') -Encoding UTF8
 }
-$receipt = [ordered]@{ BuiltAt=(Get-Date -Format o); Compiler=$engineVersion; PowerShell=$PSVersionTable.PSVersion.ToString(); Setup=$setup; SetupSHA256=(Get-FileHash -LiteralPath $setup).Hash; FileCount=$manifest.Count; ContentVerified=$true; Stage=$stage; InstalledOnHost=$false }
+$receipt = [ordered]@{ BuiltAt=(Get-Date -Format o); Compiler=$engineVersion; PowerShell=$PSVersionTable.PSVersion.ToString(); Setup=$setup; SetupSHA256=(Get-FileHash -LiteralPath $setup).Hash; FileCount=$manifest.Count; ContentVerified=$true; InnerSetup=$innerSetup; EmbeddedResourcesSHA256=$embeddedHashes; Stage=$stage; InstalledOnHost=$false }
 [IO.File]::WriteAllText((Join-Path $output '打包验证.json'), ($receipt | ConvertTo-Json -Depth 4), $utf8)
 Write-Output "Installer built and extracted contents verified: $setup"
