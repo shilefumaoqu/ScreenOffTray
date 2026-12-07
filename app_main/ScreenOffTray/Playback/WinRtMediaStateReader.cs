@@ -206,7 +206,7 @@ namespace ScreenOffTray.Playback
         }
     }
 
-    internal sealed class PauseAwareAudioReader : IAudioReader
+    internal sealed class PauseAwareAudioReader : IAudioReader, IAudioEvidenceSampler
     {
         private readonly IAudioReader audio;
         private readonly IMediaStateReader media;
@@ -221,14 +221,44 @@ namespace ScreenOffTray.Playback
         {
             AudioSnapshot original = audio.Read();
             if (original == null || !original.Known) return original;
+            MediaStateSnapshot state = null;
             try
             {
-                MediaStateSnapshot state = media.Read();
-                AudioSnapshot filtered = MediaPauseFilter.Apply(original, state, resolver(), clock());
-                // Process identity verification can consume the remaining evidence lifetime.
-                return MediaPauseFilter.IsFresh(state, clock()) ? filtered : original;
+                state = media.Read();
             }
-            catch { return original; }
+            catch { }
+            try
+            {
+                IMediaSourceResolver sourceResolver = null;
+                try { if (resolver != null) sourceResolver = resolver(); }
+                catch { }
+                AudioSnapshot filtered = MediaPauseFilter.Apply(original, state, sourceResolver, clock());
+                // Process identity verification can consume the remaining media-evidence lifetime.
+                if (MediaPauseFilter.IsFresh(state, clock())) return filtered;
+                return MediaPauseFilter.Apply(original, null, null, clock());
+            }
+            catch
+            {
+                // Media enrichment is auxiliary. Confirmed meter silence still belongs in the base snapshot.
+                return MediaPauseFilter.Apply(original, null, null, clock());
+            }
+        }
+
+        public bool HasActiveSessions
+        {
+            get
+            {
+                IAudioEvidenceSampler sampler = audio as IAudioEvidenceSampler;
+                return sampler != null && sampler.HasActiveSessions;
+            }
+        }
+
+        public AudioEvidenceSample SampleEvidence()
+        {
+            IAudioEvidenceSampler sampler = audio as IAudioEvidenceSampler;
+            if (sampler != null) return sampler.SampleEvidence();
+            return new AudioEvidenceSample {
+                Change = AudioEvidenceSampleChange.Stable, StartedMilliseconds = MediaClock.Milliseconds() };
         }
 
         // The monitor owns media across recreation; the wrapper owns only this native reader.

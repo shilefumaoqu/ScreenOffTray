@@ -9,9 +9,16 @@ namespace ScreenOffTray
         internal AutoOffPauseReason PauseReason { get; private set; }
         internal bool LimitReached { get; private set; }
         internal string SourceName { get; private set; }
+        internal bool PlaybackUnconfirmed { get; private set; }
+        internal bool RecheckingAudio { get; private set; }
         internal bool Blocked { get { return PauseReason != AutoOffPauseReason.None; } }
-        internal PlaybackProtectionState(AutoOffPauseReason reason, bool limitReached, string sourceName) : this()
-        { PauseReason = reason; LimitReached = limitReached; SourceName = sourceName; }
+        internal PlaybackProtectionState(AutoOffPauseReason reason, bool limitReached, string sourceName,
+            bool playbackUnconfirmed = false, bool recheckingAudio = false) : this()
+        {
+            PauseReason = reason; LimitReached = limitReached;
+            SourceName = sourceName; PlaybackUnconfirmed = playbackUnconfirmed;
+            RecheckingAudio = recheckingAudio;
+        }
     }
 
     internal struct AutoOffTimingResult
@@ -21,6 +28,7 @@ namespace ScreenOffTray
         internal AutoOffPauseReason PauseReason { get; private set; }
         internal bool PlaybackLimitReached { get; private set; }
         internal string SourceName { get; private set; }
+        internal bool PlaybackUnconfirmed { get; private set; }
 
         internal AutoOffTimingResult(uint idleMilliseconds, AutoOffPauseReason pauseReason)
             : this()
@@ -31,7 +39,10 @@ namespace ScreenOffTray
 
         internal AutoOffTimingResult(uint idleMilliseconds, PlaybackProtectionState state)
             : this(idleMilliseconds, state.PauseReason)
-        { PlaybackLimitReached = state.LimitReached; SourceName = state.SourceName; }
+        {
+            PlaybackLimitReached = state.LimitReached; SourceName = state.SourceName;
+            PlaybackUnconfirmed = state.PlaybackUnconfirmed;
+        }
     }
 
     // Caller-serialized, normally on the UI thread. No timers, locks or native calls.
@@ -95,6 +106,7 @@ namespace ScreenOffTray
         private readonly AutoOffMonotonicClock clock;
         private long countdownEpoch;
         private bool wasBlocked;
+        private long? recheckingSince;
 
         internal AutoOffTiming(Func<long> monotonicMilliseconds)
         {
@@ -106,11 +118,25 @@ namespace ScreenOffTray
         internal void ResetCountdown()
         {
             countdownEpoch = clock.Read();
+            if (recheckingSince.HasValue) recheckingSince = countdownEpoch;
         }
 
         internal AutoOffTimingResult EvaluatePlayback(uint physicalIdle, PlaybackProtectionState state)
         {
             long now = clock.Read();
+            // An unclassified session notification is an immediate off veto.
+            // Keep the elapsed idle time until the reread proves a real block.
+            if (state.Blocked && state.RecheckingAudio && !wasBlocked)
+            {
+                if (!recheckingSince.HasValue) recheckingSince = now;
+                return new AutoOffTimingResult(0, state);
+            }
+            if (recheckingSince.HasValue)
+            {
+                if (!state.Blocked)
+                    countdownEpoch = unchecked(countdownEpoch + (now - recheckingSince.Value));
+                recheckingSince = null;
+            }
             if (state.Blocked) {
                 if (!wasBlocked) countdownEpoch = now;
                 wasBlocked = true;

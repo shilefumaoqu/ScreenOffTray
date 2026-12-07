@@ -44,7 +44,7 @@ namespace ScreenOffTray.SettingsUi
                 }
             }
             catch { }
-            return "0.3.3";
+            return "0.3.4";
         }
 
         private static readonly Dictionary<string, string> Chinese = new Dictionary<string, string>
@@ -90,8 +90,8 @@ namespace ScreenOffTray.SettingsUi
             { "Str_LblUpdates", "自动检查更新" },
             { "Str_SubUpdates", "启动后检查，运行中每 24 小时再查，发现新版时提醒" },
             { "Str_ReleaseHistory", "更新日志" },
-            { "Str_SecPlaying", "正在发声" },
-            { "Str_LblCurrentPlaying", "当前正在播放的软件" },
+            { "Str_SecPlaying", "播放活动" },
+            { "Str_LblCurrentPlaying", "当前有播放活动的软件" },
             { "Str_BtnRefresh", "刷新" },
             { "Str_PlaybackEmptyTitle", "当前没有软件在播放声音" },
             { "Str_PlaybackEmptySub", "有软件发声时会自动出现在这里，可一键加入白名单" },
@@ -184,8 +184,8 @@ namespace ScreenOffTray.SettingsUi
             { "Str_LblUpdates", "Check for updates" },
             { "Str_SubUpdates", "Check on startup and every 24 hours while running. Show a reminder for new versions." },
             { "Str_ReleaseHistory", "Release history" },
-            { "Str_SecPlaying", "Now Playing" },
-            { "Str_LblCurrentPlaying", "Apps currently playing audio" },
+            { "Str_SecPlaying", "Playback activity" },
+            { "Str_LblCurrentPlaying", "Apps with playback activity" },
             { "Str_BtnRefresh", "Refresh" },
             { "Str_PlaybackEmptyTitle", "No apps playing audio" },
             { "Str_PlaybackEmptySub", "Apps appear here when they play sound so you can allowlist them" },

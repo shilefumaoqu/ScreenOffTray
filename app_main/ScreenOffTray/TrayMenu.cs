@@ -25,7 +25,7 @@ namespace ScreenOffTray.Ui
         internal readonly ToolStripMenuItem Immediate, Pause, Settings, Exit, QuickAllow;
         private readonly Font menuFont, titleFont, smallFont, chipFont, badgeFont, shortcutFont;
         private readonly UiText text;
-        private readonly ToolStripLabel status;
+        private readonly ToolStripLabel status, playback;
         private readonly ToolStripSeparator quickDivider;
         private readonly ToolStripMenuItem presetRow;
         private readonly Button[] presets = new Button[4];
@@ -42,10 +42,10 @@ namespace ScreenOffTray.Ui
         private readonly bool highContrast = SystemInformation.HighContrast;
         private NotifyIcon icon;
         private Region menuRegion;
-        private string detail = "", hotkey = "", screenCount = "";
+        private string detail = "", hotkey = "", screenCount = "", measuredTitle, quickAllowName;
         private TrayStatus tone;
         private int minutes;
-        private bool dark;
+        private bool dark, presetsEnabled;
         private Color Surface { get { return highContrast ? SystemColors.Menu : dark ? Color.FromArgb(28, 30, 38) : Color.White; } }
         private Color Stroke { get { return highContrast ? SystemColors.WindowText : dark ? Color.FromArgb(61, 66, 80) : Color.FromArgb(230, 232, 237); } }
         private Color Ink { get { return highContrast ? SystemColors.MenuText : dark ? Color.FromArgb(240, 242, 248) : Color.FromArgb(13, 15, 18); } }
@@ -59,7 +59,6 @@ namespace ScreenOffTray.Ui
 
         [DllImport("user32.dll")] private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
         [DllImport("user32.dll")] private static extern uint GetDpiForSystem();
-        [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
 
         internal static NotifyIcon CreateNotifyIcon(Icon image)
         {
@@ -99,13 +98,14 @@ namespace ScreenOffTray.Ui
             Menu.SizeChanged += delegate { ShapeMenu(); };
             Menu.Closed += delegate { ResetFullIconCache(); };
             appIcons.Changed += IconChanged;
-            status = new ToolStripLabel { Name = "status", AutoSize = false, Size = new Size(Px(272), Px(62)), Margin = new Padding(0, Px(6), 0, Px(6)) };
+            status = new ToolStripLabel { Name = "status", AutoSize = false, Size = new Size(Px(272), Px(62)), Margin = new Padding(0, 0, 0, Px(6)) };
+            playback = new ToolStripLabel { Name = "playback", AutoSize = false, AutoToolTip = false,
+                Size = new Size(Px(272), Px(25)), Margin = Padding.Empty, Available = false };
             Immediate = Item("immediate", text.Pick("立即关屏(&O)", "Turn off now (&O)"), turnOff);
             Pause = Item("pause", "", pause);
             QuickAllow = Item("allow", "", quickAllow);
             Settings = Item("settings", text.Pick("打开设置…(&S)", "Open Settings… (&S)"), settings);
             Exit = Item("exit", text.Pick("退出(&X)", "Exit (&X)"), exit);
-            Exit.Margin = new Padding(0, 0, 0, Px(6));
 
             presetPanel = new Panel { Size = new Size(Px(272), Px(38)), Margin = Padding.Empty };
             presetLabel = new Label { Text = text.Pick("空闲时长", "Idle timer"), Font = smallFont,
@@ -138,49 +138,28 @@ namespace ScreenOffTray.Ui
             var presetHost = new ToolStripControlHost(presetPanel) { Name = "presets", AutoSize = false,
                 Size = presetPanel.Size, Margin = Padding.Empty, Padding = Padding.Empty };
             quickDivider = Divider();
-            Menu.Items.AddRange(new ToolStripItem[] { status, Immediate, Pause, Divider(), presetHost,
+            Menu.Items.AddRange(new ToolStripItem[] { status, playback, Immediate, Pause, Divider(), presetHost,
                 presetRow, QuickAllow, quickDivider, Settings, Exit });
             presetHost.Available = !highContrast;
             presetRow.Available = highContrast;
-            Menu.Opening += delegate {
-                Padding popupPadding = Menu.Padding;
-                int left = Math.Max(0, Px(8) - popupPadding.Left);
-                status.Margin = new Padding(left, Math.Max(0, Px(8) - popupPadding.Top), 0, Px(6));
-                presetHost.Margin = new Padding(left, 0, 0, 0);
-                Exit.Margin = new Padding(0, 0, 0, Math.Max(0, Px(8) - popupPadding.Bottom));
-            };
+            QuickAllow.Available = false;
             Update("", false, false, false, false, false);
         }
 
-        internal void Attach(NotifyIcon notifyIcon, Action openSettings, Action refreshMenu)
+        internal void Attach(NotifyIcon notifyIcon, Action openSettings)
         {
             icon = notifyIcon;
-            onMouseClick = delegate(object sender, MouseEventArgs e) {
-                if (!IsMenuClick(e.Button)) return;
-                refreshMenu();
-                ShowAtCursor();
-            };
+            // NotifyIcon assigns the popup's foreground owner and positions it by the taskbar.
+            icon.ContextMenuStrip = Menu;
             onDoubleClick = delegate(object sender, MouseEventArgs e) {
                 if (IsSettingsDoubleClick(e.Button)) RunOwnerAction(openSettings);
             };
-            icon.MouseClick += onMouseClick;
             icon.MouseDoubleClick += onDoubleClick;
         }
 
-        internal static bool IsMenuClick(MouseButtons button) { return button == MouseButtons.Right; }
         internal static bool IsSettingsDoubleClick(MouseButtons button) { return button == MouseButtons.Left; }
 
-        private MouseEventHandler onMouseClick, onDoubleClick;
-
-        private void ShowAtCursor()
-        {
-            IntPtr previous = SetThreadDpiAwarenessContext(SystemDpiContext);
-            try {
-                Menu.PerformLayout();
-                Menu.Show(Cursor.Position, ToolStripDropDownDirection.AboveRight);
-                if (Menu.Visible) SetForegroundWindow(Menu.Handle);
-            } finally { RestoreDpiContext(previous); }
-        }
+        private MouseEventHandler onDoubleClick;
 
         private void RunOwnerAction(Action action)
         {
@@ -282,29 +261,72 @@ namespace ScreenOffTray.Ui
 
         internal void Update(string summary, bool paused, bool canTurnOff, bool canPause, bool canSettings, bool exiting)
         {
-            status.Text = summary ?? "";
-            Pause.Text = paused ? text.Pick("恢复自动关屏(&P)", "Resume auto off (&P)")
-                : text.Pick("暂停自动关屏(&P)", "Pause auto off (&P)");
-            Immediate.Enabled = canTurnOff && !exiting;
-            Pause.Enabled = canPause && !exiting;
-            Settings.Enabled = canSettings && !exiting;
-            Exit.Enabled = !exiting;
+            IntPtr previous = SetThreadDpiAwarenessContext(SystemDpiContext);
+            try {
+                status.Text = summary ?? "";
+                Pause.Text = paused ? text.Pick("恢复自动关屏(&P)", "Resume auto off (&P)")
+                    : text.Pick("暂停自动关屏(&P)", "Pause auto off (&P)");
+                Immediate.Enabled = canTurnOff && !exiting;
+                Pause.Enabled = canPause && !exiting;
+                Settings.Enabled = canSettings && !exiting;
+                Exit.Enabled = !exiting;
+            } finally { RestoreDpiContext(previous); }
         }
 
         internal void SetDetails(string description, string shortcut, int screens, int idleMinutes, TrayStatus state,
-            bool canSetMinutes, string playingApp, string iconPath, bool useDark)
+            bool canEdit, string playingApp, string iconPath, bool useDark, string playbackActivity = null)
         {
-            detail = description ?? "";
-            hotkey = shortcut ?? "";
-            screenCount = screens > 0 ? screens + text.Pick(" 屏", screens == 1 ? " screen" : " screens") : "";
-            tone = state;
-            dark = useDark;
-            minutes = idleMinutes;
-            status.AccessibleName = String.Join(" · ", new[] { status.Text, detail, screenCount }).TrimEnd(' ', '·');
-            Immediate.AccessibleDescription = hotkey;
+            description = description ?? "";
+            shortcut = shortcut ?? "";
+            playbackActivity = playbackActivity ?? "";
+            string screensText = screens > 0 ? screens + text.Pick(" 屏", screens == 1 ? " screen" : " screens") : "";
+            bool measureStatus = measuredTitle != status.Text || detail != description || screenCount != screensText;
+            bool paintPresets = measuredTitle == null || dark != useDark || minutes != idleMinutes || presetsEnabled != canEdit;
+            if (!measureStatus && !paintPresets && hotkey == shortcut && tone == state &&
+                playingPath == iconPath && quickAllowName == playingApp && playback.Text == playbackActivity) return;
+
+            IntPtr previous = SetThreadDpiAwarenessContext(SystemDpiContext);
+            Menu.SuspendLayout();
+            try {
+                detail = description;
+                hotkey = shortcut;
+                screenCount = screensText;
+                tone = state;
+                dark = useDark;
+                minutes = idleMinutes;
+                presetsEnabled = canEdit;
+                Immediate.AccessibleDescription = hotkey;
+                if (paintPresets) UpdatePresetAppearance();
+                if (measureStatus) {
+                    measuredTitle = status.Text;
+                    status.AccessibleName = String.Join(" · ", new[] { measuredTitle, detail, screenCount }).TrimEnd(' ', '·');
+                    int badgeWidth = BadgeWidth();
+                    int titleWidth = Math.Max(1, status.Width - Px(42) - (badgeWidth > 0 ? badgeWidth + Px(8) : 0));
+                    titleHeight = WrappedHeight(measuredTitle, titleFont, titleWidth, 3, Px(20));
+                    detailHeight = String.IsNullOrEmpty(detail) ? 0 : WrappedHeight(detail, smallFont, status.Width - Px(42), 3, Px(16));
+                    status.Height = Math.Max(Px(62), Px(11) + titleHeight + (detailHeight > 0 ? Px(4) + detailHeight : 0) + Px(11));
+                    status.ToolTipText = status.AccessibleName;
+                }
+                playback.Text = playback.AccessibleName = playback.ToolTipText = playbackActivity;
+                playback.Available = playbackActivity.Length != 0;
+                playingPath = iconPath;
+                quickAllowName = playingApp;
+                QuickAllow.Available = !String.IsNullOrEmpty(playingApp);
+                QuickAllow.Enabled = canEdit;
+                if (QuickAllow.Available)
+                    QuickAllow.Text = String.Format(text.Pick("将 {0} 加入白名单", "Add {0} to allowlist"), playingApp);
+            } finally {
+                try { Menu.ResumeLayout(true); }
+                finally { RestoreDpiContext(previous); }
+            }
+            Menu.Invalidate(true);
+        }
+
+        private void UpdatePresetAppearance()
+        {
             presetPanel.BackColor = Surface;
             presetLabel.ForeColor = Muted;
-            presetPanel.Enabled = presetRow.Enabled = canSetMinutes;
+            presetPanel.Enabled = presetRow.Enabled = presetsEnabled;
             for (int i = 0; i < presets.Length; i++) {
                 bool selected = PresetMinutes[i] == minutes;
                 presets[i].BackColor = selected ? PresetFill : Surface;
@@ -314,17 +336,6 @@ namespace ScreenOffTray.Ui
                 presets[i].FlatAppearance.MouseOverBackColor = Hover;
                 ((ToolStripMenuItem)presetRow.DropDownItems[i]).Checked = selected;
             }
-            playingPath = iconPath;
-            QuickAllow.Available = !String.IsNullOrEmpty(playingApp);
-            if (QuickAllow.Available && !String.IsNullOrEmpty(playingPath)) appIcons.GetOrQueue(playingPath, Px(16));
-            int badgeWidth = BadgeWidth();
-            int titleWidth = Math.Max(1, status.Width - Px(42) - (badgeWidth > 0 ? badgeWidth + Px(8) : 0));
-            titleHeight = WrappedHeight(status.Text, titleFont, titleWidth, 3, Px(20));
-            detailHeight = String.IsNullOrEmpty(detail) ? 0 : WrappedHeight(detail, smallFont, status.Width - Px(42), 3, Px(16));
-            status.Height = Math.Max(Px(62), Px(11) + titleHeight + (detailHeight > 0 ? Px(4) + detailHeight : 0) + Px(11));
-            status.ToolTipText = status.AccessibleName;
-            if (QuickAllow.Available) QuickAllow.Text = String.Format(text.Pick("将 {0} 加入白名单", "Add {0} to allowlist"), playingApp);
-            Menu.Invalidate(true);
         }
 
         private int BadgeWidth()
@@ -383,7 +394,7 @@ namespace ScreenOffTray.Ui
         public void Dispose()
         {
             if (icon != null) {
-                icon.MouseClick -= onMouseClick;
+                if (Object.ReferenceEquals(icon.ContextMenuStrip, Menu)) icon.ContextMenuStrip = null;
                 icon.MouseDoubleClick -= onDoubleClick;
                 icon = null;
             }
@@ -474,6 +485,12 @@ namespace ScreenOffTray.Ui
             protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
             {
                 if (e.Item == view.status) return;
+                if (e.Item == view.playback) {
+                    TextRenderer.DrawText(e.Graphics, e.Text, view.smallFont,
+                        new Rectangle(P(13), 0, e.Item.Width - P(26), e.Item.Height), view.Muted,
+                        TextFlags | TextFormatFlags.NoPrefix);
+                    return;
+                }
                 bool selected = e.Item.Selected && e.Item.Enabled;
                 Color ink = selected && view.highContrast ? SystemColors.HighlightText : e.Item.Enabled ? view.Ink : view.Muted;
                 if (e.ToolStrip != view.Menu) { e.TextColor = ink; base.OnRenderItemText(e); return; }

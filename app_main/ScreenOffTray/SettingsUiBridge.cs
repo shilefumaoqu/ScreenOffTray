@@ -197,7 +197,7 @@ namespace ScreenOffTray
                 AutoOffBlocked=panel.Timing.Blocked,
                 Sources=panel.Audio==null || !panel.Audio.Known || panel.Audio.Sources==null?new PlayingSource[0]:panel.Audio.Sources.Select(s=>{
                     bool listed=whitelist.Any(path=>String.Equals(path,s.ExePath,StringComparison.OrdinalIgnoreCase));
-                    return new PlayingSource{Path=s.ExePath,Name=s.DisplayName,Whitelisted=listed,Protected=playbackBlocks && listed};
+                    return new PlayingSource{Path=s.ExePath,Name=s.DisplayName,Whitelisted=listed,Protected=playbackBlocks && listed,PlaybackUnconfirmed=s.Evidence!=AudioPlaybackEvidence.Signal};
                 }).ToArray(),
                 Whitelist=whitelist,MigrationChoices=_migrationChoices==null?new int[0]:(int[])_migrationChoices.Clone(),
                 UpdateZh=UpdateText(false),UpdateEn=UpdateText(true),

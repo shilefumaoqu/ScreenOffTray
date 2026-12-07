@@ -30,7 +30,7 @@ namespace ScreenOffTray
             if(source==null)return null;
             var sources=new List<Playback.AudioSource>();
             if(source.Sources!=null) foreach(var item in source.Sources) if(item!=null) sources.Add(new Playback.AudioSource{
-                ExePath=item.ExePath,DisplayName=item.DisplayName,SessionCount=item.SessionCount,
+                ExePath=item.ExePath,DisplayName=item.DisplayName,SessionCount=item.SessionCount,Evidence=item.Evidence,
                 ProcessIds=item.ProcessIds==null?null:(int[])item.ProcessIds.Clone()});
             return new Playback.AudioSnapshot{Known=source.Known,Error=source.Error,Warning=source.Warning,UnidentifiedSourceCount=source.UnidentifiedSourceCount,
                 SampleUtc=source.SampleUtc,SampleTicks=source.SampleTicks,HasMonotonicSample=source.HasMonotonicSample,Sources=sources.ToArray()};

@@ -9,7 +9,7 @@ $expectedHigh=($version.Major -shl 16) -bor $version.Minor
 $build=[Math]::Max(0,$version.Build);$revision=[Math]::Max(0,$version.Revision)
 $expected=($build -shl 16) -bor $revision
 if($high -ne $expectedHigh -or $equalHigh -ne $expectedHigh -or $upper -ne $expected){throw 'Installer comparison threshold differs from release version'}
-foreach($sample in @(@('0.1.65535.65535',$true),@('0.2.0.0',$true),@('0.2.12.0',$true),@('0.2.65535.65535',$true),@('0.3.0.0',$true),@('0.3.0.1',$true),@('0.3.1.0',$true),@('0.3.1.1',$true),@('0.3.2.0',$true),@('0.3.2.1',$true),@('0.3.3.0',$true),@('0.3.3.1',$false),@('0.4.0.0',$false),@('1.0.0.0',$false))){
+foreach($sample in @(@('0.1.65535.65535',$true),@('0.2.0.0',$true),@('0.2.12.0',$true),@('0.2.65535.65535',$true),@('0.3.0.0',$true),@('0.3.0.1',$true),@('0.3.1.0',$true),@('0.3.1.1',$true),@('0.3.2.0',$true),@('0.3.2.1',$true),@('0.3.3.0',$true),@('0.3.3.1',$true),@('0.3.4.0',$true),@('0.3.4.1',$false),@('0.4.0.0',$false),@('1.0.0.0',$false))){
  $v=[version]$sample[0];$ms=($v.Major -shl 16) -bor $v.Minor;$ls=($v.Build -shl 16) -bor $v.Revision
  $accepted=!($ms -gt $high -or ($ms -eq $equalHigh -and $ls -gt $upper))
  if($accepted -ne $sample[1]){throw ('Installer comparison mismatch '+$v)}
@@ -38,4 +38,4 @@ foreach($file in 'Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.Wpf.d
  if(-not $collisionGate.Contains("FileExists(AddBackslash(WizardDirValue)+'$file')")){throw "First installation can overwrite an existing $file"}
 }
 'PASS WebView2 destination collision checks are limited to first installation'
-'12 numeric upgrade cases plus installer static branch assertions; reads actual Inno code/version; not an installation run.'
+'16 numeric upgrade cases plus installer static branch assertions; reads actual Inno code/version; not an installation run.'

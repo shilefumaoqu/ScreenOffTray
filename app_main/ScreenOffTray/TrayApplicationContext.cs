@@ -22,6 +22,8 @@ namespace ScreenOffTray
         private readonly NotifyIcon _trayIcon;
         private readonly TrayStatusIcons _trayIcons;
         private string _trayAllowPath;
+        private TrayStatus _trayStatus;
+        private bool _trayReady, _trayDark;
         private readonly OledSession _session;
         private readonly DisplaySetupState _setup;
         private TrayMenu _view;
@@ -176,10 +178,7 @@ namespace ScreenOffTray
             _view = TrayMenu.Create(_text, TurnOffDisplaysNow, TogglePause, ShowSettings, ExitApplication,
                 SetTrayMinutes, AddTrayPlayingApp);
             if (previous != null) previous.Dispose();
-            _view.Attach(_trayIcon, ShowSettings, delegate {
-                if (!_session.IsBusy) RefreshAutomaticTiming();
-                UpdateMenuState(true);
-            });
+            _view.Attach(_trayIcon, ShowSettings);
         }
         private bool CanEditFromTray
         {
@@ -433,14 +432,14 @@ namespace ScreenOffTray
                 return null;
             } catch (Exception ex) { if(ex is AggregateException){_settingsFailure=ex.Message;UpdateMenuState();} return "白名单未保存 / Whitelist was not saved" + "\r\n" + ex.Message; }
         }
-        private void AutomaticProtectionObserved(AutoOffPauseReason reason)
+        private void AutomaticProtectionObserved(PlaybackProtectionState protection)
         {
-            // Preserve a protection seen after the last timer sample. It may
-            // have ended already by the next sample, but must still restart N.
+            // Use the same verdict at the screen-off boundary and in the timer.
+            AutoOffPauseReason reason = protection.PauseReason;
             if (reason != AutoOffPauseReason.Playback && reason != AutoOffPauseReason.AudioUnknown &&
                 reason != AutoOffPauseReason.PlaybackSettingsUnknown && reason != AutoOffPauseReason.UserPause) return;
-            _autoTimingState = _autoTiming.EvaluatePlayback(_session.PhysicalIdleMilliseconds,
-                new PlaybackProtectionState(_paused ? AutoOffPauseReason.UserPause : reason, false, null));
+            if (_paused) protection = new PlaybackProtectionState(AutoOffPauseReason.UserPause, false, null);
+            _autoTimingState = _autoTiming.EvaluatePlayback(_session.PhysicalIdleMilliseconds, protection);
             ReleaseIdlePowerRequest(); LogAutomaticTimingState(); UpdateMenuState();
         }
         private void LogAutomaticTimingState()
@@ -666,7 +665,7 @@ namespace ScreenOffTray
             if (parts.Length > 1) return english ? parts[parts.Length - 1] : parts[0];
             return english ? "Display operation needs attention. " + value : value;
         }
-        private void UpdateMenuState(bool openingTray = false)
+        private void UpdateMenuState()
         {
             if(_finishingExit || _session.IsDisposed || _view==null)return;
             string idleStatus = AutoOffStatusText.Format(_autoTimingState, _timeoutMinutes, _text.English);
@@ -696,19 +695,10 @@ namespace ScreenOffTray
             _view.Update(trayStatus, _paused, canTurnOff, canPause, !_exiting, !canExit);
             string theme = CurrentTrayTheme();
             bool darkTray = TrayUsesDarkTheme(theme);
-            if (openingTray || _view.Menu.Visible) {
-                string description = ready ? String.Format(_text.Pick("超过 {0} 分钟没动键鼠会自动关屏", "Turns off after {0} minutes without input"), _timeoutMinutes) : "";
-                var scene = _setup.SettledScene;
-                var audio = _lastAudio;
-                AudioSource playing = CanEditFromTray && _playbackOptions.WhitelistKnown && audio != null && audio.Known && audio.Sources != null ?
-                    audio.Sources.FirstOrDefault(source => source != null && ExeIdentity.Normalize(source.ExePath) != null &&
-                        !_playbackOptions.WhitelistPaths.Contains(ExeIdentity.Normalize(source.ExePath), StringComparer.OrdinalIgnoreCase)) : null;
-                _trayAllowPath = playing == null ? null : ExeIdentity.Normalize(playing.ExePath);
-                string appName = playing == null ? null : String.IsNullOrWhiteSpace(playing.DisplayName) ? Path.GetFileNameWithoutExtension(_trayAllowPath) : playing.DisplayName;
-                string shortcut = _session.HotkeyRegistered ? _session.Hotkey.DisplayText : "";
-                int screens = scene == null ? 0 : scene.PhysicalCount;
-                _view.SetDetails(description, shortcut, screens, _timeoutMinutes, pip, CanEditFromTray, appName, _trayAllowPath, darkTray);
-            }
+            _trayReady = ready;
+            _trayStatus = pip;
+            _trayDark = darkTray;
+            UpdateTrayDetails(_lastAudio);
             Icon icon = _trayIcons.Get(pip, darkTray, ThemeMode.GetMaterial(theme) == ThemeMode.MaterialSolid);
             if (!Object.ReferenceEquals(_trayIcon.Icon, icon)) _trayIcon.Icon = icon;
             string tooltip = "ScreenOffTray" + _text.Pick("：", ": ") + trayStatus;
@@ -716,6 +706,45 @@ namespace ScreenOffTray
             if (_trayIcon.Text != tooltip) _trayIcon.Text = tooltip;
             PublishUiState();CheckStartupConfirmation();
         }
+
+        private void UpdateTrayDetails(AudioSnapshot audio)
+        {
+            string description = _trayReady ? String.Format(_text.Pick("超过 {0} 分钟没动键鼠会自动关屏", "Turns off after {0} minutes without input"), _timeoutMinutes) : "";
+            var scene = _setup.SettledScene;
+            bool canEdit = CanEditFromTray;
+            _trayAllowPath = null;
+            string allowName = null;
+            if (_playbackOptions.WhitelistKnown && audio != null && audio.Known && audio.Sources != null) {
+                foreach (AudioSource source in audio.Sources) {
+                    if (source == null || source.Evidence == AudioPlaybackEvidence.Silent) continue;
+                    string path = ExeIdentity.Normalize(source.ExePath);
+                    if (path == null || _playbackOptions.WhitelistPaths.Contains(path, StringComparer.OrdinalIgnoreCase)) continue;
+                    _trayAllowPath = path;
+                    allowName = TrayAudioName(source);
+                    break;
+                }
+            }
+            string shortcut = _session.HotkeyRegistered ? _session.Hotkey.DisplayText : "";
+            int screens = scene == null ? 0 : scene.PhysicalCount;
+            _view.SetDetails(description, shortcut, screens, _timeoutMinutes, _trayStatus, canEdit, allowName,
+                _trayAllowPath, _trayDark, DescribeTrayPlayback(audio, _text));
+        }
+
+        internal static string DescribeTrayPlayback(AudioSnapshot audio, UiText text)
+        {
+            if (audio == null || !audio.Known || audio.Sources == null) return "";
+            string names = String.Join(text.Pick("、", ", "), audio.Sources
+                .Where(source => source != null && source.Evidence != AudioPlaybackEvidence.Silent && !String.IsNullOrWhiteSpace(source.ExePath))
+                .Select(source => TrayAudioName(source) + (source.Evidence == AudioPlaybackEvidence.Signal
+                    ? "" : text.Pick("（待确认）", " (unconfirmed)"))));
+            return names.Length == 0 ? "" : text.Pick("播放活动 · ", "Playback activity · ") + names;
+        }
+
+        private static string TrayAudioName(AudioSource source)
+        {
+            return String.IsNullOrWhiteSpace(source.DisplayName) ? Path.GetFileNameWithoutExtension(source.ExePath) : source.DisplayName;
+        }
+
         internal static TrayStatus GetTrayStatus(bool stable, bool paused, AutoOffPauseReason reason)
         {
             if (!stable) return TrayStatus.Warning;

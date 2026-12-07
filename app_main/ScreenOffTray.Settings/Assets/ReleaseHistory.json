@@ -1,6 +1,13 @@
 [
   {
-    "Version": "0.3.3", "Date": "", "Candidate": true,
+    "Version": "0.3.4", "Date": "2026-12-07", "Candidate": false,
+    "Sections": [
+      { "Kind": "improved", "Zh": ["设置打开或关闭时，托盘右键使用同一套菜单，并保留播放程序列表。", "托盘菜单和设置窗口打开更快。", "白名单程序持续确认无声约 5 秒后，重新开始完整空闲倒计时。短暂无声或暂时无法读取音频时继续保护。"], "En": ["The tray menu keeps the same layout and playing-app list whether Settings is open or closed.", "The tray menu and Settings open faster.", "After about five seconds of confirmed silence across allowlisted apps, the full idle timer starts again. Playback protection stays active during short pauses or temporary gaps in audio readings."] },
+      { "Kind": "fixed", "Zh": ["修复右键托盘时偶尔弹出空白窗口的问题。"], "En": ["Fixed an occasional blank window when right-clicking the tray icon."] }
+    ]
+  },
+  {
+    "Version": "0.3.3", "Date": "2026-12-06", "Candidate": false,
     "Sections": [
       { "Kind": "improved", "Zh": ["常规页的空闲更新选项更紧凑，说明文字更清楚。", "外观页预览跟随当前主题与材质，便于切换前查看。", "关于页更新日志保留清晰的键盘焦点，并尊重系统减弱动画设置。"], "En": ["The idle update option on General is more compact, with clearer supporting text.", "Appearance previews follow the current theme and material so changes are easier to compare.", "The About changelog keeps keyboard focus visible and respects the system reduced-motion setting."] }
     ]

@@ -7,7 +7,12 @@ namespace ScreenOffTray
             if (result.PlaybackLimitReached && !result.Blocked)
                 return english ? "Playback protection limit reached" : "播放保护已到上限";
             if (result.PauseReason == AutoOffPauseReason.Playback)
-                return StringName(result.SourceName, english) + (english ? " playing · auto off paused" : " 正在播放 · 自动关屏已暂停");
+            {
+                string source = StringName(result.SourceName, english);
+                if (result.PlaybackUnconfirmed)
+                    return source + (english ? " · Sound unconfirmed · Auto off paused" : " · 发声状态待确认 · 自动关屏已暂停");
+                return source + (english ? " playing · auto off paused" : " 正在播放 · 自动关屏已暂停");
+            }
             return Format(result.PauseReason, minutes, english);
         }
 

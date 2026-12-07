@@ -3,10 +3,10 @@
   <h1>ScreenOffTray</h1>
   <p><strong>Turn off your display while your work continues.</strong></p>
   <p>A Windows tray utility that turns off the display by shortcut or idle timer while downloads and other work keep running.</p>
-  <p><a href="https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.3">v0.3.3</a> · Windows 10 22H2 / Windows 11 x64 · .NET Framework 4.8 · <a href="LICENSE">MIT</a></p>
-  <p><a href="https://github.com/shilefumaoqu/ScreenOffTray/releases/download/v0.3.3/ScreenOffTray-0.3.3-Setup-x64.exe"><strong>Download ScreenOffTray v0.3.3 for Windows x64</strong></a></p>
+  <p><a href="https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.4">v0.3.4</a> · Windows 10 22H2 / Windows 11 x64 · .NET Framework 4.8 · <a href="LICENSE">MIT</a></p>
+  <p><a href="https://github.com/shilefumaoqu/ScreenOffTray/releases/download/v0.3.4/ScreenOffTray-0.3.4-Setup-x64.exe"><strong>Download ScreenOffTray v0.3.4 for Windows x64</strong></a></p>
   <p><a href="README.md">简体中文</a> · English</p>
-  <p><a href="#features">Screenshots</a> · <a href="#quick-start">Install and upgrade</a> · <a href="#settings">Settings</a> · <a href="#version-notes">Changelog</a></p>
+  <p><a href="#features">Screenshots</a> · <a href="#quick-start">Install and upgrade</a> · <a href="#settings">Settings</a> · <a href="#version-notes">Changelog</a> · <a href="#repo-map">Repository guide</a></p>
 </div>
 
 <p align="center"><a href="support/docs/images/guide/v0.3.2/general-full-v032.png"><img src="support/docs/images/guide/v0.3.2/hero.png" width="1070" alt="ScreenOffTray General settings"></a></p>
@@ -50,7 +50,7 @@ These screenshots show the actual v0.3.2 Settings window with isolated demonstra
 
 Supports one physical display and multiple independent extended displays that pass read-only display validation. The original layout is restored when available. See [display configurations and known limits](support/docs/验证与限制.md). The app does not lock, sleep, hibernate or shut down the computer.
 
-1. [Download the v0.3.3 Windows x64 installer](https://github.com/shilefumaoqu/ScreenOffTray/releases/download/v0.3.3/ScreenOffTray-0.3.3-Setup-x64.exe), run it and approve the administrator prompt. Setup works offline and does not download .NET Framework 4.8; first-time setup allows choosing a folder.
+1. [Download the v0.3.4 Windows x64 installer](https://github.com/shilefumaoqu/ScreenOffTray/releases/download/v0.3.4/ScreenOffTray-0.3.4-Setup-x64.exe), run it and approve the administrator prompt. Setup works offline and does not download .NET Framework 4.8; first-time setup allows choosing a folder.
 2. At the end of first installation, select “完成并配置” (Finish and configure). The app checks the display-off and recovery layouts. Only when a single display is confirmed to need a virtual resolution does Settings offer Prepare; the app checks again after preparation. If verification fails, the reason is shown and display-off stays paused.
 3. Open Settings from the tray and select Save after making changes. Press `Ctrl+Alt+F10` or choose Turn off now in the tray menu. Closing Settings leaves the app running; select Exit from the tray menu to quit.
 
@@ -74,7 +74,7 @@ Right-click the tray icon to open Settings. Save applies ordinary changes; Cance
 - **Appearance:** choose system, light or dark colors and glass or solid material; switch between Simplified Chinese and English. Ordinary changes are applied with Save.
 - **About:** see the wake-input explanation, offline changelog and update check.
 
-When playback protection ends, the full idle timeout starts again. Automatic display-off remains paused if audio state cannot be read reliably. Unlisted apps, silent video and system display requests do not block it by themselves; paused-player detection is not guaranteed for every player. The initial list is empty, and the app does not clear other applications' system requests.
+The full idle timer restarts when all allowlisted apps stop playing or remain confirmed silent for about five seconds. Short pauses and temporary gaps in audio readings keep playback protection active. Unlisted apps, silent video and system display requests do not block it by themselves; paused-player detection is not guaranteed for every player. The initial list is empty, and the app does not clear other applications' system requests.
 
 <a id="wake-up"></a>
 
@@ -87,6 +87,14 @@ A virtual display driver keeps the desktop running. Effects on automatic discret
 <a id="version-notes"></a>
 
 ## Changelog
+
+### v0.3.4
+
+- The tray menu keeps the same layout and playing-app list whether Settings is open or closed. Fixed an occasional blank popup and improved tray menu and Settings opening times.
+- After about five seconds of confirmed silence across allowlisted apps, the full idle timer starts again.
+- The source includes an installer redesign preview. The release uses the existing setup wizard and upgrade flow.
+
+[Full release notes](https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.4)
 
 ### v0.3.3
 
@@ -105,6 +113,24 @@ A virtual display driver keeps the desktop running. Effects on automatic discret
 Automatic update checks are enabled by default. In-app downloads require the exact official Release asset name, HTTPS URL, length and SHA256; missing verification data leaves manual download available. The updater does not force-kill processes, automatically restart Windows or install drivers; it shows recovery steps if safe exit times out or installation does not complete.
 
 [Full release notes](https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.2) · [Earlier releases](https://github.com/shilefumaoqu/ScreenOffTray/releases) · [Report an issue](https://github.com/shilefumaoqu/ScreenOffTray/issues)
+
+<a id="repo-map"></a>
+
+## Files and folders
+
+| Name | Purpose |
+| --- | --- |
+| [app_main/](app_main/) | Tray features and the settings window. |
+| [app_request/](app_request/) | Command-line entry points and communication between processes. |
+| [app_tools/](app_tools/) | Shared Windows helpers. |
+| [support/](support/) | Documentation, resources, third-party components and packaging scripts. |
+| [tests/](tests/) | Tests and test tools. |
+| [README.md](README.md) | Project overview in Chinese. |
+| [README_EN.md](README_EN.md) | Project overview in English. |
+| [RELEASE_NOTES.md](RELEASE_NOTES.md) | Release notes. |
+| [LICENSE](LICENSE) | Project license. |
+| [.gitignore](.gitignore) | Files and directories Git ignores by default. |
+| [.gitattributes](.gitattributes) | Rules for how Git handles files. |
 
 Built with .NET Framework 4.8 / C# 5, with a WinForms background app and a separate WPF Settings process. [Build and verification](support/docs/构建与验证.md) · [Version validation](support/docs/版本验证.md) · [Repository layout](support/docs/目录结构.md). To build the installer from source, use PowerShell 7 and run [打包安装版.cmd](support/packaging/打包安装版.cmd).
 

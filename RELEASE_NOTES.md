@@ -1,3 +1,19 @@
+# ScreenOffTray 0.3.4
+
+## 简体中文
+
+- 右键托盘时，设置打开和关闭都使用同一套菜单，播放程序保持可见。修复偶尔弹出空白窗口的问题，并加快托盘菜单和设置页打开速度。
+- 白名单程序持续确认无声约 5 秒后，重新开始完整的空闲倒计时。短暂无声或音频状态暂时读不到时，继续保留播放保护。
+- 源码加入新版安装界面预览模板（[#36](https://github.com/shilefumaoqu/ScreenOffTray/pull/36)）。本版安装包沿用现有的安装向导与升级流程。
+
+## English
+
+- Right-clicking the tray icon shows the same menu whether Settings is open or closed, with playing apps visible. Fixed an occasional blank popup and improved tray menu and Settings opening times.
+- After about five seconds of confirmed silence across allowlisted apps, the full idle timer starts again. Short pauses and temporary gaps in audio readings keep playback protection active.
+- The source includes a preview template for the redesigned installer ([#36](https://github.com/shilefumaoqu/ScreenOffTray/pull/36)). This release uses the existing setup wizard and upgrade flow.
+
+---
+
 # ScreenOffTray 0.3.3
 
 ## 简体中文

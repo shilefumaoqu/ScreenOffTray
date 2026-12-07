@@ -371,7 +371,7 @@ namespace ScreenOffTray.SettingsUi
         internal void SetSources(PlayingSource[] sources, bool known)
         {
             sources = sources ?? new PlayingSource[0];
-            string next = (known ? "known" : "unknown") + "\n" + String.Join("\n", sources.Select(source => source.Path + "\0" + source.Name + "\0" + (source.Whitelisted ? "1" : "0") + (source.Protected ? "1" : "0")));
+            string next = (known ? "known" : "unknown") + "\n" + String.Join("\n", sources.Select(source => source.Path + "\0" + source.Name + "\0" + (source.Whitelisted ? "1" : "0") + (source.Protected ? "1" : "0") + (source.PlaybackUnconfirmed ? "1" : "0")));
             if (sourcesKey == next) return;
             sourcesKey = next;
             currentSources = sources;
@@ -385,12 +385,12 @@ namespace ScreenOffTray.SettingsUi
                 var name = new TextBlock { Text = source.Name, FontSize = 13.5, FontWeight = FontWeights.Medium, TextTrimming = TextTrimming.CharacterEllipsis };
                 var status = new TextBlock
                 {
-                    Text = playbackLimitReached
-                        ? T("正在播放 · 已到兜底上限，不再暂缓关屏", "Playing · safety timeout reached; auto off resumed")
-                        : source.Protected ? T("正在播放 · 暂不自动关屏", "Playing · keeping screen awake")
-                        : userPaused && source.Whitelisted ? T("正在播放 · 自动关屏已手动暂停", "Playing · auto off manually paused")
-                        : source.Whitelisted ? T("正在播放 · 白名单保护当前未生效", "Playing · protection currently inactive")
-                        : T("正在播放 · 尚未加入白名单", "Playing · not allowlisted"),
+                    Text = (source.PlaybackUnconfirmed ? T("发声状态待确认", "Audio playback status unconfirmed") : T("正在播放", "Playing")) +
+                        (playbackLimitReached && source.Whitelisted ? T(" · 已到兜底上限，播放保护已结束", " · Playback protection limit reached")
+                        : source.Protected ? T(" · 暂不自动关屏", " · keeping screen awake")
+                        : userPaused && source.Whitelisted ? T(" · 自动关屏已手动暂停", " · auto off manually paused")
+                        : source.Whitelisted ? T(" · 白名单保护当前未生效", " · protection currently inactive")
+                        : T(" · 尚未加入白名单", " · not allowlisted")),
                     Style = (Style)FindResource("RowSubtitle"),
                     TextTrimming = TextTrimming.CharacterEllipsis
                 };
@@ -436,14 +436,25 @@ namespace ScreenOffTray.SettingsUi
             }
 
             PlaybackEmptyPanel.Visibility = known && sources.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-            PlaybackSummary.Text = known
-                ? (sources.Length == 0 ? T("当前没有软件在播放声音", "No app is currently playing audio")
+            bool unconfirmed = sources.Any(source => source.Protected && source.PlaybackUnconfirmed) ||
+                (sources.Length > 0 && sources.All(source => source.PlaybackUnconfirmed));
+            bool listed = sources.Any(source => source.Whitelisted);
+            bool listedPlaybackConfirmed = sources.Any(source => source.Whitelisted && !source.PlaybackUnconfirmed);
+            PlaybackSummary.Text = known && unconfirmed
+                ? T("发声状态待确认", "Audio playback status unconfirmed") +
+                    (playbackLimitReached ? T("，已到兜底上限，播放保护已结束", ". Playback protection limit reached")
+                    : sources.Any(source => source.Protected) ? T("，已暂缓自动关屏", ". Auto screen-off is paused")
+                    : userPaused && listed ? T("，自动关屏已被手动暂停", ". Auto off is manually paused")
+                    : listed ? T("，白名单保护当前未生效", ". Protection is inactive")
+                    : "")
+                : known
+                ? (sources.Length == 0 ? T("当前没有检测到播放", "No active playback detected")
                     : playbackLimitReached ? T("已到超时兜底上限，不再暂缓自动关屏", "Safety timeout reached; automatic screen-off resumed")
                     : sources.Any(source => source.Protected) ? T("白名单软件正在播放，已暂缓自动关屏", "An allowlisted app is playing; auto screen-off is paused")
-                    : userPaused && sources.Any(source => source.Whitelisted) ? T("白名单软件正在播放；自动关屏已被手动暂停", "An allowlisted app is playing; auto off is manually paused")
-                    : sources.Any(source => source.Whitelisted) ? T("白名单软件正在播放，播放保护当前未生效", "An allowlisted app is playing; protection is inactive")
-                    : T("检测到软件正在发声，加入白名单后播放时不自动关屏", "Audio is playing; allowlist an app to keep the screen awake"))
-                : T("暂无法读取播放状态，自动关屏保持暂停", "Playback state is unavailable; auto off remains paused");
+                    : userPaused && listed ? T("自动关屏已被手动暂停", "Auto off is manually paused")
+                    : listedPlaybackConfirmed ? T("白名单软件正在播放，播放保护当前未生效", "An allowlisted app is playing. Protection is inactive")
+                    : T("检测到软件正在播放，加入白名单后播放时不自动关屏", "Playback detected. You can allowlist an app to keep the screen awake"))
+                : T("暂无法读取播放状态，自动关屏保持暂停", "Playback state is unavailable. Auto off remains paused");
 
             UpdateIcons();
             UpdateSourceButtons();

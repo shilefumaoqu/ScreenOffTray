@@ -3,10 +3,10 @@
   <h1>ScreenOffTray</h1>
   <p><strong>关掉显示器，让后台任务继续。</strong></p>
   <p>Windows 托盘关屏工具：用快捷键或空闲计时关屏，让下载、计算等任务继续运行。</p>
-  <p><a href="https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.3">v0.3.3</a> · Windows 10 22H2 / Windows 11 x64 · .NET Framework 4.8 · <a href="LICENSE">MIT</a></p>
-  <p><a href="https://github.com/shilefumaoqu/ScreenOffTray/releases/download/v0.3.3/ScreenOffTray-0.3.3-Setup-x64.exe"><img src="support/docs/images/guide/v0.3.2/download.png" width="219" height="44" alt="下载 ScreenOffTray v0.3.3 Windows x64 安装包"></a></p>
+  <p><a href="https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.4">v0.3.4</a> · Windows 10 22H2 / Windows 11 x64 · .NET Framework 4.8 · <a href="LICENSE">MIT</a></p>
+  <p><a href="https://github.com/shilefumaoqu/ScreenOffTray/releases/download/v0.3.4/ScreenOffTray-0.3.4-Setup-x64.exe"><img src="support/docs/images/guide/v0.3.2/download.png" width="219" height="44" alt="下载 ScreenOffTray v0.3.4 Windows x64 安装包"></a></p>
   <p>简体中文 · <a href="README_EN.md">English</a></p>
-  <p><a href="#features">界面预览</a> · <a href="#quick-start">安装与升级</a> · <a href="#settings">配置说明</a> · <a href="#version-notes">更新日志</a></p>
+  <p><a href="#features">界面预览</a> · <a href="#quick-start">安装与升级</a> · <a href="#settings">配置说明</a> · <a href="#version-notes">更新日志</a> · <a href="#repo-map">目录说明</a></p>
 </div>
 
 <p align="center"><a href="support/docs/images/guide/v0.3.2/general-full-v032.png"><img src="support/docs/images/guide/v0.3.2/hero.png" width="1070" alt="ScreenOffTray 常规设置界面"></a></p>
@@ -42,7 +42,7 @@
   </tr>
 </table>
 
-截图来自 v0.3.2 的实际设置窗口，使用隔离演示数据，并不展示 v0.3.3 候选界面；「按键亮屏」图是关于页的说明，不是实机关屏证据。设置共有常规、播放保护、外观、关于四页。[实际色彩与桌面毛玻璃实拍及验证边界](support/docs/原生玻璃验证.md)。
+截图来自 v0.3.2 的实际设置窗口，使用隔离演示数据。「按键亮屏」图是关于页的说明，不是实机关屏证据。设置共有常规、播放保护、外观、关于四页。[实际色彩与桌面毛玻璃实拍及验证边界](support/docs/原生玻璃验证.md)。
 
 <a id="quick-start"></a>
 
@@ -50,7 +50,7 @@
 
 支持单块实体屏，以及通过只读显示检查的多块独立扩展屏，唤醒时优先恢复原布局。[显示配置与已知限制](support/docs/验证与限制.md)。程序不会锁屏、睡眠、休眠或关闭电脑。
 
-1. [下载 v0.3.3 Windows x64 安装包](https://github.com/shilefumaoqu/ScreenOffTray/releases/download/v0.3.3/ScreenOffTray-0.3.3-Setup-x64.exe)，运行并确认管理员权限。安装包可离线使用，不下载 .NET Framework 4.8；首次安装可选择目录。
+1. [下载 v0.3.4 Windows x64 安装包](https://github.com/shilefumaoqu/ScreenOffTray/releases/download/v0.3.4/ScreenOffTray-0.3.4-Setup-x64.exe)，运行并确认管理员权限。安装包可离线使用，不下载 .NET Framework 4.8；首次安装可选择目录。
 2. 首次安装结束时选「完成并配置」。程序自动检查关屏和恢复布局；仅在单屏确认缺少所需虚拟分辨率时提示「一键准备」，准备后自动复检。无法核验时会说明原因，关屏保持暂停。
 3. 从托盘打开设置，按需调整后点击「保存」。按 `Ctrl+Alt+F10` 或选择托盘菜单的「立即关屏」可手动关屏。关闭设置窗口后后台继续运行；从托盘菜单选择「退出」可退出程序。
 
@@ -74,7 +74,7 @@
 - **外观**：选择跟随系统、浅色或深色，以及玻璃或实色材质；可切换简体中文和 English。普通设置随「保存」应用。
 - **关于**：查看防误触说明、离线更新日志及检查更新。
 
-播放保护结束后重新计满空闲时间；音频状态无法可靠读取时自动关屏保持暂停。未加入名单的程序、静音视频或系统保亮请求本身不阻挡自动关屏；播放器暂停状态并非都能识别，新安装的名单为空。程序不会撤销其他应用的系统请求。
+白名单程序都停止播放或连续确认无声约 5 秒后，重新计满空闲时间。短暂无声或音频状态暂时读不到时，继续保持播放保护。未加入名单的程序、静音视频或系统保亮请求本身不阻挡自动关屏；播放器暂停状态并非都能识别，新安装的名单为空。程序不会撤销其他应用的系统请求。
 
 <a id="wake-up"></a>
 
@@ -87,6 +87,14 @@
 <a id="version-notes"></a>
 
 ## 更新日志
+
+### v0.3.4
+
+- 设置打开和关闭时，托盘右键菜单使用相同布局，播放程序保持可见。修复偶尔出现的空白窗口，并加快打开托盘菜单和设置页。
+- 白名单程序连续确认无声约 5 秒后，重新开始完整的空闲倒计时。
+- 源码加入新版安装界面预览模板。正式安装包继续使用现有的安装和升级流程。
+
+[本版完整说明](https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.4)
 
 ### v0.3.3
 
@@ -105,6 +113,24 @@
 自动检查更新默认开启。软件内下载要求官方 Release 的精确安装包名称、HTTPS 地址、长度和 SHA256；缺少校验信息时仅提供手动下载。更新不会强杀进程、自动重启 Windows 或通过更新入口安装驱动；安全退出超时或安装未完成时会说明恢复步骤。
 
 [本版完整说明](https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.2) · [历史版本](https://github.com/shilefumaoqu/ScreenOffTray/releases) · [反馈问题](https://github.com/shilefumaoqu/ScreenOffTray/issues)
+
+<a id="repo-map"></a>
+
+## 文件和目录
+
+| 名称 | 用途 |
+| --- | --- |
+| [app_main/](app_main/) | 托盘功能和设置界面。 |
+| [app_request/](app_request/) | 命令行入口和进程间通信。 |
+| [app_tools/](app_tools/) | 共用的 Windows 工具。 |
+| [support/](support/) | 文档、资源、第三方组件和打包脚本。 |
+| [tests/](tests/) | 测试代码和测试工具。 |
+| [README.md](README.md) | 中文项目说明。 |
+| [README_EN.md](README_EN.md) | 英文项目说明。 |
+| [RELEASE_NOTES.md](RELEASE_NOTES.md) | 各版本的更新说明。 |
+| [LICENSE](LICENSE) | 项目的开源许可证。 |
+| [.gitignore](.gitignore) | Git 默认忽略的文件和目录。 |
+| [.gitattributes](.gitattributes) | Git 对文件的处理规则。 |
 
 项目使用 .NET Framework 4.8 / C# 5，后台为 WinForms，设置窗口为独立 WPF 进程。[构建与验证](support/docs/构建与验证.md) · [版本验证](support/docs/版本验证.md) · [目录结构](support/docs/目录结构.md)。源码打包需要 PowerShell 7，入口是 [打包安装版.cmd](support/packaging/打包安装版.cmd)。
 

@@ -233,11 +233,13 @@
 
       function paintPlayback() {
         const sources = live.Sources || [], paths = live.Whitelist || [];
-        const key = JSON.stringify([sources, paths, live.AudioKnown, live.PlaybackLimitReached, live.SavingWhitelist, busy, connected, language, $("whitelistSearch").value]);
+        const key = JSON.stringify([sources, paths, live.AudioKnown, live.PlaybackLimitReached, live.UserPaused, live.ProtectionZh, live.ProtectionEn, live.Saving, live.SavingWhitelist, busy, connected, language, $("whitelistSearch").value]);
         if (key === paintKey) return;
         paintKey = key;
-        $("playbackSummary").textContent = !live.AudioKnown ? label("正在读取播放状态", "Reading playback state") :
-          noticeLanguage("Protection") || (sources.length ? label("检测到软件正在发声", "Audio is playing") : label("当前没有读取到正在播放的软件", "No active playback detected"));
+        const unconfirmed = label("发声状态待确认", "Audio playback status unconfirmed");
+        $("playbackSummary").textContent = noticeLanguage("Protection") || (!live.AudioKnown ? unconfirmed :
+          sources.some(s => !s.PlaybackUnconfirmed) ? label("检测到软件正在播放", "Playback detected") :
+          sources.length ? unconfirmed : label("当前没有检测到播放", "No active playback detected"));
         $("whitelistHeading").textContent = label("白名单（" + paths.length + "）", "Allowlist (" + paths.length + ")");
         const name = path => path.split(/[\\/]/).pop().replace(/\.exe$/i, "");
         const row = (path, title, subtitle, playing, alreadyListed, protectedNow) => {
@@ -268,7 +270,11 @@
           return result;
         };
         $("playingList").replaceChildren(...sources.map(s => row(s.Path, s.Name || name(s.Path),
-          s.Protected ? label("正在播放 · 暂不自动关屏", "Playing · Keeping screen awake") : label("正在播放", "Playing"), true, s.Whitelisted, s.Protected)));
+          (s.PlaybackUnconfirmed ? unconfirmed : label("正在播放", "Playing")) +
+          (live.PlaybackLimitReached && s.Whitelisted ? label(" · 已到兜底上限，播放保护已结束", " · Playback protection limit reached") :
+           s.Protected ? label(" · 暂不自动关屏", " · Keeping screen awake") :
+           live.UserPaused && s.Whitelisted ? label(" · 自动关屏已手动暂停", " · Auto off manually paused") :
+           s.Whitelisted ? label(" · 白名单保护当前未生效", " · Protection currently inactive") : label(" · 尚未加入白名单", " · Not allowlisted")), true, s.Whitelisted, s.Protected)));
         const query = $("whitelistSearch").value.trim().toLowerCase();
         const matches = paths.filter(p => p.toLowerCase().includes(query));
         $("whitelistContainer").replaceChildren(...matches.map(p => row(p,
