@@ -141,6 +141,18 @@
     post("close");
   };
 
+  function flashCloseHint() {
+    var original = btnClose.getAttribute("title");
+    btnClose.setAttribute("title", "安装进行中，完成前无法关闭");
+    btnClose.setAttribute("aria-label", "安装进行中，完成前无法关闭");
+    btnClose.classList.add("close-blocked");
+    window.clearTimeout(btnClose.blockedTimer);
+    btnClose.blockedTimer = window.setTimeout(function () {
+      btnClose.setAttribute("title", original || "关闭");
+      btnClose.classList.remove("close-blocked");
+    }, 1800);
+  }
+
   bridge.addEventListener("message", function (event) {
     var message = event.data;
     if (!message || typeof message !== "object") return;
@@ -169,6 +181,9 @@
         break;
       case "finishError":
         renderResult("finishError", String(message.value || "启动程序失败，请重试。"));
+        break;
+      case "closeDenied":
+        flashCloseHint();
         break;
     }
   });

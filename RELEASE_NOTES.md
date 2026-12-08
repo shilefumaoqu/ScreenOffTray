@@ -1,3 +1,19 @@
+# ScreenOffTray 0.3.5
+
+## 简体中文
+
+- 安装程序改用磨砂卡片界面：安装、进度和完成三步共用一套样式，保留浅色磨砂、原生圆角和右上角悬浮关闭键。安装进行中点击关闭会提示完成前无法关闭。
+- 「关于」页的「数据与帮助」新增项目主页入口，可直接打开 GitHub 仓库。
+- 修复静音读数过期时可能丢失已恢复的白名单音源；自动关屏在最终提交前再复核一次播放保护。
+
+## English
+
+- Setup now uses the frosted-card layout for the install, progress and completion screens, keeping the light frosted surface, native rounded corners and the floating close button. Closing during installation now reports that it is blocked until setup finishes.
+- About adds a project homepage entry under Data and help that opens the GitHub repository.
+- Keep resumed allowlisted audio visible when silence readings expire, and recheck playback protection right before committing an automatic display-off.
+
+---
+
 # ScreenOffTray 0.3.4
 
 ## 简体中文

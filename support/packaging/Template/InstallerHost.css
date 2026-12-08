@@ -34,3 +34,7 @@ html[data-surface="installer"] .shell {
 [data-surface="installer"] input {
   -webkit-app-region: no-drag;
 }
+[data-surface="installer"] .win-close.close-blocked {
+  background: var(--pill-hover);
+  color: var(--text-2);
+}

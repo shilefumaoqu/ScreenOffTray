@@ -140,6 +140,8 @@
       overflow: hidden;
       transition: background 0.25s ease, border-color 0.25s ease, box-shadow 0.25s ease;
     }
+    /* Standalone preview: hold one card height so switching steps does not shift the card. */
+    html:not([data-surface="installer"]) .card-win { min-height: 337px; }
 
     /* Subtle Ambient Aura Behind Top Icon */
     .card-aura {
