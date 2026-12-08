@@ -24,6 +24,12 @@ html[data-surface="installer"] .shell {
 [data-surface="installer"] .card-win {
   width: 100%;
   height: 100%;
+  /* Fill the frameless window edge to edge. The window itself is rounded by
+     DWM; keeping a smaller CSS radius here leaves a sliver of the window
+     background visible in the corners. */
+  border-radius: 0;
+  border-color: transparent;
+  box-shadow: none;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
