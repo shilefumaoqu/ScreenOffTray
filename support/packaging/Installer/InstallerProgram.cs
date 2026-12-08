@@ -551,7 +551,16 @@ namespace ScreenOffTray.Installer
                 try
                 {
                     AssertFileHash(heldOpen, bytes);
-                    return new ProtectedPayload(staging, path, root, heldOpen);
+                    bool restricted = false;
+                    if (!elevated)
+                    {
+                        // The launcher runs as a normal user, so the staging folder
+                        // starts writable. Close it down to read+execute before the
+                        // elevated launch, so a side-by-side DLL cannot be planted.
+                        Directory.SetAccessControl(staging, BuildStagingSecurity());
+                        restricted = true;
+                    }
+                    return new ProtectedPayload(staging, path, root, heldOpen, restricted, security);
                 }
                 catch
                 {
@@ -1148,6 +1157,40 @@ namespace ScreenOffTray.Installer
             return security;
         }
 
+        // Read+execute plus delete (so the launcher can still clean up), but no
+        // create/modify rights: a medium-integrity process cannot plant a DLL
+        // next to the payload that is about to run elevated.
+        private static DirectorySecurity BuildStagingSecurity()
+        {
+            var security = new DirectorySecurity();
+            security.SetAccessRuleProtection(true, false);
+            const InheritanceFlags inheritance =
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+            const PropagationFlags propagation = PropagationFlags.None;
+            security.AddAccessRule(new FileSystemAccessRule(
+                new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+                FileSystemRights.FullControl,
+                inheritance,
+                propagation,
+                AccessControlType.Allow));
+            security.AddAccessRule(new FileSystemAccessRule(
+                new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
+                FileSystemRights.FullControl,
+                inheritance,
+                propagation,
+                AccessControlType.Allow));
+            SecurityIdentifier user = WindowsIdentity.GetCurrent().User;
+            security.AddAccessRule(new FileSystemAccessRule(
+                user,
+                FileSystemRights.ReadAndExecute |
+                    FileSystemRights.Delete |
+                    FileSystemRights.DeleteSubdirectoriesAndFiles,
+                inheritance,
+                propagation,
+                AccessControlType.Allow));
+            return security;
+        }
+
         private static void EnsureDirectory(string path, DirectorySecurity security)
         {
             if (!Directory.Exists(path))
@@ -1354,18 +1397,24 @@ namespace ScreenOffTray.Installer
         {
             private readonly string root;
             private readonly FileStream heldOpen;
+            private readonly bool restricted;
+            private readonly DirectorySecurity originalSecurity;
             private bool disposed;
 
             internal ProtectedPayload(
                 string directory,
                 string executable,
                 string root,
-                FileStream heldOpen)
+                FileStream heldOpen,
+                bool restricted,
+                DirectorySecurity originalSecurity)
             {
                 DirectoryPath = directory;
                 ExecutablePath = executable;
                 this.root = root;
                 this.heldOpen = heldOpen;
+                this.restricted = restricted;
+                this.originalSecurity = originalSecurity;
             }
 
             internal string DirectoryPath { get; private set; }
@@ -1377,6 +1426,18 @@ namespace ScreenOffTray.Installer
                     return;
                 disposed = true;
                 heldOpen.Dispose();
+                if (restricted)
+                {
+                    // Reopen write access for cleanup only, after the payload ran.
+                    try
+                    {
+                        if (originalSecurity != null)
+                            Directory.SetAccessControl(DirectoryPath, originalSecurity);
+                    }
+                    catch
+                    {
+                    }
+                }
                 TryDeleteOwnedDirectory(DirectoryPath, root);
             }
         }
