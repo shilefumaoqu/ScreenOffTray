@@ -557,8 +557,16 @@ namespace ScreenOffTray.Installer
                         // The launcher runs as a normal user, so the staging folder
                         // starts writable. Close it down to read+execute before the
                         // elevated launch, so a side-by-side DLL cannot be planted.
-                        Directory.SetAccessControl(staging, BuildStagingSecurity());
-                        restricted = true;
+                        // Best effort: a filesystem that rejects the ACL change must
+                        // not fail the installation.
+                        try
+                        {
+                            Directory.SetAccessControl(staging, BuildStagingSecurity());
+                            restricted = true;
+                        }
+                        catch
+                        {
+                        }
                     }
                     return new ProtectedPayload(staging, path, root, heldOpen, restricted, security);
                 }
