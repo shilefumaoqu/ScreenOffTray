@@ -142,13 +142,24 @@
   };
 
   function flashCloseHint() {
-    var original = btnClose.getAttribute("title");
+    if (btnClose.blockedTimer) window.clearTimeout(btnClose.blockedTimer);
+    if (!btnClose.blockedOriginalTitle) {
+      btnClose.blockedOriginalTitle = btnClose.getAttribute("title") || "关闭";
+      btnClose.blockedOriginalLabel = btnClose.getAttribute("aria-label") || "";
+    }
     btnClose.setAttribute("title", "安装进行中，完成前无法关闭");
     btnClose.setAttribute("aria-label", "安装进行中，完成前无法关闭");
     btnClose.classList.add("close-blocked");
-    window.clearTimeout(btnClose.blockedTimer);
     btnClose.blockedTimer = window.setTimeout(function () {
-      btnClose.setAttribute("title", original || "关闭");
+      btnClose.blockedTimer = null;
+      btnClose.setAttribute("title", btnClose.blockedOriginalTitle);
+      if (btnClose.blockedOriginalLabel) {
+        btnClose.setAttribute("aria-label", btnClose.blockedOriginalLabel);
+      } else {
+        btnClose.removeAttribute("aria-label");
+      }
+      btnClose.blockedOriginalTitle = null;
+      btnClose.blockedOriginalLabel = null;
       btnClose.classList.remove("close-blocked");
     }, 1800);
   }

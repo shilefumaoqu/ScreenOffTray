@@ -140,8 +140,8 @@
       overflow: hidden;
       transition: background 0.25s ease, border-color 0.25s ease, box-shadow 0.25s ease;
     }
-    /* Standalone preview: hold one card height so switching steps does not shift the card. */
-    html:not([data-surface="installer"]) .card-win { min-height: 337px; }
+    /* Standalone preview: fix one card height so switching steps never shifts the card. */
+    html:not([data-surface="installer"]) .card-win { height: 337px; overflow-y: auto; }
 
     /* Subtle Ambient Aura Behind Top Icon */
     .card-aura {
@@ -315,6 +315,13 @@
     .prog-pct {
       font-variant-numeric: tabular-nums;
       font-weight: 600; color: var(--accent);
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+      }
     }
   </style>
 </head>
