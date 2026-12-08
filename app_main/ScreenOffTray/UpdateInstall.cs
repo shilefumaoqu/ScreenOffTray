@@ -146,7 +146,10 @@ namespace ScreenOffTray
                         pipe.Dispose();pipe=null;
                         if(!parent.WaitForExit(60000))throw new TimeoutException("The application is still restoring or saving; update was not installed");
                         parentExited=true;
-                        using(var setup=Process.Start(new ProcessStartInfo(Path.Combine(directory,"installer.exe"),InstallerArguments(ticket.Directory)){UseShellExecute=true,Verb="runas",WorkingDirectory=directory})) {
+                        // Start the launcher unelevated: it elevates only the native
+                        // setup payload, so a config file dropped next to the launcher
+                        // never runs with an administrator token.
+                        using(var setup=Process.Start(new ProcessStartInfo(Path.Combine(directory,"installer.exe"),InstallerArguments(ticket.Directory)){UseShellExecute=true,WorkingDirectory=directory})) {
                             if(setup==null)throw new IOException("Installer did not start");
                             setup.WaitForExit();if(setup.ExitCode==3010){Show(ticket,"更新文件已安装，请手动重启 Windows。","Update files installed. Restart Windows manually.");return 10;}
                             // Inno Setup exit 7 means the Preparing to Install stage blocked copying.

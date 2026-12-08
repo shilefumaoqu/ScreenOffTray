@@ -26,7 +26,6 @@ namespace ScreenOffTray.Installer
         private const string WebViewWpfResource = "Microsoft.Web.WebView2.Wpf.dll";
         private const string WebViewLoaderResource = "WebView2Loader.dll";
         private const string ProgressPrefix = "SCREENOFFTRAY_PROGRESS=";
-        private const string ElevatedSwitch = "--screenofftray-elevated-install";
         private const string NativeLaunchSuppressionArgument = "/SOTNONATIVELAUNCH=1";
         private const string ResumeFirstInstallArgument = "/RESUMEFIRSTINSTALL=1";
         private const string RestartExitCodeArgument = "/RESTARTEXITCODE=3010";
@@ -57,8 +56,6 @@ namespace ScreenOffTray.Installer
 
         private static int Run(string[] args)
         {
-            if (args.Length == 2 && String.Equals(args[0], ElevatedSwitch, StringComparison.Ordinal))
-                return RunElevatedRequest(args[1]);
             if (args.Length != 0)
                 return RunExplicitCommandLine();
 
@@ -88,49 +85,7 @@ namespace ScreenOffTray.Installer
             if (IsElevated())
                 return RunInnoSetup(commandLine);
 
-            return StartElevatedSelf("args|" + ToBase64(commandLine));
-        }
-
-        private static int RunElevatedRequest(string encodedRequest)
-        {
-            if (!IsElevated())
-                return InnoLaunchFailure;
-
-            string mode;
-            string first;
-            string second;
-            if (!TryDecodeRequest(encodedRequest, out mode, out first, out second))
-                return InnoLaunchFailure;
-
-            if (String.Equals(mode, "args", StringComparison.Ordinal))
-                return RunInnoSetup(FromBase64(first));
-            if (String.Equals(mode, "native", StringComparison.Ordinal))
-            {
-                if (!String.Equals(first, "0", StringComparison.Ordinal) &&
-                    !String.Equals(first, "1", StringComparison.Ordinal))
-                    return InnoLaunchFailure;
-                return RunInnoSetup(BuildNativeArguments(
-                    String.Equals(first, "1", StringComparison.Ordinal)));
-            }
-            if (String.Equals(mode, "ui", StringComparison.Ordinal))
-            {
-                string progressRequestId;
-                string progressRequesterSid;
-                string progressPayload = second.Length == 0 ? "" : FromBase64(second);
-                if (progressPayload.Length == 0)
-                    return RunSilentInstall(FromBase64(first), null, null);
-                if (!TryDecodeProgressRequest(
-                    progressPayload,
-                    out progressRequestId,
-                    out progressRequesterSid))
-                    return InnoLaunchFailure;
-                return RunSilentInstall(
-                    FromBase64(first),
-                    progressRequestId,
-                    progressRequesterSid);
-            }
-
-            return InnoLaunchFailure;
+            return RunInnoSetupElevated(commandLine);
         }
 
         private static int RunInteractiveInstaller()
@@ -242,8 +197,8 @@ namespace ScreenOffTray.Installer
             if (IsElevated())
                 return RunInnoSetup(BuildNativeArguments(resumeFirstInstall));
 
-            int exitCode = StartElevatedSelf(
-                "native|" + (resumeFirstInstall ? "1" : "0"));
+            int exitCode = RunInnoSetupElevated(
+                BuildNativeArguments(resumeFirstInstall));
             if (exitCode != 0)
                 return exitCode;
 
@@ -290,23 +245,14 @@ namespace ScreenOffTray.Installer
                     return 7;
             }
 
-            string progressRequestId;
-            string progressRequesterSid;
-            string progressPayload;
-            bool hasProgressRequest = TryCreateProgressRequest(
-                out progressRequestId,
-                out progressRequesterSid,
-                out progressPayload);
-            string request = "ui|" + ToBase64(normalized) + "|" +
-                (hasProgressRequest ? ToBase64(progressPayload) : "");
             if (report != null)
                 report(-1, "正在等待 Windows 安装确认…");
 
+            string logPath = TryCreateProgressLog();
             var stop = new ManualResetEvent(false);
             Thread monitor = null;
-            if (report != null && hasProgressRequest)
+            if (report != null && logPath != null)
             {
-                string logPath = GetProgressLogPath(progressRequestId);
                 monitor = new Thread(
                     new ThreadStart(delegate { MonitorProgressLog(logPath, report, stop); }))
                 {
@@ -320,11 +266,9 @@ namespace ScreenOffTray.Installer
             try
             {
                 exitCode = IsElevated()
-                    ? RunSilentInstall(
-                        normalized,
-                        hasProgressRequest ? progressRequestId : null,
-                        hasProgressRequest ? progressRequesterSid : null)
-                    : StartElevatedSelf(request);
+                    ? RunSilentInstall(normalized, logPath)
+                    : RunInnoSetupElevated(
+                        JoinArguments(BuildSilentArguments(normalized, logPath)));
             }
             finally
             {
@@ -346,37 +290,63 @@ namespace ScreenOffTray.Installer
             return exitCode;
         }
 
-        private static int RunSilentInstall(
-            string directory,
-            string progressRequestId,
-            string progressRequesterSid)
+        private static List<string> BuildSilentArguments(string directory, string logPath)
         {
-            string normalized = NormalizeDirectory(directory);
             var arguments = new List<string>
             {
                 "/VERYSILENT",
                 "/SUPPRESSMSGBOXES",
                 "/NORESTART",
                 RestartExitCodeArgument,
-                "/DIR=" + normalized
+                "/DIR=" + NormalizeDirectory(directory)
             };
-            if (!String.IsNullOrEmpty(progressRequestId) &&
-                !String.IsNullOrEmpty(progressRequesterSid))
+            if (!String.IsNullOrEmpty(logPath))
+                arguments.Add("/LOG=" + logPath);
+            return arguments;
+        }
+
+        private static int RunSilentInstall(string directory, string logPath)
+        {
+            return RunInnoSetup(JoinArguments(BuildSilentArguments(directory, logPath)));
+        }
+
+        // The launcher never runs elevated. Elevation is granted to the native
+        // Inno Setup payload only, so a .NET configuration file dropped next to
+        // the launcher cannot execute code with an administrator token.
+        private static int RunInnoSetupElevated(string arguments)
+        {
+            arguments = AddInnoLaunchSuppression(arguments);
+            ProtectedPayload payload = null;
+            try
             {
-                try
+                payload = ExtractInnoSetup();
+                var start = new ProcessStartInfo(payload.ExecutablePath, arguments)
                 {
-                    string logPath = PrepareProgressLog(
-                        progressRequestId,
-                        progressRequesterSid);
-                    arguments.Add("/LOG=" + logPath);
-                }
-                catch
+                    UseShellExecute = true,
+                    Verb = "runas",
+                    WorkingDirectory = payload.DirectoryPath
+                };
+                using (Process setup = Process.Start(start))
                 {
-                    // Progress is optional. Installation never accepts a log path
-                    // chosen by the lower-privilege parent process.
+                    if (setup == null)
+                        return InnoLaunchFailure;
+                    setup.WaitForExit();
+                    return setup.ExitCode;
                 }
             }
-            return RunInnoSetup(JoinArguments(arguments));
+            catch (Win32Exception ex)
+            {
+                return ex.NativeErrorCode == UacCancelled ? UacCancelled : InnoLaunchFailure;
+            }
+            catch
+            {
+                return InnoLaunchFailure;
+            }
+            finally
+            {
+                if (payload != null)
+                    payload.Dispose();
+            }
         }
 
         private static int RunInnoSetup(string arguments)
@@ -418,43 +388,6 @@ namespace ScreenOffTray.Installer
             {
                 if (payload != null)
                     payload.Dispose();
-            }
-        }
-
-        private static int StartElevatedSelf(string encodedRequest)
-        {
-            string executable = Assembly.GetExecutingAssembly().Location;
-            try
-            {
-                // The lock makes the exact elevated image path non-replaceable until
-                // the consenting child has opened and mapped it.
-                using (var imageLock = new FileStream(
-                    executable, FileMode.Open, FileAccess.Read, FileShare.Read))
-                {
-                    string arguments = QuoteArgument(ElevatedSwitch) + " " +
-                        QuoteArgument(EncodeElevatedRequest(encodedRequest));
-                    var start = new ProcessStartInfo(executable, arguments)
-                    {
-                        UseShellExecute = true,
-                        Verb = "runas",
-                        WorkingDirectory = Path.GetDirectoryName(executable)
-                    };
-                    using (Process elevated = Process.Start(start))
-                    {
-                        if (elevated == null)
-                            return InnoLaunchFailure;
-                        elevated.WaitForExit();
-                        return elevated.ExitCode;
-                    }
-                }
-            }
-            catch (Win32Exception ex)
-            {
-                return ex.NativeErrorCode == UacCancelled ? UacCancelled : InnoLaunchFailure;
-            }
-            catch
-            {
-                return InnoLaunchFailure;
             }
         }
 
@@ -575,27 +508,31 @@ namespace ScreenOffTray.Installer
 
         private static ProtectedPayload ExtractInnoSetup()
         {
-            if (!IsElevated())
-                throw new InvalidOperationException("Elevated payload staging requires an administrator token.");
-
             byte[] bytes = ReadResource(InnoResource, 256 * 1024 * 1024);
             if (bytes.Length < 65536 || bytes[0] != (byte)'M' || bytes[1] != (byte)'Z')
                 throw new BadImageFormatException("Embedded Inno Setup is not a valid executable.");
 
-            string root = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-                "ScreenOffTray.Installer", "Staging");
-            DirectorySecurity security = BuildDirectorySecurity(true);
+            bool elevated = IsElevated();
+            string root = elevated
+                ? Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                    "ScreenOffTray.Installer", "Staging")
+                : Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "ScreenOffTray", "InstallerShell", "Staging");
+            DirectorySecurity security = BuildDirectorySecurity(elevated);
             EnsureDirectory(root, security);
             RejectReparsePoints(root);
 
             string staging = Path.Combine(root, Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(staging, security);
             RejectReparsePoints(staging);
-            string path = Path.Combine(staging, InnoResource);
+            // Name the staged payload like the product setup so the elevation
+            // prompt shows a recognizable program instead of "InnoSetup.exe".
+            string path = Path.Combine(staging, StagedSetupFileName());
             try
             {
-                var fileSecurity = BuildFileSecurity(true);
+                var fileSecurity = BuildFileSecurity(elevated);
                 using (var file = new FileStream(
                     path,
                     FileMode.CreateNew,
@@ -608,9 +545,19 @@ namespace ScreenOffTray.Installer
                     file.Write(bytes, 0, bytes.Length);
                     file.Flush();
                 }
-                AssertFileHash(path, bytes);
+                // Open the read lock first, then verify through that same handle:
+                // the payload cannot be swapped between the hash check and launch.
                 var heldOpen = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-                return new ProtectedPayload(staging, path, root, heldOpen);
+                try
+                {
+                    AssertFileHash(heldOpen, bytes);
+                    return new ProtectedPayload(staging, path, root, heldOpen);
+                }
+                catch
+                {
+                    heldOpen.Dispose();
+                    throw;
+                }
             }
             catch
             {
@@ -619,129 +566,44 @@ namespace ScreenOffTray.Installer
             }
         }
 
-        private static bool TryCreateProgressRequest(
-            out string requestId,
-            out string requesterSid,
-            out string payload)
+        private static string StagedSetupFileName()
         {
-            requestId = Guid.NewGuid().ToString("N");
-            requesterSid = null;
-            payload = null;
             try
             {
-                using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
-                {
-                    if (identity.User == null || !identity.User.IsAccountSid())
-                        return false;
-                    requesterSid = identity.User.Value;
-                }
-                payload = requestId + "|" + requesterSid;
-                return true;
+                Version version = new Version(FileVersionInfo.GetVersionInfo(
+                    Assembly.GetExecutingAssembly().Location).FileVersion);
+                return String.Format(
+                    "{0}-{1}.{2}.{3}-Setup-x64.exe",
+                    AppName, version.Major, version.Minor, version.Build);
             }
             catch
             {
-                requestId = null;
-                requesterSid = null;
-                payload = null;
-                return false;
+                return InnoResource;
             }
         }
 
-        private static bool TryDecodeProgressRequest(
-            string payload,
-            out string requestId,
-            out string requesterSid)
+        // The elevated native setup writes this log; the unelevated launcher only
+        // reads the phase markers out of it.
+        private static string TryCreateProgressLog()
         {
-            requestId = null;
-            requesterSid = null;
             try
             {
-                string[] parts = (payload ?? "").Split('|');
-                Guid requestGuid;
-                if (parts.Length != 2 ||
-                    !Guid.TryParseExact(parts[0], "N", out requestGuid))
-                    return false;
-                SecurityIdentifier sid = ParseSecurityIdentifier(parts[1]);
-                if (!sid.IsAccountSid())
-                    return false;
-                requestId = parts[0];
-                requesterSid = sid.Value;
-                return true;
+                string root = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "ScreenOffTray", "InstallerShell", "Logs");
+                EnsureDirectory(root, BuildDirectorySecurity(false));
+                RejectReparsePoints(root);
+
+                string requestRoot = Path.Combine(root, Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(requestRoot, BuildDirectorySecurity(false));
+                RejectReparsePoints(requestRoot);
+                return Path.Combine(requestRoot, "install.log");
             }
             catch
             {
-                return false;
+                // Progress is optional; installation must still run without it.
+                return null;
             }
-        }
-
-        private static string GetProgressLogPath(string requestId)
-        {
-            Guid parsed;
-            if (!Guid.TryParseExact(requestId ?? "", "N", out parsed))
-                throw new InvalidDataException("Progress request identity is invalid.");
-            return Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-                "ScreenOffTray.Installer",
-                "InstallLogs",
-                requestId,
-                "install.log");
-        }
-
-        private static string PrepareProgressLog(
-            string requestId,
-            string requesterSid)
-        {
-            if (!IsElevated())
-                throw new InvalidOperationException("Secure installer logs require an administrator token.");
-            string parsedRequestId;
-            string parsedRequesterSid;
-            if (!TryDecodeProgressRequest(
-                (requestId ?? "") + "|" + (requesterSid ?? ""),
-                out parsedRequestId,
-                out parsedRequesterSid))
-                throw new InvalidDataException("Progress request identity is invalid.");
-
-            SecurityIdentifier requester =
-                ParseSecurityIdentifier(parsedRequesterSid);
-            string applicationRoot = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-                "ScreenOffTray.Installer");
-            string logsRoot = Path.Combine(applicationRoot, "InstallLogs");
-            string requestRoot = Path.Combine(logsRoot, parsedRequestId);
-
-            EnsureDirectory(
-                applicationRoot,
-                BuildProgressTraversalSecurity(requester));
-            EnsureDirectory(
-                logsRoot,
-                BuildProgressTraversalSecurity(requester));
-            EnsureDirectory(
-                requestRoot,
-                BuildProgressDirectorySecurity(requester));
-
-            string path = Path.Combine(requestRoot, "install.log");
-            RejectReparsePoints(requestRoot);
-            if (File.Exists(path))
-                throw new IOException("Installer progress log identity was reused.");
-            using (var file = new FileStream(
-                path,
-                FileMode.CreateNew,
-                FileSystemRights.ReadData |
-                    FileSystemRights.WriteData |
-                    FileSystemRights.AppendData |
-                    FileSystemRights.ReadAttributes |
-                    FileSystemRights.WriteAttributes |
-                    FileSystemRights.ReadPermissions |
-                    FileSystemRights.Synchronize,
-                FileShare.Read,
-                4096,
-                FileOptions.WriteThrough,
-                BuildProgressFileSecurity(requester)))
-            {
-                file.Flush();
-            }
-            RejectReparsePoints(requestRoot);
-            return path;
         }
 
         private static void MonitorProgressLog(
@@ -1286,41 +1148,6 @@ namespace ScreenOffTray.Installer
             return security;
         }
 
-        private static DirectorySecurity BuildProgressTraversalSecurity(
-            SecurityIdentifier requester)
-        {
-            DirectorySecurity security = BuildDirectorySecurity(true);
-            security.AddAccessRule(new FileSystemAccessRule(
-                requester,
-                FileSystemRights.Traverse,
-                AccessControlType.Allow));
-            return security;
-        }
-
-        private static DirectorySecurity BuildProgressDirectorySecurity(
-            SecurityIdentifier requester)
-        {
-            DirectorySecurity security = BuildDirectorySecurity(true);
-            security.AddAccessRule(new FileSystemAccessRule(
-                requester,
-                FileSystemRights.ReadAndExecute,
-                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
-                PropagationFlags.None,
-                AccessControlType.Allow));
-            return security;
-        }
-
-        private static FileSecurity BuildProgressFileSecurity(
-            SecurityIdentifier requester)
-        {
-            FileSecurity security = BuildFileSecurity(true);
-            security.AddAccessRule(new FileSystemAccessRule(
-                requester,
-                FileSystemRights.Read,
-                AccessControlType.Allow));
-            return security;
-        }
-
         private static void EnsureDirectory(string path, DirectorySecurity security)
         {
             if (!Directory.Exists(path))
@@ -1401,62 +1228,6 @@ namespace ScreenOffTray.Installer
                 if (left[index] != right[index])
                     return false;
             return true;
-        }
-
-        private static string ToBase64(string value)
-        {
-            return Convert.ToBase64String(Encoding.UTF8.GetBytes(value ?? ""));
-        }
-
-        private static SecurityIdentifier ParseSecurityIdentifier(string value)
-        {
-            IntPtr pointer;
-            if (!ConvertStringSidToSid(value, out pointer))
-                throw new Win32Exception(Marshal.GetLastWin32Error());
-            try
-            {
-                return new SecurityIdentifier(pointer);
-            }
-            finally
-            {
-                LocalFree(pointer);
-            }
-        }
-
-        private static string FromBase64(string value)
-        {
-            return Encoding.UTF8.GetString(Convert.FromBase64String(value ?? ""));
-        }
-
-        private static string EncodeElevatedRequest(string request)
-        {
-            return ToBase64(request);
-        }
-
-        private static bool TryDecodeRequest(
-            string encoded,
-            out string mode,
-            out string first,
-            out string second)
-        {
-            mode = null;
-            first = "";
-            second = "";
-            try
-            {
-                string[] parts = FromBase64(encoded).Split(new[] { '|' }, 3);
-                if (parts.Length < 2 || parts[0].Length > 16)
-                    return false;
-                mode = parts[0];
-                first = parts[1];
-                if (parts.Length == 3)
-                    second = parts[2];
-                return true;
-            }
-            catch
-            {
-                return false;
-            }
         }
 
         private static string JoinArguments(IEnumerable<string> arguments)
