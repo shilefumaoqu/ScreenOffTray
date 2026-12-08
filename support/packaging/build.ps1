@@ -124,7 +124,7 @@ $launcherRelative = 'support/packaging/Installer'
 $launcherInputs = @("$launcherRelative/InstallerProgram.cs", "$launcherRelative/InstallerWindow.cs",
     "$launcherRelative/InstallerBridge.js", "$launcherRelative/app.manifest",
     'support/packaging/Template/Installer.html', 'support/packaging/Template/InstallerHost.css',
-    'app_main/ScreenOffTray.Settings/Assets/app-icon.png', 'support/resources/图标/ScreenOffTray.ico')
+    'support/resources/图标/ScreenOffTray.ico')
 foreach ($item in $launcherInputs) { Copy-SourceFile $item }
 $launcherResources = [ordered]@{
     'InnoSetup.exe' = $innerSetup
@@ -134,7 +134,6 @@ $launcherResources = [ordered]@{
     'Installer.html' = Join-Path $source 'support/packaging/Template/Installer.html'
     'InstallerHost.css' = Join-Path $source 'support/packaging/Template/InstallerHost.css'
     'InstallerBridge.js' = Join-Path $source "$launcherRelative/InstallerBridge.js"
-    'app-icon.png' = Join-Path $source 'app_main/ScreenOffTray.Settings/Assets/app-icon.png'
 }
 $references = @('/reference:System.Drawing.dll', '/reference:System.Windows.Forms.dll', '/reference:System.Web.Extensions.dll')
 foreach ($name in @('PresentationCore.dll','PresentationFramework.dll','WindowsBase.dll','System.Xaml.dll')) {

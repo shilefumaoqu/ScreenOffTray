@@ -6,7 +6,6 @@
 
   document.documentElement.dataset.surface = "installer";
 
-  var app = document.getElementById("app");
   var card = document.getElementById("cardWin");
   var dirInput = document.getElementById("dirInput");
   var btnBrowse = document.getElementById("btnBrowse");
@@ -174,6 +173,5 @@
     }
   });
 
-  app.dataset.theme = app.dataset.theme || "light";
   post("ready");
 })();

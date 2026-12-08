@@ -11,7 +11,6 @@ using System.Windows.Media;
 using System.Windows.Shell;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
-using Microsoft.Win32;
 using ScreenOffTray.SettingsUi;
 
 namespace ScreenOffTray.Installer
@@ -19,7 +18,6 @@ namespace ScreenOffTray.Installer
     internal sealed class InstallerWindow : Window
     {
         private const string DocumentUri = "https://screenofftray.invalid/installer";
-        private const string IconSource = "src=\"../../../app_main/ScreenOffTray.Settings/Assets/app-icon.png\"";
         private readonly string profileDirectory;
         private readonly bool isUpgrade;
         private readonly Func<string, Action<int, string>, Task<int>> install;
@@ -78,13 +76,12 @@ namespace ScreenOffTray.Installer
         private void ApplyNativeSurface(object sender, EventArgs e)
         {
             IntPtr handle = new WindowInteropHelper(this).EnsureHandle();
-            bool dark = SystemDark();
-            bool glass = NativeBackdrop.Apply(handle, dark, false, SystemParameters.HighContrast);
+            bool glass = NativeBackdrop.Apply(handle, false, false, SystemParameters.HighContrast);
             HwndSource source = HwndSource.FromHwnd(handle);
             if (source != null && source.CompositionTarget != null) {
                 source.CompositionTarget.BackgroundColor = glass
                     ? Colors.Transparent
-                    : dark ? Color.FromRgb(14, 15, 18) : Colors.White;
+                    : Colors.White;
             }
             NativeBackdrop.Clip(handle, 22);
         }
@@ -183,26 +180,25 @@ namespace ScreenOffTray.Installer
         {
             string html = ReadTextResource("Installer.html");
             string htmlTag = "<html lang=\"zh-CN\">";
-            string styleMarker = "<!-- APP_STYLE -->";
-            string scriptMarker = "/* APP_SCRIPT */";
+            const string scriptTag = "<script>";
+            const string scriptEndTag = "</script>";
+            int scriptStart = html.IndexOf(scriptTag, StringComparison.Ordinal);
+            int scriptEnd = html.IndexOf(scriptEndTag, StringComparison.Ordinal);
             if (html.IndexOf(htmlTag, StringComparison.Ordinal) < 0 ||
-                html.IndexOf(styleMarker, StringComparison.Ordinal) < 0 ||
-                html.IndexOf(scriptMarker, StringComparison.Ordinal) < 0 ||
-                html.IndexOf(IconSource, StringComparison.Ordinal) < 0)
-                throw new InvalidDataException("Installer HTML does not contain the expected host markers.");
+                html.IndexOf("<head>", StringComparison.Ordinal) < 0 ||
+                scriptStart < 0 || scriptEnd < scriptStart + scriptTag.Length ||
+                html.IndexOf(scriptTag, scriptEnd + scriptEndTag.Length, StringComparison.Ordinal) >= 0)
+                throw new InvalidDataException("The installer template has unexpected document structure.");
 
             string csp = "<meta http-equiv=\"Content-Security-Policy\" content=\"" +
                 "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
                 "img-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; " +
-                "base-uri 'none'; form-action 'none'\"><style>" +
-                ReadTextResource("InstallerHost.css") + "</style>";
-
-            return html
-                .Replace(htmlTag, "<html lang=\"zh-CN\" data-surface=\"installer\" data-theme=\"" +
-                    (SystemDark() ? "dark" : "light") + "\">")
-                .Replace(styleMarker, csp)
-                .Replace(scriptMarker, ReadTextResource("InstallerBridge.js"))
-                .Replace(IconSource, "src=\"" + ReadPngDataUrl("app-icon.png") + "\"");
+                "base-uri 'none'; form-action 'none'\">";
+            string bridge = ReadTextResource("InstallerBridge.js");
+            return (html.Substring(0, scriptStart + scriptTag.Length) + bridge + html.Substring(scriptEnd))
+                .Replace(htmlTag, "<html lang=\"zh-CN\" data-surface=\"installer\" data-theme=\"light\">")
+                .Replace("<head>", "<head>" + csp)
+                .Replace("</head>", "<style>" + ReadTextResource("InstallerHost.css") + "</style></head>");
         }
 
         private void ReceiveWebMessage(object sender, CoreWebView2WebMessageReceivedEventArgs args)
@@ -404,24 +400,6 @@ namespace ScreenOffTray.Installer
                 using (var reader = new StreamReader(stream, Encoding.UTF8, true))
                     return reader.ReadToEnd();
             }
-        }
-
-        private static string ReadPngDataUrl(string name)
-        {
-            using (Stream stream = typeof(InstallerWindow).Assembly.GetManifestResourceStream(name)) {
-                if (stream == null) throw new InvalidDataException("Missing installer resource: " + name);
-                using (var buffer = new MemoryStream()) {
-                    stream.CopyTo(buffer);
-                    return "data:image/png;base64," + Convert.ToBase64String(buffer.ToArray());
-                }
-            }
-        }
-
-        private static bool SystemDark()
-        {
-            return Object.Equals(Registry.GetValue(
-                @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
-                "AppsUseLightTheme", 1), 0);
         }
 
         private sealed class WebMessage

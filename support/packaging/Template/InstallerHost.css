@@ -1,4 +1,7 @@
 /* Host-only overrides when Installer.html is mounted inside a native WebView2/WPF frameless window. */
+html[data-surface="installer"] {
+  color-scheme: light;
+}
 html[data-surface="installer"],
 html[data-surface="installer"] body,
 html[data-surface="installer"] .shell {
@@ -21,9 +24,6 @@ html[data-surface="installer"] .shell {
 [data-surface="installer"] .card-win {
   width: 100%;
   height: 100%;
-  border-radius: 0;
-  border-color: transparent;
-  box-shadow: none;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
