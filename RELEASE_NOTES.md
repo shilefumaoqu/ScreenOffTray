@@ -2,13 +2,17 @@
 
 ## 简体中文
 
-- 安装程序改用磨砂卡片界面：安装、进度和完成三步共用一套样式，保留浅色磨砂、原生圆角和右上角悬浮关闭键。安装进行中点击关闭会提示完成前无法关闭。
+- 安装程序全面升级为三步磨砂卡片界面（安装 / 进度 / 完成与异常），优化了三页排版与底部留白，启动即请求管理员权限，首屏绘制完成后居中显示以消除空白期。
+- 安装前自动检测旧程序运行状态并给出清晰中文提示；静默安装异常时自动从安装日志提取真实中文原因并提供「查看日志」入口；装完通过桌面资源管理器令牌降权，以普通用户权限启动托盘。
+- 覆盖升级支持自由更改安装目录（自动同步驱动文件、更新自启路径并按白名单清理旧目录程序文件；应用内静默更新保持原目录并加固配置文件只读锁）。
 - 「关于」页的「数据与帮助」新增项目主页入口，可直接打开 GitHub 仓库。
 - 修复静音读数过期时可能丢失已恢复的白名单音源；自动关屏在最终提交前再复核一次播放保护。
 
 ## English
 
-- Setup now uses the frosted-card layout for the install, progress and completion screens, keeping the light frosted surface, native rounded corners and the floating close button. Closing during installation now reports that it is blocked until setup finishes.
+- Setup is redesigned as a three-step frosted-card wizard (install, progress, completion/error) with balanced spacing, upfront UAC elevation, and off-screen pre-render to eliminate initial blank flashes.
+- Preflight checks detect a running ScreenOffTray instance before setup starts; failures extract readable error details from the setup log with a direct View Log button; after installation, the tray app launches de-elevated as the standard desktop user.
+- Interactive upgrades can now choose a new installation folder (copying driver files, updating the matching startup entry, and cleaning allowlisted files from the previous folder), while in-app silent updates keep the registered folder and lock `installer.exe.config`.
 - About adds a project homepage entry under Data and help that opens the GitHub repository.
 - Keep resumed allowlisted audio visible when silence readings expire, and recheck playback protection right before committing an automatic display-off.
 

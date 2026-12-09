@@ -9,9 +9,11 @@ using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Shell;
+using System.Windows.Threading;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
 using ScreenOffTray.SettingsUi;
+using SetupResult = ScreenOffTray.Installer.InstallerProgram.SetupResult;
 
 namespace ScreenOffTray.Installer
 {
@@ -20,7 +22,7 @@ namespace ScreenOffTray.Installer
         private const string DocumentUri = "https://screenofftray.invalid/installer";
         private readonly string profileDirectory;
         private readonly bool isUpgrade;
-        private readonly Func<string, Action<int, string>, Task<int>> install;
+        private readonly Func<string, Action<int, string>, SetupResult> install;
         private readonly Func<string, string> finish;
         private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 16384 };
         private readonly WebView2CompositionControl web = new WebView2CompositionControl {
@@ -28,17 +30,25 @@ namespace ScreenOffTray.Installer
         };
         private readonly TaskCompletionSource<bool> bridgeReady =
             new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource<bool> firstPaint =
+            new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly DispatcherTimer initializationTimer = new DispatcherTimer {
+            Interval = TimeSpan.FromSeconds(12)
+        };
         private string directory;
         private bool browserReady;
+        private bool browserFailed;
         private bool initialized;
+        private bool revealed;
         private bool installing;
         private bool finishing;
+        private string finishError;
         private bool closed;
-        private bool fallbackClose;
+        private bool closingForRecovery;
         private bool requiresFallback;
 
         internal InstallerWindow(string profileDirectory, string directory, bool isUpgrade,
-            Func<string, Action<int, string>, Task<int>> install, Func<string, string> finish)
+            Func<string, Action<int, string>, SetupResult> install, Func<string, string> finish)
         {
             if (install == null) throw new ArgumentNullException("install");
             if (finish == null) throw new ArgumentNullException("finish");
@@ -54,10 +64,27 @@ namespace ScreenOffTray.Installer
             Height = 344;
             WindowStyle = WindowStyle.None;
             ResizeMode = ResizeMode.NoResize;
-            WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            WindowStartupLocation = WindowStartupLocation.Manual;
+            Left = -32000;
+            Top = -32000;
+            ShowInTaskbar = false;
             Background = Brushes.Transparent;
             Content = web;
             Opacity = 0;
+            initializationTimer.Tick += delegate {
+                initializationTimer.Stop();
+                if (!initialized && !closed) TriggerFallback();
+            };
+            Loaded += StartInitialization;
+            Closed += FinishWindow;
+        }
+
+        internal bool RequiresFallback { get { return requiresFallback; } }
+        internal SetupResult InstallResult { get; private set; }
+
+        private void Reveal()
+        {
+            initializationTimer.Stop();
             WindowChrome.SetWindowChrome(this, new WindowChrome {
                 CaptionHeight = 0,
                 ResizeBorderThickness = new Thickness(0),
@@ -66,15 +93,6 @@ namespace ScreenOffTray.Installer
                 UseAeroCaptionButtons = false
             });
 
-            SourceInitialized += ApplyNativeSurface;
-            Loaded += StartInitialization;
-            Closed += FinishWindow;
-        }
-
-        internal bool RequiresFallback { get { return requiresFallback; } }
-
-        private void ApplyNativeSurface(object sender, EventArgs e)
-        {
             IntPtr handle = new WindowInteropHelper(this).EnsureHandle();
             bool glass = NativeBackdrop.Apply(handle, false, false, SystemParameters.HighContrast);
             HwndSource source = HwndSource.FromHwnd(handle);
@@ -84,6 +102,14 @@ namespace ScreenOffTray.Installer
                     : Colors.White;
             }
             NativeBackdrop.Clip(handle, 22);
+            Rect workArea = SystemParameters.WorkArea;
+            Left = workArea.Left + (workArea.Width - Width) / 2;
+            Top = workArea.Top + (workArea.Height - Height) / 2;
+            ShowInTaskbar = true;
+            Opacity = 1;
+            revealed = true;
+            Activate();
+            web.Focus();
         }
 
         private void StartInitialization(object sender, RoutedEventArgs e)
@@ -98,10 +124,18 @@ namespace ScreenOffTray.Installer
         private async void BeginBrowserInitialization()
         {
             try {
+                initializationTimer.Start();
                 var options = new CoreWebView2EnvironmentOptions {
                     AllowSingleSignOnUsingOSPrimaryAccount = false
                 };
-                var environment = await CoreWebView2Environment.CreateAsync(null, profileDirectory, options);
+                string runtime = InstallerProgram.GetMachineWebViewRuntime();
+                // Explicit process overrides keep elevated WebView2 off per-user paths and browser arguments.
+                Environment.SetEnvironmentVariable("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", runtime);
+                Environment.SetEnvironmentVariable("WEBVIEW2_USER_DATA_FOLDER", profileDirectory);
+                Environment.SetEnvironmentVariable("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--no-first-run");
+                Environment.SetEnvironmentVariable("WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER", null);
+                Environment.SetEnvironmentVariable("WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER", null);
+                var environment = await CoreWebView2Environment.CreateAsync(runtime, profileDirectory, options);
                 if (closed) return;
                 await web.EnsureCoreWebView2Async(environment);
                 if (closed) return;
@@ -121,17 +155,15 @@ namespace ScreenOffTray.Installer
                 };
                 browser.Navigate(DocumentUri);
 
-                if (await Task.WhenAny(bridgeReady.Task, Task.Delay(12000)) != bridgeReady.Task)
-                    throw new TimeoutException("Installer page did not become ready.");
                 await bridgeReady.Task;
-                if (closed) return;
+                if (closed || browserFailed) return;
 
                 browserReady = true;
                 initialized = true;
-                Post(new { kind = "init", directory = directory, upgrade = isUpgrade });
-                Opacity = 1;
-                Activate();
-                web.Focus();
+                initializationTimer.Stop();
+                if (!Post(new { kind = "init", directory = directory, upgrade = isUpgrade })) return;
+                await Task.WhenAny(firstPaint.Task, Task.Delay(1500));
+                if (!closed && !browserFailed) Reveal();
             } catch (Exception) {
                 TriggerFallback();
             }
@@ -169,9 +201,9 @@ namespace ScreenOffTray.Installer
                 RequestUserClose();
             };
             browser.ProcessFailed += delegate(object sender, CoreWebView2ProcessFailedEventArgs args) {
-                if (!initialized && (args.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited ||
-                    args.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited))
-                    TriggerFallback();
+                if (args.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited ||
+                    args.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited)
+                    BrowserUnavailable();
             };
             browser.WebMessageReceived += ReceiveWebMessage;
         }
@@ -203,15 +235,19 @@ namespace ScreenOffTray.Installer
 
         private void ReceiveWebMessage(object sender, CoreWebView2WebMessageReceivedEventArgs args)
         {
-            if (closed || !String.Equals(args.Source, DocumentUri, StringComparison.Ordinal) ||
+            if (closed || browserFailed || !String.Equals(args.Source, DocumentUri, StringComparison.Ordinal) ||
                 args.WebMessageAsJson.Length > 16384) return;
 
             try {
                 WebMessage message = json.Deserialize<WebMessage>(args.WebMessageAsJson);
                 if (message == null || String.IsNullOrEmpty(message.kind)) return;
+                if (!revealed && message.kind != "ready" && message.kind != "painted") return;
                 switch (message.kind) {
                     case "ready":
                         bridgeReady.TrySetResult(true);
+                        break;
+                    case "painted":
+                        if (initialized) firstPaint.TrySetResult(true);
                         break;
                     case "browse":
                         BrowseDirectory();
@@ -220,7 +256,10 @@ namespace ScreenOffTray.Installer
                         StartInstall(message.value);
                         break;
                     case "finish":
-                        FinishInstall(message.value);
+                        FinishInstall();
+                        break;
+                    case "openLog":
+                        OpenInstallLog();
                         break;
                     case "close":
                         RequestUserClose();
@@ -233,7 +272,7 @@ namespace ScreenOffTray.Installer
 
         private void BrowseDirectory()
         {
-            if (!initialized || installing || isUpgrade) return;
+            if (!CanChooseDirectory()) return;
             using (var dialog = new System.Windows.Forms.FolderBrowserDialog()) {
                 dialog.Description = "选择 ScreenOffTray 安装位置";
                 dialog.ShowNewFolderButton = true;
@@ -249,35 +288,50 @@ namespace ScreenOffTray.Installer
 
         private async void StartInstall(string requestedDirectory)
         {
-            if (!initialized || installing || finishing) return;
-            string selected = isUpgrade ? directory : NormalizeDirectory(requestedDirectory);
+            if (!CanChooseDirectory()) return;
+            string selected = NormalizeDirectory(requestedDirectory);
             if (selected == null) {
-                Post(new { kind = "failed", value = "安装位置无效，请重新选择。" });
+                InstallResult = new SetupResult(7, error: "安装位置无效，请重新选择。");
+                Post(new { kind = "failed", value = InstallResult.Message });
                 return;
             }
 
             directory = selected;
             installing = true;
             try {
-                int nativeCode = await install(directory, ReportProgress);
-                if (closed) return;
-                installing = false;
-                if (nativeCode == 0) Post(new { kind = "installed" });
-                else if (nativeCode == 3010) Post(new { kind = "reboot" });
-                else Post(new {
-                    kind = "failed",
-                    value = isUpgrade
-                        ? "升级程序返回错误代码 " + nativeCode + "，请返回后重试。"
-                        : "安装程序返回错误代码 " + nativeCode + "，请返回后重试。"
-                });
+                InstallResult = await Task.Run(() => install(selected, ReportProgress));
             } catch (Exception error) {
+                InstallResult = new SetupResult(InstallerProgram.NativeProcessFailure,
+                    error: "安装程序发生错误。" + error.Message);
+            } finally {
                 installing = false;
-                if (!closed) {
-                    string detail = String.IsNullOrWhiteSpace(error.Message)
-                        ? "安装程序发生未知错误，请返回后重试。"
-                        : error.Message;
-                    Post(new { kind = "failed", value = detail });
-                }
+            }
+
+            if (closed) return;
+            string kind = InstallResult.ExitCode == 0 ? "installed"
+                : InstallResult.ExitCode == InstallerProgram.RebootRequired ? "reboot" : "failed";
+            Post(new { kind = kind, value = InstallResult.Message, title = InstallResult.Title, hasLog = InstallResult.HasLog });
+        }
+
+        private bool CanChooseDirectory()
+        {
+            return initialized && !installing && !finishing &&
+                (InstallResult == null ||
+                    (InstallResult.ExitCode != 0 && InstallResult.ExitCode != InstallerProgram.RebootRequired));
+        }
+
+        private void OpenInstallLog()
+        {
+            if (!initialized || installing || finishing || InstallResult == null) return;
+            try {
+                string path = InstallerProgram.TryGetInstallLogPath(
+                    InstallResult.LogPath, InstallerProgram.GetInstallerLogRoot());
+                if (path == null) return;
+                InstallerProgram.StartProcessAsDesktopUser(Path.Combine(Environment.SystemDirectory, "notepad.exe"),
+                    InstallerProgram.QuoteArgument(path), Environment.SystemDirectory);
+            } catch (Exception error) {
+                MessageBox.Show(this, "无法以普通权限打开安装日志。\r\n" + error.Message,
+                    Title, MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
 
@@ -293,38 +347,34 @@ namespace ScreenOffTray.Installer
             }));
         }
 
-        private void FinishInstall(string requestedDirectory)
+        private async void FinishInstall(bool recovering = false)
         {
-            if (!initialized || installing || finishing) return;
-            string selected = isUpgrade ? directory : NormalizeDirectory(requestedDirectory);
-            if (selected == null) {
-                Post(new { kind = "finishError", value = "安装位置无效，请重新选择。" });
-                return;
+            if (!initialized || installing || finishing || InstallResult == null ||
+                InstallResult.ExitCode != 0) return;
+
+            if (!recovering || finishError == null) {
+                string selected = directory;
+                finishing = true;
+                try {
+                    finishError = await Task.Run(() => finish(selected));
+                } catch (Exception exception) {
+                    finishError = "启动程序失败。" + exception.Message;
+                } finally {
+                    finishing = false;
+                }
             }
 
-            directory = selected;
-            finishing = true;
-            try {
-                string error = finish(directory);
-                if (error == null) {
-                    finishing = false;
-                    Close();
+            if (closed) return;
+            if (finishError != null) {
+                if (!recovering) {
+                    Post(new { kind = "finishError", value = finishError, hasLog = InstallResult.HasLog });
                     return;
                 }
-                finishing = false;
-                Post(new {
-                    kind = "finishError",
-                    value = String.IsNullOrWhiteSpace(error) ? "启动程序失败，请重试。" : error
-                });
-            } catch (Exception exception) {
-                finishing = false;
-                Post(new {
-                    kind = "finishError",
-                    value = String.IsNullOrWhiteSpace(exception.Message)
-                        ? "启动程序失败，请重试。"
-                        : exception.Message
-                });
+                MessageBox.Show(this, finishError + "\r\n\r\n如仍未启动，请从开始菜单打开 ScreenOffTray。",
+                    Title, MessageBoxButton.OK, MessageBoxImage.Error);
             }
+
+            Close();
         }
 
         private void RequestUserClose()
@@ -336,26 +386,59 @@ namespace ScreenOffTray.Installer
             Close();
         }
 
-        private void Post(object message)
+        private bool Post(object message)
         {
-            if (closed || !browserReady) return;
-            try {
-                web.CoreWebView2.PostWebMessageAsJson(json.Serialize(message));
-            } catch (Exception error) {
-                if (error is InvalidOperationException || error is COMException ||
-                    error is ObjectDisposedException) {
-                    browserReady = false;
-                    if (!initialized) TriggerFallback();
-                } else {
-                    throw;
+            if (closed) return false;
+            if (browserReady) {
+                try {
+                    string payload = json.Serialize(message);
+                    CoreWebView2 browser = web.CoreWebView2;
+                    if (browser != null) {
+                        browser.PostWebMessageAsJson(payload);
+                        return true;
+                    }
+                } catch (InvalidOperationException) {
+                } catch (COMException) {
                 }
             }
+            BrowserUnavailable();
+            return false;
+        }
+
+        private void BrowserUnavailable()
+        {
+            if (closed || closingForRecovery) return;
+            browserReady = false;
+            browserFailed = true;
+            // Defer closing outside the WebView2 callback. A running operation reports its own result.
+            if (!installing && !finishing)
+                Dispatcher.BeginInvoke(new Action(RecoverUnavailableBrowser));
+        }
+
+        private void RecoverUnavailableBrowser()
+        {
+            if (closed || closingForRecovery || installing || finishing) return;
+            if (InstallResult == null) {
+                TriggerFallback();
+                return;
+            }
+
+            closingForRecovery = true;
+            if (InstallResult.ExitCode == 0) {
+                FinishInstall(recovering: true);
+                return;
+            }
+
+            bool reboot = InstallResult.ExitCode == InstallerProgram.RebootRequired;
+            MessageBox.Show(this, InstallResult.NativeMessage, InstallResult.Title ?? Title, MessageBoxButton.OK,
+                reboot ? MessageBoxImage.Information : MessageBoxImage.Error);
+            Close();
         }
 
         private void TriggerFallback()
         {
-            if (closed || fallbackClose) return;
-            fallbackClose = true;
+            if (closed || closingForRecovery) return;
+            closingForRecovery = true;
             requiresFallback = true;
             Close();
         }
@@ -363,7 +446,9 @@ namespace ScreenOffTray.Installer
         private void FinishWindow(object sender, EventArgs e)
         {
             closed = true;
+            initializationTimer.Stop();
             bridgeReady.TrySetResult(false);
+            firstPaint.TrySetResult(false);
             if (web != null) web.Dispose();
         }
 

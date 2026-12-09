@@ -72,7 +72,7 @@ UninstallDisplayIcon={app}\ScreenOffTray.exe
 UninstallFilesDir={app}\卸载
 SetupLogging=yes
 ; Publisher is intentionally omitted until the owner supplies actual publisher/signing identity.
-; No startup task, HKCU startup registry or user-settings deletion: migration belongs to app.
+; Setup only moves an existing matching HKCU startup command during relocation.
 
 [Languages]
 Name: "chinesesimp"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
@@ -93,9 +93,9 @@ Source: "{#SourceRoot}\WebView2Loader.dll"; DestDir: "{app}"; Flags: ignoreversi
 Source: "{#SourceRoot}\Licenses\WebView2-SDK-License.txt"; DestDir: "{app}\Licenses"; Flags: ignoreversion
 Source: "{#SourceRoot}\screenoff_media.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceRoot}\Licenses\Rust-ThirdParty.txt"; DestDir: "{app}\Licenses"; Flags: ignoreversion
-Source: "{#SourceRoot}\Driver\MttVDD.inf"; DestDir: "{app}\Driver"; Flags: ignoreversion; Check: IsFreshInstall
-Source: "{#SourceRoot}\Driver\MttVDD.dll"; DestDir: "{app}\Driver"; Flags: ignoreversion; Check: IsFreshInstall
-Source: "{#SourceRoot}\Driver\mttvdd.cat"; DestDir: "{app}\Driver"; Flags: ignoreversion; Check: IsFreshInstall
+Source: "{#SourceRoot}\Driver\MttVDD.inf"; DestDir: "{app}\Driver"; Flags: ignoreversion; Check: NeedDriverFiles
+Source: "{#SourceRoot}\Driver\MttVDD.dll"; DestDir: "{app}\Driver"; Flags: ignoreversion; Check: NeedDriverFiles
+Source: "{#SourceRoot}\Driver\mttvdd.cat"; DestDir: "{app}\Driver"; Flags: ignoreversion; Check: NeedDriverFiles
 #endif
 Source: "{#SourceRoot}\帮助.html"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceRoot}\配置模板\默认设置说明.json"; DestDir: "{app}\配置模板"; Flags: ignoreversion
@@ -121,12 +121,185 @@ var
   IsUpgrade: Boolean;
   ResumeFirstInstall: Boolean;
   PreviousDirectory: String;
+#if RollbackOnly == "0"
+  PreviousUninstallBase: String;
+#endif
 const
   ProductUninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{F8732557-3873-4D44-ABF7-D267AF16E126}_is1';
+  StartupRunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
 function IsFreshInstall: Boolean;
 begin
   Result := not IsUpgrade;
 end;
+
+function IsRelocatingUpgrade: Boolean;
+begin
+  Result := IsUpgrade and
+    (CompareText(RemoveBackslashUnlessRoot(WizardDirValue), RemoveBackslashUnlessRoot(PreviousDirectory)) <> 0);
+end;
+
+function RequiresRegisteredDirectory: Boolean;
+begin
+  Result := IsUpgrade and (('{#RollbackOnly}' = '1') or
+    (ExpandConstant('{param:UPDATEONLY|0}') = '1') or ResumeFirstInstall);
+end;
+
+#if RollbackOnly == "0"
+function NeedDriverFiles: Boolean;
+begin
+  Result := IsFreshInstall or IsRelocatingUpgrade;
+end;
+
+const
+  ProductFiles = 'ScreenOffTray.exe|ScreenOffTray.exe.config|ScreenOffTray.Settings.exe|ScreenOffTray.Settings.exe.config|' +
+    'ScreenOffTray.DriverSetup.exe|Microsoft.Web.WebView2.Core.dll|Microsoft.Web.WebView2.Wpf.dll|WebView2Loader.dll|' +
+    'screenoff_media.dll|帮助.html|配置模板\默认设置说明.json|Licenses\WebView2-SDK-License.txt|' +
+    'Licenses\Rust-ThirdParty.txt|Licenses\Virtual-Display-Driver-MIT.txt|Licenses\第三方材料说明.md|' +
+    'Licenses\Inno-Setup-License.txt|Licenses\DisplayConfig-MIT.txt|Driver\MttVDD.inf|Driver\MttVDD.dll|Driver\mttvdd.cat';
+  ProductSubdirectories = '配置模板|Licenses|Driver|卸载';
+  FileAttributeDirectory = $10;
+  FileAttributeReparsePoint = $400;
+  InvalidFileAttributes = $FFFFFFFF;
+
+function GetPathAttributes(Path: String): Cardinal;
+  external 'GetFileAttributesW@kernel32.dll stdcall setuponly';
+
+function PlainDirectoryPath(const Path: String; AllowMissing: Boolean): Boolean;
+var Directory, Parent: String;
+    Attributes: Cardinal;
+    ErrorCode: Integer;
+begin
+  Result := False;
+  Directory := RemoveBackslashUnlessRoot(ExpandFileName(Path));
+  repeat
+    Attributes := GetPathAttributes(Directory);
+    if Attributes = InvalidFileAttributes then begin
+      ErrorCode := DLLGetLastError;
+      if not AllowMissing or ((ErrorCode <> 2) and (ErrorCode <> 3)) then Exit;
+    end else if ((Attributes and FileAttributeDirectory) = 0) or
+      ((Attributes and FileAttributeReparsePoint) <> 0) then Exit;
+    if CompareText(Directory, AddBackslash(ExtractFileDrive(Directory))) = 0 then Break;
+    Parent := ExtractFileDir(Directory);
+    if (Parent = '') or (Parent = Directory) then Break;
+    Directory := Parent;
+  until False;
+  Result := True;
+end;
+
+function CheckDestination(const Directory: String): String;
+var Files, Subdirectories: TArrayOfString;
+    I: Integer;
+    Path: String;
+    Attributes: Cardinal;
+    ErrorCode: Integer;
+    Entry: TFindRec;
+begin
+  Result := '';
+  if IsRelocatingUpgrade then begin
+    Result := '所选目录或子目录不可访问，或包含重解析点。请选择 ScreenOffTray 的专用安装目录。';
+    if not PlainDirectoryPath(Directory, True) then Exit;
+    Subdirectories := StringSplit(ProductSubdirectories, ['|'], stAll);
+    for I := 0 to GetArrayLength(Subdirectories) - 1 do
+      if not PlainDirectoryPath(AddBackslash(Directory) + Subdirectories[I], True) then Exit;
+  end;
+  if FileExists(AddBackslash(Directory) + 'ScreenOffTray.exe') or
+    FileExists(AddBackslash(Directory) + 'ScreenOffTray.DriverSetup.exe') then begin
+    Result := '所选目录已有未登记的 ScreenOffTray 程序。请选择其他安装目录。'; Exit;
+  end;
+  if FileExists(AddBackslash(Directory) + 'Microsoft.Web.WebView2.Core.dll') or
+    FileExists(AddBackslash(Directory) + 'Microsoft.Web.WebView2.Wpf.dll') or
+    FileExists(AddBackslash(Directory) + 'WebView2Loader.dll') then begin
+    Result := '所选目录已有 WebView2 程序组件。请选择 ScreenOffTray 的专用安装目录。'; Exit;
+  end;
+  Result := '';
+  if not IsRelocatingUpgrade then Exit;
+  Files := StringSplit(ProductFiles, ['|'], stAll);
+  for I := 0 to GetArrayLength(Files) - 1 do begin
+    Path := AddBackslash(Directory) + Files[I];
+    Attributes := GetPathAttributes(Path);
+    ErrorCode := DLLGetLastError;
+    if (Attributes <> InvalidFileAttributes) or ((ErrorCode <> 2) and (ErrorCode <> 3)) then begin
+      Result := '所选目录已有同名文件或无法核实目标文件。请选择其他安装目录。'; Exit;
+    end;
+  end;
+  { An existing uninstall log must never be adopted from the destination. }
+  if FindFirst(AddBackslash(Directory) + '卸载\*', Entry) then begin
+    try
+      repeat
+        if (Entry.Name <> '.') and (Entry.Name <> '..') then begin
+          Result := '所选目录的卸载子目录已有文件。请选择其他安装目录。'; Exit;
+        end;
+      until not FindNext(Entry);
+    finally
+      FindClose(Entry);
+    end;
+  end;
+end;
+
+function RegisteredUninstallBase(const Directory: String): String;
+var Command, ExePath, Name: String;
+    I: Integer;
+begin
+  Result := '';
+  if not RegQueryStringValue(HKLM64, ProductUninstallKey, 'UninstallString', Command) then Exit;
+  ExePath := RemoveQuotes(Command);
+  Name := ExtractFileName(ExePath);
+  if (Length(Name) <> 12) or (CompareText(Copy(Name, 1, 5), 'unins') <> 0) or
+    (CompareText(ExtractFileExt(Name), '.exe') <> 0) then Exit;
+  for I := 6 to 8 do
+    if (Name[I] < '0') or (Name[I] > '9') then Exit;
+  if CompareText(ExePath, AddBackslash(Directory) + '卸载\' + Name) = 0 then
+    Result := ChangeFileExt(ExePath, '');
+end;
+
+procedure RemoveOldPackageFile(const Path: String);
+var Attributes: Cardinal;
+begin
+  if not PlainDirectoryPath(ExtractFileDir(Path), False) then Exit;
+  Attributes := GetPathAttributes(Path);
+  if (Attributes = InvalidFileAttributes) or
+    ((Attributes and (FileAttributeDirectory or FileAttributeReparsePoint)) <> 0) then Exit;
+  if not DeleteFile(Path) then Log('Relocation left an old package file: ' + Path);
+end;
+
+procedure CompleteRelocation;
+var StartupValue, OldExe, NewExe, NewDirectory, RegisteredDirectory, Path: String;
+    Files, Subdirectories: TArrayOfString;
+    I: Integer;
+begin
+  NewDirectory := ExpandConstant('{app}');
+  if not RegQueryStringValue(HKLM64, ProductUninstallKey, 'Inno Setup: App Path', RegisteredDirectory) or
+    (CompareText(RemoveBackslashUnlessRoot(RegisteredDirectory), RemoveBackslashUnlessRoot(NewDirectory)) <> 0) or
+    (RegisteredUninstallBase(NewDirectory) = '') then
+    RaiseException('无法核实新安装目录的登记信息，已保留旧目录。请查看安装日志。');
+  OldExe := AddBackslash(PreviousDirectory) + 'ScreenOffTray.exe';
+  NewExe := ExpandConstant('{app}\ScreenOffTray.exe');
+  if RegQueryStringValue(HKCU, StartupRunKey, 'ScreenOffTray', StartupValue) then begin
+    if CompareText(StartupValue, '"' + OldExe + '"') = 0 then
+      NewExe := '"' + NewExe + '"'
+    else if CompareText(StartupValue, OldExe) <> 0 then
+      NewExe := '';
+    if (NewExe <> '') and (not RegWriteStringValue(HKCU, StartupRunKey, 'ScreenOffTray', NewExe)) then begin
+      Log('Relocation could not update the startup command; the old installation files were kept.');
+      Exit;
+    end;
+  end;
+  Files := StringSplit(ProductFiles, ['|'], stAll);
+  for I := 0 to GetArrayLength(Files) - 1 do
+    RemoveOldPackageFile(AddBackslash(PreviousDirectory) + Files[I]);
+  if PreviousUninstallBase <> '' then begin
+    RemoveOldPackageFile(PreviousUninstallBase + '.exe');
+    RemoveOldPackageFile(PreviousUninstallBase + '.dat');
+    RemoveOldPackageFile(PreviousUninstallBase + '.msg');
+  end;
+  Subdirectories := StringSplit(ProductSubdirectories, ['|'], stAll);
+  for I := 0 to GetArrayLength(Subdirectories) - 1 do begin
+    Path := AddBackslash(PreviousDirectory) + Subdirectories[I];
+    if PlainDirectoryPath(Path, False) then RemoveDir(Path);
+  end;
+  if PlainDirectoryPath(PreviousDirectory, False) then RemoveDir(PreviousDirectory);
+end;
+#endif
 #if RollbackOnly == "1"
 function ReadRollbackVersion(const Name: String; var LowVersion: Cardinal): Boolean;
 var HighVersion: Cardinal;
@@ -155,37 +328,17 @@ begin
   end;
 end;
 #endif
-function VerifyUpgrade(AfterCopy: Boolean): String;
-var Code: Integer; VersionMS, VersionLS: Cardinal;
-    VerifyMode: String;
+function VerifyUpgradeDirectory(const Directory, VerifyMode: String; AfterCopy: Boolean): String;
+var Code: Integer;
+    ArgumentDirectory: String;
 begin
   Result := '';
-#if RollbackOnly == "1"
-  if not AfterCopy then begin
-    if not CanRollbackCandidate then begin
-      Result := '此回退包仅适用于 0.2.7 候选版。'; Exit;
-    end;
-  end;
-#else
-  if FileExists(AddBackslash(WizardDirValue)+'ScreenOffTray.exe') then begin
-    if not GetVersionNumbers(AddBackslash(WizardDirValue)+'ScreenOffTray.exe',VersionMS,VersionLS) then begin
-      Result := '无法核实旧程序版本，已停止升级。'; Exit;
-    end;
-    { Numeric file version 0.3.5.0. }
-    if (VersionMS > 3) or ((VersionMS = 3) and (VersionLS > 327680)) then begin
-      Result := '已安装版本更高，请使用对应版本安装包。'; Exit;
-    end;
-  end;
-#endif
-  if ResumeFirstInstall then VerifyMode := '--verify-first-install-pending'
-#if RollbackOnly == "1"
-  else VerifyMode := '--verify-existing';
-#else
-  else VerifyMode := '--verify-processes';
-#endif
-  Log('Upgrade verifier mode: ' + VerifyMode);
+  ArgumentDirectory := RemoveBackslashUnlessRoot(Directory);
+  if PathEndsWith(ArgumentDirectory, '\', False) then
+    ArgumentDirectory := ArgumentDirectory + '\';
+  Log('Upgrade verifier mode: ' + VerifyMode + '; directory=' + Directory);
   if not Exec(ExpandConstant('{tmp}\ScreenOffTray.UpgradeCheck.exe'),
-    VerifyMode + ' --app-dir "' + WizardDirValue + '"', ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) then begin
+    VerifyMode + ' --app-dir "' + ArgumentDirectory + '"', ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) then begin
     if AfterCopy then
       Result := '无法启动安装核验助手，未启动新版程序。请查看安装日志。'
     else
@@ -203,26 +356,59 @@ begin
       Result := '回退所需的驱动或进程核验未通过（' + IntToStr(Code) + '）。请查看安装日志。';
   end;
 end;
+
+function VerifyUpgrade(AfterCopy: Boolean): String;
+var VerifyMode: String;
+#if RollbackOnly == "0"
+    OldExe: String;
+    VersionMS, VersionLS: Cardinal;
+#endif
+begin
+  Result := '';
+#if RollbackOnly == "1"
+  if (not AfterCopy) and (not CanRollbackCandidate) then begin
+    Result := '此回退包仅适用于 0.2.7 候选版。'; Exit;
+  end;
+  VerifyMode := '--verify-existing';
+#else
+  OldExe := AddBackslash(PreviousDirectory) + 'ScreenOffTray.exe';
+  if (not AfterCopy) and FileExists(OldExe) then begin
+    if not GetVersionNumbers(OldExe, VersionMS, VersionLS) then begin
+      Result := '无法核实旧程序版本，已停止升级。'; Exit;
+    end;
+    { Numeric file version 0.3.5.0. }
+    if (VersionMS > 3) or ((VersionMS = 3) and (VersionLS > 327680)) then begin
+      Result := '已安装版本更高，请使用对应版本安装包。'; Exit;
+    end;
+  end;
+  if ResumeFirstInstall then VerifyMode := '--verify-first-install-pending'
+  else VerifyMode := '--verify-processes';
+#endif
+  if CheckForMutexes('Local\ScreenOffTray') then begin
+    Result := 'ScreenOffTray 仍在运行，请从托盘正常退出，等显示恢复结束后重试。'; Exit;
+  end;
+  Result := VerifyUpgradeDirectory(PreviousDirectory, VerifyMode, AfterCopy);
+  if (Result = '') and IsRelocatingUpgrade then begin
+    if AfterCopy then Result := VerifyUpgradeDirectory(ExpandConstant('{app}'), VerifyMode, True)
+    else Result := VerifyUpgradeDirectory(WizardDirValue, VerifyMode, False);
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
   if IsUpgrade then begin
-    if CompareText(RemoveBackslashUnlessRoot(WizardDirValue), RemoveBackslashUnlessRoot(PreviousDirectory)) <> 0 then begin
-      Result := '升级必须沿用已登记的安装目录。'; Exit;
+    if RequiresRegisteredDirectory and IsRelocatingUpgrade then begin
+      Result := '应用内更新、回退和首次安装续跑必须沿用已登记的安装目录。'; Exit;
     end;
     ExtractTemporaryFile('ScreenOffTray.UpgradeCheck.exe');
     Result := VerifyUpgrade(False);
-  end else if DirExists(WizardDirValue) and
-    (FileExists(AddBackslash(WizardDirValue)+'ScreenOffTray.exe') or FileExists(AddBackslash(WizardDirValue)+'ScreenOffTray.DriverSetup.exe')) then
-    Result := '发现未登记的旧程序。已停止，避免误入首次驱动安装。';
-#if RollbackOnly == "0"
-  if (Result = '') and (not IsUpgrade) and
-    (FileExists(AddBackslash(WizardDirValue)+'Microsoft.Web.WebView2.Core.dll') or
-     FileExists(AddBackslash(WizardDirValue)+'Microsoft.Web.WebView2.Wpf.dll') or
-     FileExists(AddBackslash(WizardDirValue)+'WebView2Loader.dll')) then begin
-    Result := '所选目录已有 WebView2 程序组件。请选择 ScreenOffTray 的专用安装目录。';
-    Exit;
   end;
+#if RollbackOnly == "0"
+  if (Result = '') and ((not IsUpgrade) or IsRelocatingUpgrade) then
+    Result := CheckDestination(WizardDirValue);
+  if (Result = '') and IsRelocatingUpgrade then
+    PreviousUninstallBase := RegisteredUninstallBase(PreviousDirectory);
   if Result = '' then begin
     try
       ExtractTemporaryFile('screenoff_media.dll');
@@ -343,6 +529,8 @@ begin
       except
         Log('Rollback kept the media DLL because ownership could not be verified.');
       end;
+#else
+      if IsRelocatingUpgrade then CompleteRelocation;
 #endif
       DriverReady := True; PostInstallFailed := False; Exit;
     end;
@@ -355,21 +543,19 @@ begin
       RaiseException('驱动安装失败（退出码 ' + IntToStr(HelperCode) + '）。未启动关屏功能。请保留 ProgramData\ScreenOffTray\DriverSetup 中的收据、配置和恢复材料。');
     DriverReady := HelperCode = 0;
     PostInstallFailed := False;
-    if (HelperCode = 3010) and (not WizardSilent) then
-      MsgBox('驱动报告需要重新启动。安装程序不会自动重启，也不会现在启动关屏功能。请自行重启后重新运行安装程序完成可用性检查。', mbInformation, MB_OK);
   end;
   if CurStep = ssDone then FinishLaunch;
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
 begin
-  if (CurPageID = wpSelectDir) and IsUpgrade then begin
+  if (CurPageID = wpSelectDir) and RequiresRegisteredDirectory then begin
     WizardForm.DirEdit.ReadOnly := True;
     WizardForm.DirBrowseButton.Enabled := False;
-    WizardForm.SelectDirBrowseLabel.Caption := '升级和回退会沿用已登记的安装目录。';
+    WizardForm.SelectDirBrowseLabel.Caption := '本次操作会沿用已登记的安装目录。';
   end;
   if (CurPageID = wpFinished) and (HelperCode = 3010) then
-    WizardForm.FinishedLabel.Caption := '驱动需要您手动重启。安装程序不会自动重启。重启后重新运行安装程序完成可用性检查。';
+    WizardForm.FinishedLabel.Caption := '安装已完成。请手动重启电脑，然后重新运行安装程序完成检查。';
   if (CurPageID = wpFinished) and DriverReady and IsUpgrade and (not ResumeFirstInstall) then begin
     WizardForm.FinishedLabel.Caption := '程序已更新，现有驱动和设置已保留。点击完成启动程序。';
   end;
@@ -378,7 +564,7 @@ begin
     WizardForm.NextButton.Caption := '完成并配置';
   end;
   if (CurPageID = wpFinished) and DriverReady and (ExpandConstant('{param:SOTNONATIVELAUNCH|0}') = '1') then begin
-    WizardForm.FinishedLabel.Caption := '程序文件已安装。请从开始菜单打开 ScreenOffTray。';
+    WizardForm.FinishedLabel.Caption := '程序文件已安装。点击完成退出此向导。';
     WizardForm.NextButton.Caption := '完成';
   end;
 end;
@@ -465,10 +651,10 @@ begin
   { Only remove the calling account's exact command for this installation.
     Never enumerate or edit another user's hive, nor delete a changed command. }
   InstalledExe := ExpandConstant('{app}\ScreenOffTray.exe');
-  if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run',
+  if RegQueryStringValue(HKCU, StartupRunKey,
     'ScreenOffTray', StartupValue) then begin
     if (CompareText(StartupValue, '"' + InstalledExe + '"') = 0) or
       (CompareText(StartupValue, InstalledExe) = 0) then
-      RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'ScreenOffTray');
+      RegDeleteValue(HKCU, StartupRunKey, 'ScreenOffTray');
   end;
 end;

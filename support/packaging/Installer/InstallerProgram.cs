@@ -10,8 +10,8 @@ using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
-using System.Threading.Tasks;
 using System.Windows;
 using System.Web.Script.Serialization;
 using Microsoft.Win32;
@@ -33,17 +33,35 @@ namespace ScreenOffTray.Installer
             @"Software\Microsoft\Windows\CurrentVersion\Uninstall\{F8732557-3873-4D44-ABF7-D267AF16E126}_is1";
         private const int InnoLaunchFailure = 2;
         private const int CancelledExitCode = 2;
-        private const int UacCancelled = 1223;
+        private const int PayloadPreparationFailure = 13;
+        internal const int NativeProcessFailure = 31;
+        private const int ElevationCancelled = 1223;
+        internal const int RebootRequired = 3010;
         private const int MaximumDriverReceiptLength = 65536;
+        private const int MaximumFailureLogBytes = 256 * 1024;
+        private const string RunningAppTitle = "请先退出 ScreenOffTray";
+        private const string RunningAppLogText = "ScreenOffTray 当前正在运行";
+        private const string RunningAppRetry = "请先右键任务栏托盘图标退出，待图标消失后再点重试。";
+        private const string PayloadFailureMessage = "安装包组件校验未通过，文件可能下载不完整，请重新下载后再试。";
+        private const string EngineFailureMessage = "未能启动内置安装引擎，可能被安全软件拦截，请重试。";
+        private const string EngineFailureWithLogMessage = "未能启动内置安装引擎，可能被安全软件拦截，请重试或查看日志。";
+        private const string FinishLaunchFailureMessage = "文件已安装完成，但暂时无法自动打开程序。可点击重试，或从开始菜单手动启动。";
 
         private const uint LoadLibrarySearchDllLoadDir = 0x00000100;
         private const uint LoadLibrarySearchSystem32 = 0x00000800;
         private const uint LoadLibrarySearchUserDirs = 0x00000400;
-        private const uint ProcessQueryInformation = 0x0400;
+        private const uint ProcessQueryLimitedInformation = 0x1000;
         private const uint TokenAssignPrimary = 0x0001;
         private const uint TokenDuplicate = 0x0002;
         private const uint TokenQuery = 0x0008;
-        private const uint TokenAllAccess = 0x000F01FF;
+        private const uint TokenAdjustPrivileges = 0x0020;
+        private const uint TokenAdjustDefault = 0x0080;
+        private const uint TokenAdjustSessionId = 0x0100;
+        private const uint SePrivilegeEnabled = 0x0002;
+        private const int SwcDesktop = 8;
+        private const int SwfoNeedDispatch = 1;
+        private const int SwShowNormal = 1;
+        private const uint WaitTimeout = 258;
 
         private static Assembly webViewCore;
         private static Assembly webViewWpf;
@@ -56,36 +74,18 @@ namespace ScreenOffTray.Installer
 
         private static int Run(string[] args)
         {
-            if (args.Length != 0)
-                return RunExplicitCommandLine();
-
-            if (IsElevated())
+            if (!IsElevated())
             {
-                string registeredDirectory = null;
-                bool isUpgrade = false;
-                try
-                {
-                    isUpgrade = TryReadRegisteredDirectory(
-                        out registeredDirectory);
-                }
-                catch
-                {
-                }
-                return RunNativeFallback(
-                    isUpgrade,
-                    isUpgrade && IsFirstInstallResumePending());
+                ShowLauncherError("此安装程序需要管理员授权。请从资源管理器重新打开安装包。");
+                return InnoLaunchFailure;
             }
-
-            return RunInteractiveInstaller();
+            return args.Length != 0 ? RunExplicitCommandLine() : RunInteractiveInstaller();
         }
 
         private static int RunExplicitCommandLine()
         {
             string commandLine = ReadExplicitArguments(Environment.CommandLine);
-            if (IsElevated())
-                return RunInnoSetup(commandLine);
-
-            return RunInnoSetupElevated(commandLine);
+            return RunInnoSetup(AddInnoLaunchSuppression(commandLine)).ExitCode;
         }
 
         private static int RunInteractiveInstaller()
@@ -99,11 +99,10 @@ namespace ScreenOffTray.Installer
             }
             catch
             {
+                return RunNativeFallback(false, false);
             }
             if (isUpgrade && IsFirstInstallResumePending())
                 return RunNativeFallback(true, true);
-            if (IsElevated())
-                return RunNativeFallback(isUpgrade, false);
 
             string defaultDirectory;
             try
@@ -117,11 +116,9 @@ namespace ScreenOffTray.Installer
                 return RunNativeFallback(isUpgrade, false);
             }
 
-            string profileDirectory;
             WebViewResources resources;
             try
             {
-                profileDirectory = PrepareWebViewProfile();
                 resources = LoadWebViewResources();
             }
             catch
@@ -132,35 +129,11 @@ namespace ScreenOffTray.Installer
             using (resources)
             {
                 InstallerWindow window;
-                string lastInstalledDirectory = defaultDirectory;
-                int lastExitCode = CancelledExitCode;
                 try
                 {
-                    Func<string, Action<int, string>, Task<int>> install =
-                        delegate(string selectedDirectory, Action<int, string> report)
-                        {
-                            lastInstalledDirectory = selectedDirectory;
-                            return Task.Run(delegate
-                            {
-                                int result = InstallFromShell(selectedDirectory, isUpgrade, report);
-                                lastExitCode = result;
-                                if (result == 0)
-                                    lastInstalledDirectory = selectedDirectory;
-                                return result;
-                            });
-                        };
-                    Func<string, string> finish =
-                        delegate(string completionMessage)
-                        {
-                            if (lastExitCode != 0)
-                                return "安装尚未确认完成，请查看安装日志。";
-                            return FinishInstall(
-                                lastInstalledDirectory,
-                                isUpgrade,
-                                !isUpgrade);
-                        };
-
-                    window = new InstallerWindow(profileDirectory, defaultDirectory, isUpgrade, install, finish);
+                    window = new InstallerWindow(resources.ProfileDirectory, defaultDirectory, isUpgrade,
+                        (directory, report) => InstallFromShell(directory, registeredDirectory, report),
+                        directory => FinishInstall(directory, isUpgrade, !isUpgrade));
                 }
                 catch
                 {
@@ -180,7 +153,7 @@ namespace ScreenOffTray.Installer
                         resources.Dispose();
                         return RunNativeFallback(isUpgrade, false);
                     }
-                    return lastExitCode;
+                    return window.InstallResult == null ? CancelledExitCode : window.InstallResult.ExitCode;
                 }
                 catch (Exception ex)
                 {
@@ -194,36 +167,35 @@ namespace ScreenOffTray.Installer
             bool isUpgrade,
             bool resumeFirstInstall)
         {
-            if (IsElevated())
-                return RunInnoSetup(BuildNativeArguments(resumeFirstInstall));
-
-            int exitCode = RunInnoSetupElevated(
-                BuildNativeArguments(resumeFirstInstall));
-            if (exitCode != 0)
-                return exitCode;
-
-            string registeredDirectory;
+            string arguments = AddInnoLaunchSuppression(BuildNativeArguments(resumeFirstInstall));
+            SetupResult result = RunInnoSetup(arguments);
+            if (result.LauncherError)
+                ShowLauncherError(result.Message);
+            if (result.ExitCode != 0)
+                return result.ExitCode;
+            string error;
             try
             {
-                if (!TryReadRegisteredDirectory(out registeredDirectory))
-                    return InnoLaunchFailure;
+                string registeredDirectory;
+                error = TryReadRegisteredDirectory(out registeredDirectory)
+                    ? FinishInstall(registeredDirectory, true, !isUpgrade || resumeFirstInstall)
+                    : "无法读取已安装程序的目录。";
             }
-            catch
+            catch (Exception ex)
             {
-                return InnoLaunchFailure;
+                error = "无法核实或启动新版程序。" + ex.Message;
             }
-            return FinishInstall(
-                registeredDirectory,
-                true,
-                !isUpgrade || resumeFirstInstall) == null
-                ? 0
-                : InnoLaunchFailure;
+            if (error == null)
+                return 0;
+            ShowLauncherError(error + "\r\n若需查看原生安装日志，请在其运行账户的临时目录（%TEMP%）查找 Setup Log 日志。");
+            return InnoLaunchFailure;
         }
 
         private static string BuildNativeArguments(bool resumeFirstInstall)
         {
             var arguments = new List<string>
             {
+                "/NORESTART",
                 RestartExitCodeArgument
             };
             if (resumeFirstInstall)
@@ -231,63 +203,141 @@ namespace ScreenOffTray.Installer
             return JoinArguments(arguments);
         }
 
-        private static int InstallFromShell(
+        private static SetupResult InstallFromShell(
             string directory,
-            bool isUpgrade,
+            string previousDirectory,
             Action<int, string> report)
         {
+            if (report != null)
+                report(-1, "正在检查运行环境…");
+
             string normalized = NormalizeDirectory(directory);
-            if (isUpgrade)
+            bool isUpgrade = previousDirectory != null;
+            string registered;
+            bool hasRegisteredDirectory = TryReadRegisteredDirectory(out registered);
+            if (hasRegisteredDirectory != isUpgrade ||
+                (isUpgrade && !SamePath(previousDirectory, registered)))
+                return new SetupResult(7, error: "已登记的安装目录发生变化，请退出后重新运行安装程序。");
+
+            if (IsInstalledAppRunning(normalized, registered))
+                return new SetupResult(7, error: RunningAppRetry, title: RunningAppTitle);
+
+            string logPath = TryCreateProgressLog();
+            SetupResult result;
+            string arguments = AddInnoLaunchSuppression(
+                JoinArguments(BuildSilentArguments(normalized, logPath)));
+            using (var stop = new CancellationTokenSource())
             {
-                string registered;
-                if (!TryReadRegisteredDirectory(out registered) ||
-                    !SamePath(normalized, NormalizeDirectory(registered)))
-                    return 7;
+                Thread monitor = null;
+                if (report != null && logPath != null)
+                {
+                    CancellationToken cancellation = stop.Token;
+                    monitor = new Thread(() => MonitorProgressLog(
+                        logPath, percent => report(percent, ProgressPhase(percent, isUpgrade)), cancellation))
+                    {
+                        IsBackground = true,
+                        Name = "ScreenOffTray installer progress"
+                    };
+                    monitor.Start();
+                }
+
+                try
+                {
+                    if (report != null)
+                        report(-1, "正在校验安装包完整性…");
+                    result = RunInnoSetup(arguments, logPath);
+                }
+                finally
+                {
+                    stop.Cancel();
+                    if (monitor != null)
+                        monitor.Join(2000);
+                }
             }
 
             if (report != null)
-                report(-1, "正在等待 Windows 安装确认…");
-
-            string logPath = TryCreateProgressLog();
-            var stop = new ManualResetEvent(false);
-            Thread monitor = null;
-            if (report != null && logPath != null)
             {
-                monitor = new Thread(
-                    new ThreadStart(delegate { MonitorProgressLog(logPath, report, stop); }))
-                {
-                    IsBackground = true,
-                    Name = "ScreenOffTray installer progress"
-                };
-                monitor.Start();
+                if (result.ExitCode == 0)
+                    report(100, "安装完成");
+                else if (result.ExitCode == RebootRequired)
+                    report(100, result.Message);
             }
+            return result;
+        }
 
-            int exitCode;
+        private static bool IsInstalledAppRunning(string directory, string registeredDirectory)
+        {
             try
             {
-                exitCode = IsElevated()
-                    ? RunSilentInstall(normalized, logPath)
-                    : RunInnoSetupElevated(
-                        JoinArguments(BuildSilentArguments(normalized, logPath)));
+                Mutex mutex;
+                if (Mutex.TryOpenExisting(@"Local\ScreenOffTray", MutexRights.Synchronize, out mutex))
+                {
+                    mutex.Dispose();
+                    return true;
+                }
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // The mutex exists, but another account owns it.
+                return true;
+            }
+
+            int installerId;
+            int currentSessionId;
+            using (var installer = Process.GetCurrentProcess())
+            {
+                installerId = installer.Id;
+                currentSessionId = installer.SessionId;
+            }
+
+            foreach (string processName in new[] { AppName, AppName + ".Settings" })
+            {
+                string executableName = processName + ".exe";
+                string targetPath = Path.Combine(directory, executableName);
+                string registeredPath = registeredDirectory == null ? null : Path.Combine(registeredDirectory, executableName);
+                bool running = false;
+                foreach (Process process in Process.GetProcessesByName(processName))
+                {
+                    using (process)
+                    {
+                        if (running || process.Id == installerId)
+                            continue;
+
+                        string imagePath = TryGetProcessImagePath(process, currentSessionId);
+                        running = imagePath != null &&
+                            (String.Equals(imagePath, targetPath, StringComparison.OrdinalIgnoreCase) ||
+                             String.Equals(imagePath, registeredPath, StringComparison.OrdinalIgnoreCase));
+                    }
+                }
+                if (running)
+                    return true;
+            }
+            return false;
+        }
+
+        private static string TryGetProcessImagePath(Process process, int currentSessionId)
+        {
+            try
+            {
+                if (process.SessionId != currentSessionId)
+                    return null;
+            }
+            catch (InvalidOperationException) { return null; }
+            catch (Win32Exception) { return null; }
+
+            var imagePath = new StringBuilder(32768);
+            int length = imagePath.Capacity;
+            IntPtr handle = OpenProcess(ProcessQueryLimitedInformation, false, (uint)process.Id);
+            if (handle == IntPtr.Zero)
+                return null;
+            try
+            {
+                return QueryFullProcessImageName(handle, 0, imagePath, ref length) ? imagePath.ToString() : null;
             }
             finally
             {
-                stop.Set();
-                if (monitor != null)
-                    monitor.Join(2000);
+                CloseHandle(handle);
             }
-            stop.Dispose();
-
-            if (report != null)
-            {
-                if (exitCode == 0)
-                    report(100, "安装完成");
-                else if (exitCode == 3010)
-                    report(100, "安装完成，需要重启电脑");
-                else
-                    report(-1, "安装未完成，退出码 " + exitCode);
-            }
-            return exitCode;
         }
 
         private static List<string> BuildSilentArguments(string directory, string logPath)
@@ -305,106 +355,184 @@ namespace ScreenOffTray.Installer
             return arguments;
         }
 
-        private static int RunSilentInstall(string directory, string logPath)
+        private static SetupResult RunInnoSetup(string arguments, string logPath = null)
         {
-            return RunInnoSetup(JoinArguments(BuildSilentArguments(directory, logPath)));
-        }
-
-        // The launcher never runs elevated. Elevation is granted to the native
-        // Inno Setup payload only, so a .NET configuration file dropped next to
-        // the launcher cannot execute code with an administrator token.
-        private static int RunInnoSetupElevated(string arguments)
-        {
-            arguments = AddInnoLaunchSuppression(arguments);
-            ProtectedPayload payload = null;
+            ProtectedPayload payload;
             try
             {
                 payload = ExtractInnoSetup();
-                var start = new ProcessStartInfo(payload.ExecutablePath, arguments)
+            }
+            catch (Exception)
+            {
+                return new SetupResult(PayloadPreparationFailure, logPath, PayloadFailureMessage);
+            }
+
+            using (payload)
+            {
+                try
                 {
-                    UseShellExecute = true,
-                    Verb = "runas",
-                    WorkingDirectory = payload.DirectoryPath
-                };
-                using (Process setup = Process.Start(start))
-                {
-                    if (setup == null)
-                        return InnoLaunchFailure;
-                    setup.WaitForExit();
-                    return setup.ExitCode;
+                    var start = new ProcessStartInfo(payload.ExecutablePath, arguments)
+                    {
+                        UseShellExecute = false,
+                        WorkingDirectory = payload.DirectoryPath
+                    };
+                    using (Process setup = Process.Start(start))
+                    {
+                        if (setup == null)
+                            return new SetupResult(NativeProcessFailure, logPath, EngineFailureMessage);
+                        setup.WaitForExit();
+                        return new SetupResult(setup.ExitCode, logPath);
+                    }
                 }
-            }
-            catch (Win32Exception ex)
-            {
-                return ex.NativeErrorCode == UacCancelled ? UacCancelled : InnoLaunchFailure;
-            }
-            catch
-            {
-                return InnoLaunchFailure;
-            }
-            finally
-            {
-                if (payload != null)
-                    payload.Dispose();
+                catch (Exception)
+                {
+                    return new SetupResult(NativeProcessFailure, logPath, EngineFailureMessage);
+                }
             }
         }
 
-        private static int RunInnoSetup(string arguments)
+        internal sealed class SetupResult
         {
-            if (!IsElevated())
-                return InnoLaunchFailure;
-
-            arguments = AddInnoLaunchSuppression(arguments);
-            ProtectedPayload payload = null;
-            try
+            internal const string RebootMessage = "不会自动重启电脑。请手动重启后再次运行安装包完成检查。";
+            private const string LogAction = "，请点击“查看日志”排查或重试。";
+            private const string PostInstallFailure = "虚拟显示驱动或收尾核验未通过";
+            private const string PostInstallLogAction = "，请点击“查看日志”排查原因。";
+            internal readonly int ExitCode;
+            internal readonly bool LauncherError;
+            internal readonly string Message;
+            internal readonly string Title;
+            internal readonly string LogPath;
+            internal bool HasLog { get { return LogPath != null; } }
+            internal string NativeMessage
             {
-                payload = ExtractInnoSetup();
-                var start = new ProcessStartInfo(payload.ExecutablePath, arguments)
+                get
                 {
-                    UseShellExecute = false,
-                    WorkingDirectory = payload.DirectoryPath,
-                    CreateNoWindow = false,
-                    WindowStyle = ProcessWindowStyle.Normal
-                };
-                using (Process setup = Process.Start(start))
-                {
-                    if (setup == null)
-                        return InnoLaunchFailure;
-                    setup.WaitForExit();
-                    return setup.ExitCode;
+                    return Message == RunningAppRetry
+                        ? "请先右键任务栏托盘图标退出，待图标消失后重新运行安装包。"
+                        : Message.Replace(LogAction, "，请重新运行安装包。")
+                            .Replace(PostInstallLogAction, "，请重新运行安装包。");
                 }
             }
-            catch (Win32Exception ex)
+
+            internal SetupResult(int exitCode, string logPath = null, string error = null, string title = null)
             {
-                if (ex.NativeErrorCode == UacCancelled)
-                    return UacCancelled;
-                return InnoLaunchFailure;
+                ExitCode = exitCode;
+                LauncherError = error != null;
+                LogPath = exitCode == ElevationCancelled ? null : TryGetInstallLogPath(logPath, GetInstallerLogRoot());
+                Title = title;
+                if (exitCode == 0)
+                    Message = "安装已完成。请从开始菜单打开 ScreenOffTray。";
+                else if (exitCode == RebootRequired)
+                    Message = RebootMessage;
+                else if (exitCode == ElevationCancelled)
+                    Message = "你取消了管理员权限确认，系统文件未被修改。";
+                else
+                {
+                    string reason = error ?? TryExtractInnoFailureReason(LogPath);
+                    if (reason == RunningAppRetry)
+                        Title = RunningAppTitle;
+                    if (reason == EngineFailureMessage && HasLog)
+                        Message = EngineFailureWithLogMessage;
+                    else if (reason != null)
+                        Message = reason;
+                    else if (exitCode == NativeProcessFailure && !HasLog)
+                        Message = EngineFailureMessage;
+                    else if (exitCode == 7)
+                        Message = "旧程序、设置窗口或恢复守护仍在运行，文件尚未替换。请从托盘退出后重试。";
+                    else if (exitCode == 5)
+                        Message = PostInstallFailure + (HasLog ? PostInstallLogAction : "，请重试。");
+                    else
+                        Message = "安装未能完成（错误码 " + exitCode + "）" + (HasLog ? LogAction : "，请重试。");
+                }
             }
-            catch
+        }
+
+        private static string TryExtractInnoFailureReason(string logPath)
+        {
+            if (logPath == null)
+                return null;
+            try
             {
-                return InnoLaunchFailure;
+                using (var file = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    // Inno writes its log as UTF-8. Scan the tail, where failed setup records the reason.
+                    file.Position = Math.Max(0, file.Length - MaximumFailureLogBytes);
+                    bool startsMidLog = file.Position != 0;
+                    var buffer = new byte[MaximumFailureLogBytes];
+                    int read = 0;
+                    while (read < buffer.Length)
+                    {
+                        int count = file.Read(buffer, read, buffer.Length - read);
+                        if (count == 0)
+                            break;
+                        read += count;
+                    }
+
+                    using (var lines = new StringReader(Encoding.UTF8.GetString(buffer, 0, read)))
+                    {
+                        if (startsMidLog)
+                            lines.ReadLine();
+
+                        string reason = null;
+                        bool readingMessage = false;
+                        string line;
+                        while ((line = lines.ReadLine()) != null)
+                        {
+                            Match record = Regex.Match(line,
+                                @"^\uFEFF?(?:\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?[ \t]+)?(?<event>\S.*)$");
+                            string message;
+                            if (record.Success)
+                            {
+                                Match marker = Regex.Match(record.Groups["event"].Value,
+                                    @"^(?:(?:Defaulting to \w+ for suppressed )?Message box(?: \([^)]*\))?|Defaulting to Abort|Exception message|(?:RaiseException|PrepareToInstall)(?:\(\))?(?: (?:failed|error|returned(?: an error)?|raised an exception))?)[ \t]*(?:[:：][ \t]*(?<message>.*)|$)",
+                                    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+                                readingMessage = marker.Success;
+                                message = marker.Groups["message"].Value.Trim();
+                            }
+                            else if (readingMessage && line.Length > 0 && Char.IsWhiteSpace(line[0]))
+                                message = line.Trim();
+                            else
+                            {
+                                if (line.Length > 0)
+                                    readingMessage = false;
+                                continue;
+                            }
+
+                            if (!readingMessage || !Regex.IsMatch(message, @"[\u3400-\u9fff]"))
+                                continue;
+                            if (message.Contains(RunningAppLogText))
+                                return RunningAppRetry;
+
+                            reason = message;
+                            readingMessage = false;
+                        }
+                        if (reason == null)
+                            return null;
+
+                        const int maximumPromptLength = 240;
+                        reason = Regex.Replace(reason, @"\s+", " ").Trim();
+                        if (reason.Length <= maximumPromptLength)
+                            return reason;
+
+                        int prefixLength = maximumPromptLength - 1;
+                        if (Char.IsHighSurrogate(reason[prefixLength - 1]))
+                            prefixLength--;
+                        return reason.Substring(0, prefixLength).TrimEnd() + "…";
+                    }
+                }
             }
-            finally
-            {
-                if (payload != null)
-                    payload.Dispose();
-            }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
         }
 
         private static WebViewResources LoadWebViewResources()
         {
-            string root = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "ScreenOffTray", "InstallerShell", "Native");
-            DirectorySecurity security = BuildDirectorySecurity(false);
-            EnsureDirectory(root, security);
-            RejectReparsePoints(root);
-
-            string staging = Path.Combine(root, Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(staging, security);
-            RejectReparsePoints(staging);
+            string profileRoot = Path.GetTempPath();
+            string root = GetInstallerWorkRoot("Native");
+            string staging = CreateStagingDirectory(root);
 
             string loaderPath = Path.Combine(staging, WebViewLoaderResource);
+            string profileDirectory = null;
             FileStream loaderLock = null;
             IntPtr loader = IntPtr.Zero;
             IntPtr cookie = IntPtr.Zero;
@@ -437,7 +565,18 @@ namespace ScreenOffTray.Installer
                     webViewWpf.GetName().Name != "Microsoft.Web.WebView2.Wpf")
                     throw new BadImageFormatException("Unexpected WebView2 assembly identity");
 
-                return new WebViewResources(staging, loader, cookie, loaderLock);
+                RejectReparsePoints(profileRoot);
+                profileDirectory = Path.Combine(profileRoot, Guid.NewGuid().ToString("N"));
+                DirectoryInfo profile = Directory.CreateDirectory(profileDirectory);
+                RejectReparsePoints(profileDirectory);
+                DirectorySecurity profileSecurity = profile.GetAccessControl();
+                profileSecurity.AddAccessRule(new FileSystemAccessRule(
+                    new SecurityIdentifier("S-1-15-2-1"), FileSystemRights.Modify,
+                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                    PropagationFlags.None, AccessControlType.Allow));
+                profile.SetAccessControl(profileSecurity);
+
+                return new WebViewResources(staging, profileDirectory, profileRoot, loader, cookie, loaderLock);
             }
             catch
             {
@@ -447,9 +586,33 @@ namespace ScreenOffTray.Installer
                     RemoveDllDirectory(cookie);
                 if (loaderLock != null)
                     loaderLock.Dispose();
+                TryDeleteOwnedDirectory(profileDirectory, profileRoot);
                 TryDeleteOwnedDirectory(staging, root);
                 throw;
             }
+        }
+
+        internal static string GetMachineWebViewRuntime()
+        {
+            string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+                "Microsoft", "EdgeWebView", "Application");
+            string selected = null;
+            var newest = new Version(0, 0);
+            foreach (string folder in Directory.GetDirectories(root))
+            {
+                Version version;
+                if (!Version.TryParse(Path.GetFileName(folder), out version) || version <= newest ||
+                    !File.Exists(Path.Combine(folder, "msedgewebview2.exe")))
+                    continue;
+                RejectReparsePoints(folder);
+                if ((File.GetAttributes(Path.Combine(folder, "msedgewebview2.exe")) & FileAttributes.ReparsePoint) != 0)
+                    continue;
+                selected = folder;
+                newest = version;
+            }
+            if (selected == null)
+                throw new DirectoryNotFoundException("未找到系统级 WebView2 运行时。");
+            return selected;
         }
 
         private static Assembly ResolveWebViewAssembly(object sender, ResolveEventArgs args)
@@ -478,20 +641,23 @@ namespace ScreenOffTray.Installer
             if (loaderLock != null)
                 loaderLock.Dispose();
 
-            string root = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "ScreenOffTray", "InstallerShell", "Native");
-            TryDeleteOwnedDirectory(staging, root);
+            TryDeleteOwnedDirectory(staging, GetInstallerWorkRoot("Native"));
         }
 
-        private static string PrepareWebViewProfile()
+        private static string GetInstallerWorkRoot(string name)
         {
-            string profile = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "ScreenOffTray", "InstallerShell", "WebView2");
-            EnsureDirectory(profile, BuildDirectorySecurity(false));
-            RejectReparsePoints(profile);
-            return profile;
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                "ScreenOffTray.Installer", name);
+        }
+
+        private static string CreateStagingDirectory(string root, bool allowRead = false)
+        {
+            DirectorySecurity security = BuildDirectorySecurity(allowRead);
+            EnsureDirectory(root, security);
+            string staging = Path.Combine(root, Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(staging, security);
+            RejectReparsePoints(staging);
+            return staging;
         }
 
         private static byte[] StageUserFile(string resourceName, string destination)
@@ -512,27 +678,12 @@ namespace ScreenOffTray.Installer
             if (bytes.Length < 65536 || bytes[0] != (byte)'M' || bytes[1] != (byte)'Z')
                 throw new BadImageFormatException("Embedded Inno Setup is not a valid executable.");
 
-            bool elevated = IsElevated();
-            string root = elevated
-                ? Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-                    "ScreenOffTray.Installer", "Staging")
-                : Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "ScreenOffTray", "InstallerShell", "Staging");
-            DirectorySecurity security = BuildDirectorySecurity(elevated);
-            EnsureDirectory(root, security);
-            RejectReparsePoints(root);
-
-            string staging = Path.Combine(root, Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(staging, security);
-            RejectReparsePoints(staging);
-            // Name the staged payload like the product setup so the elevation
-            // prompt shows a recognizable program instead of "InnoSetup.exe".
+            string root = GetInstallerWorkRoot("Staging");
+            string staging = CreateStagingDirectory(root);
             string path = Path.Combine(staging, StagedSetupFileName());
             try
             {
-                var fileSecurity = BuildFileSecurity(elevated);
+                var fileSecurity = BuildFileSecurity();
                 using (var file = new FileStream(
                     path,
                     FileMode.CreateNew,
@@ -551,24 +702,7 @@ namespace ScreenOffTray.Installer
                 try
                 {
                     AssertFileHash(heldOpen, bytes);
-                    bool restricted = false;
-                    if (!elevated)
-                    {
-                        // The launcher runs as a normal user, so the staging folder
-                        // starts writable. Close it down to read+execute before the
-                        // elevated launch, so a side-by-side DLL cannot be planted.
-                        // Best effort: a filesystem that rejects the ACL change must
-                        // not fail the installation.
-                        try
-                        {
-                            Directory.SetAccessControl(staging, BuildStagingSecurity());
-                            restricted = true;
-                        }
-                        catch
-                        {
-                        }
-                    }
-                    return new ProtectedPayload(staging, path, root, heldOpen, restricted, security);
+                    return new ProtectedPayload(staging, path, root, heldOpen);
                 }
                 catch
                 {
@@ -599,21 +733,40 @@ namespace ScreenOffTray.Installer
             }
         }
 
-        // The elevated native setup writes this log; the unelevated launcher only
-        // reads the phase markers out of it.
+        internal static string GetInstallerLogRoot()
+        {
+            return GetInstallerWorkRoot("Logs");
+        }
+
+        internal static string TryGetInstallLogPath(string logPath, string logRoot)
+        {
+            if (String.IsNullOrEmpty(logPath))
+                return null;
+            try
+            {
+                string root = Path.GetFullPath(logRoot).TrimEnd(Path.DirectorySeparatorChar)
+                    + Path.DirectorySeparatorChar;
+                string fullPath = Path.GetFullPath(logPath);
+                if (!fullPath.StartsWith(root, StringComparison.OrdinalIgnoreCase) ||
+                    fullPath.IndexOf(':', root.Length) >= 0 ||
+                    !String.Equals(Path.GetExtension(fullPath), ".log", StringComparison.OrdinalIgnoreCase) ||
+                    !File.Exists(fullPath))
+                    return null;
+
+                RejectReparsePoints(Path.GetDirectoryName(fullPath));
+                return (File.GetAttributes(fullPath) & FileAttributes.ReparsePoint) == 0 ? fullPath : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
         private static string TryCreateProgressLog()
         {
             try
             {
-                string root = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "ScreenOffTray", "InstallerShell", "Logs");
-                EnsureDirectory(root, BuildDirectorySecurity(false));
-                RejectReparsePoints(root);
-
-                string requestRoot = Path.Combine(root, Guid.NewGuid().ToString("N"));
-                Directory.CreateDirectory(requestRoot, BuildDirectorySecurity(false));
-                RejectReparsePoints(requestRoot);
+                string requestRoot = CreateStagingDirectory(GetInstallerLogRoot(), allowRead: true);
                 return Path.Combine(requestRoot, "install.log");
             }
             catch
@@ -625,13 +778,17 @@ namespace ScreenOffTray.Installer
 
         private static void MonitorProgressLog(
             string path,
-            Action<int, string> report,
-            ManualResetEvent stop)
+            Action<int> report,
+            CancellationToken stop)
         {
             long offset = 0;
             var pending = new List<byte>();
-            while (!stop.WaitOne(120))
-                ReadProgress(path, ref offset, pending, report, false);
+            while (!stop.IsCancellationRequested)
+            {
+                Thread.Sleep(120);
+                if (!stop.IsCancellationRequested)
+                    ReadProgress(path, ref offset, pending, report, false);
+            }
             ReadProgress(path, ref offset, pending, report, true);
         }
 
@@ -639,7 +796,7 @@ namespace ScreenOffTray.Installer
             string path,
             ref long offset,
             List<byte> pending,
-            Action<int, string> report,
+            Action<int> report,
             bool final)
         {
             try
@@ -692,7 +849,7 @@ namespace ScreenOffTray.Installer
             }
         }
 
-        private static void ReportProgressLine(string line, Action<int, string> report)
+        private static void ReportProgressLine(string line, Action<int> report)
         {
             if (report == null || String.IsNullOrEmpty(line))
                 return;
@@ -705,15 +862,15 @@ namespace ScreenOffTray.Installer
             int percent;
             if (!Int32.TryParse(tail, out percent) || percent < 1 || percent > 100)
                 return;
-            report(percent, ProgressPhase(percent));
+            report(percent);
         }
 
-        private static string ProgressPhase(int percent)
+        private static string ProgressPhase(int percent, bool isUpgrade)
         {
-            if (percent < 20) return "正在核对安装条件…";
-            if (percent < 90) return "正在写入程序与显示组件…";
-            if (percent < 95) return "正在完成文件核验…";
-            if (percent < 100) return "正在配置显示组件…";
+            if (percent < 95)
+                return isUpgrade ? "正在更新主程序与设置界面…" : "正在写入主程序与设置界面…";
+            if (percent < 100)
+                return isUpgrade ? "正在核验新版程序文件…" : "正在配置虚拟显示驱动（可能需要数秒）…";
             return "安装完成";
         }
 
@@ -872,8 +1029,8 @@ namespace ScreenOffTray.Installer
                 {
                     string registered;
                     if (!TryReadRegisteredDirectory(out registered) ||
-                        !SamePath(directory, NormalizeDirectory(registered)))
-                        return "安装记录已变化，未自动启动新版程序。";
+                        !SamePath(directory, registered))
+                        return "所选目录与安装完成后的登记目录不一致，未自动启动新版程序。";
                 }
                 if (!FinishInstalledFiles(directory))
                     return "新版程序文件版本未全部核实，未自动启动。请查看安装日志。";
@@ -885,21 +1042,18 @@ namespace ScreenOffTray.Installer
 
             string arguments = "--launch-verified" + (launchSetup ? " --setup" : "");
             int result;
-            if (IsElevated())
+            try
             {
-                int nativeError;
-                result = StartVerifiedAsShellUser(directory, arguments, out nativeError);
-                if (nativeError != 0)
-                    return "文件已安装，但无法以原用户身份启动。请从开始菜单打开 ScreenOffTray，不要重复安装显示驱动。";
+                result = StartProcessAsDesktopUser(
+                    Path.Combine(directory, "ScreenOffTray.exe"), arguments, directory, 20000);
+                if (result == 0 || result == 10)
+                    return null;
             }
-            else
+            catch (Win32Exception ex)
             {
-                result = StartVerifiedDirect(directory, arguments);
+                result = ex.NativeErrorCode;
             }
-
-            if (result == 0 || result == 10)
-                return null;
-            return "文件已安装，但15秒内未收到完整启动确认。请先核对托盘；若未启动，可从开始菜单重试，不要重复安装显示驱动。";
+            return FinishLaunchFailureMessage + "（错误码 " + result + "）";
         }
 
         private static bool FinishInstalledFiles(string directory)
@@ -918,130 +1072,212 @@ namespace ScreenOffTray.Installer
             return true;
         }
 
-        private static int StartVerifiedDirect(string directory, string arguments)
+        internal static int StartProcessAsDesktopUser(
+            string executable, string arguments, string directory, uint waitMilliseconds = 0)
         {
+            IntPtr shellWindow = GetShellWindow();
+            uint shellPid;
+            if (shellWindow == IntPtr.Zero || GetWindowThreadProcessId(shellWindow, out shellPid) == 0)
+                throw new Win32Exception(1168, "未找到桌面资源管理器。");
+
+            IntPtr process = OpenProcess(ProcessQueryLimitedInformation, false, shellPid);
+            if (process == IntPtr.Zero)
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+
+            IntPtr token = IntPtr.Zero;
+            ProcessInformation info;
             try
             {
-                string executable = Path.Combine(directory, "ScreenOffTray.exe");
-                var start = new ProcessStartInfo(executable, arguments)
+                var shellImage = new StringBuilder(32768);
+                int length = shellImage.Capacity;
+                if (!QueryFullProcessImageName(process, 0, shellImage, ref length))
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                if (!SamePath(shellImage.ToString(),
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe")))
+                    throw new Win32Exception(1168, "桌面 Shell 不是 Windows 资源管理器。");
+
+                if (!OpenProcessToken(process, TokenQuery | TokenDuplicate, out token))
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                EnsureDesktopTokenIsUnelevated(token);
+                try
                 {
-                    UseShellExecute = false,
-                    WorkingDirectory = directory,
-                    CreateNoWindow = true
-                };
-                using (Process process = Process.Start(start))
-                    return process != null && process.WaitForExit(20000)
-                        ? process.ExitCode
-                        : 11;
+                    info = CreateProcessWithDesktopToken(token, executable, arguments, directory);
+                }
+                catch (Win32Exception ex)
+                {
+                    bool verifiedTray = String.Equals(Path.GetFileName(executable), "ScreenOffTray.exe",
+                        StringComparison.OrdinalIgnoreCase) &&
+                        (arguments == "--launch-verified" || arguments == "--launch-verified --setup");
+                    if (waitMilliseconds != 0 && !verifiedTray)
+                        throw;
+                    return StartThroughDesktopExplorer(shellPid, executable, arguments, directory, verifiedTray, ex);
+                }
             }
-            catch
+            finally
             {
-                return 11;
+                if (token != IntPtr.Zero)
+                    CloseHandle(token);
+                CloseHandle(process);
+            }
+
+            CloseHandle(info.Thread);
+            try
+            {
+                if (waitMilliseconds == 0)
+                    return 0;
+                uint wait = WaitForSingleObject(info.Process, waitMilliseconds);
+                if (wait == WaitTimeout)
+                    return 11;
+                uint exitCode;
+                if (wait != 0 || !GetExitCodeProcess(info.Process, out exitCode))
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                return unchecked((int)exitCode);
+            }
+            finally
+            {
+                CloseHandle(info.Process);
             }
         }
 
-        private static int StartVerifiedAsShellUser(
-            string directory,
-            string arguments,
-            out int nativeError)
+        private static void EnsureDesktopTokenIsUnelevated(IntPtr token)
         {
-            nativeError = 0;
-            IntPtr shellWindow = GetShellWindow();
-            if (shellWindow == IntPtr.Zero)
-            {
-                nativeError = 1;
-                return 11;
-            }
+            var elevation = new TokenElevation();
+            int returned;
+            if (!GetTokenInformation(token, TokenElevationClass, ref elevation,
+                Marshal.SizeOf(typeof(TokenElevation)), out returned))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            if (elevation.TokenIsElevated != 0)
+                throw new Win32Exception(5, "桌面资源管理器正在以管理员权限运行。");
+        }
 
-            uint shellPid;
-            GetWindowThreadProcessId(shellWindow, out shellPid);
-            IntPtr process = OpenProcess(ProcessQueryInformation, false, shellPid);
-            if (process == IntPtr.Zero)
-            {
-                nativeError = Marshal.GetLastWin32Error();
-                return 11;
-            }
-
-            IntPtr token = IntPtr.Zero;
+        private static ProcessInformation CreateProcessWithDesktopToken(
+            IntPtr token, string executable, string arguments, string directory)
+        {
             IntPtr primary = IntPtr.Zero;
-            Process launched = null;
+            IntPtr current = IntPtr.Zero;
             try
             {
-                if (!OpenProcessToken(
-                    process,
-                    TokenAssignPrimary | TokenDuplicate | TokenQuery,
-                    out token))
-                {
-                    nativeError = Marshal.GetLastWin32Error();
-                    return 11;
-                }
-                if (!DuplicateTokenEx(
-                    token,
-                    TokenAllAccess,
-                    IntPtr.Zero,
-                    SecurityImpersonation,
-                    TokenPrimary,
-                    out primary))
-                {
-                    nativeError = Marshal.GetLastWin32Error();
-                    return 11;
-                }
+                if (!DuplicateTokenEx(token, TokenAssignPrimary | TokenDuplicate | TokenQuery |
+                        TokenAdjustDefault | TokenAdjustSessionId,
+                        IntPtr.Zero, SecurityImpersonation, TokenPrimary, out primary))
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
 
-                var elevation = new TokenElevation();
-                int returned;
-                if (GetTokenInformation(
-                    primary,
-                    TokenElevationClass,
-                    ref elevation,
-                    Marshal.SizeOf(typeof(TokenElevation)),
-                    out returned) &&
-                    elevation.TokenIsElevated != 0)
-                {
-                    nativeError = 5;
-                    return 11;
-                }
+                if (!OpenProcessToken(GetCurrentProcess(), TokenAdjustPrivileges | TokenQuery, out current))
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                Luid privilege;
+                if (!LookupPrivilegeValue(null, "SeImpersonatePrivilege", out privilege))
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
 
-                string executable = Path.Combine(directory, "ScreenOffTray.exe");
-                string commandLine = QuoteArgument(executable) + " " + arguments;
-                var startup = new StartupInfo();
-                startup.Size = Marshal.SizeOf(typeof(StartupInfo));
-                ProcessInformation info;
-                if (!CreateProcessWithTokenW(
-                    primary,
-                    0,
-                    executable,
-                    new StringBuilder(commandLine),
-                    0,
-                    IntPtr.Zero,
-                    directory,
-                    ref startup,
-                    out info))
-                {
-                    nativeError = Marshal.GetLastWin32Error();
-                    return 11;
-                }
-
-                CloseHandle(info.Thread);
-                CloseHandle(info.Process);
+                var commandLine = new StringBuilder(QuoteArgument(executable) +
+                    (String.IsNullOrEmpty(arguments) ? "" : " " + arguments));
+                var startup = new StartupInfo {
+                    Size = Marshal.SizeOf(typeof(StartupInfo)),
+                    Desktop = @"winsta0\default"
+                };
+                var enabled = new TokenPrivileges { Count = 1, Luid = privilege, Attributes = SePrivilegeEnabled };
+                TokenPrivileges previous;
+                uint returned;
+                bool adjusted = AdjustTokenPrivileges(current, false, ref enabled,
+                    Marshal.SizeOf(typeof(TokenPrivileges)), out previous, out returned);
+                // A successful call can still return ERROR_NOT_ALL_ASSIGNED.
+                int error = Marshal.GetLastWin32Error();
+                if (!adjusted || error != 0)
+                    throw new Win32Exception(error);
                 try
                 {
-                    launched = Process.GetProcessById((int)info.ProcessId);
-                    return launched.WaitForExit(20000) ? launched.ExitCode : 11;
+                    ProcessInformation info;
+                    if (!CreateProcessWithTokenW(primary, 0, executable, commandLine,
+                        0, IntPtr.Zero, directory, ref startup, out info))
+                        throw new Win32Exception(Marshal.GetLastWin32Error());
+                    return info;
                 }
                 finally
                 {
-                    if (launched != null)
-                        launched.Dispose();
+                    if (previous.Count != 0)
+                        RestoreTokenPrivileges(current, false, ref previous, 0, IntPtr.Zero, IntPtr.Zero);
                 }
             }
             finally
             {
                 if (primary != IntPtr.Zero)
                     CloseHandle(primary);
-                if (token != IntPtr.Zero)
-                    CloseHandle(token);
-                CloseHandle(process);
+                if (current != IntPtr.Zero)
+                    CloseHandle(current);
             }
+        }
+
+        private static int StartThroughDesktopExplorer(uint shellPid, string executable, string arguments,
+            string directory, bool verifiedTray, Win32Exception tokenError)
+        {
+            try
+            {
+                object shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application", true));
+                object windows = shell.GetType().InvokeMember("Windows", BindingFlags.InvokeMethod, null, shell, null);
+                object[] findArguments = { 0, null, SwcDesktop, 0, SwfoNeedDispatch };
+                var byRef = new ParameterModifier(findArguments.Length);
+                byRef[0] = byRef[1] = byRef[3] = true;
+                object desktop = windows.GetType().InvokeMember("FindWindowSW", BindingFlags.InvokeMethod,
+                    null, windows, findArguments, new[] { byRef }, null, null);
+                uint desktopPid;
+                if (desktop == null ||
+                    GetWindowThreadProcessId(new IntPtr((int)findArguments[3]), out desktopPid) == 0 ||
+                    desktopPid != shellPid)
+                    throw new Win32Exception(1168, "未找到已核验的桌面资源管理器。");
+
+                // Document is IShellFolderViewDual, and Application comes from that desktop view.
+                object view = desktop.GetType().InvokeMember("Document", BindingFlags.GetProperty, null, desktop, null);
+                object application = view.GetType().InvokeMember("Application", BindingFlags.GetProperty, null, view, null);
+                if (verifiedTray && DesktopTrayMutexExists())
+                    throw new Win32Exception(183, "托盘互斥锁在启动前已存在。");
+                application.GetType().InvokeMember("ShellExecute", BindingFlags.InvokeMethod, null, application,
+                    new object[] { executable, arguments, directory, "open", SwShowNormal });
+
+                if (!verifiedTray)
+                    return 0;
+
+                var timer = Stopwatch.StartNew();
+                int remaining;
+                while ((remaining = 10000 - (int)timer.ElapsedMilliseconds) > 0)
+                {
+                    if (DesktopTrayMutexExists())
+                        return 0;
+                    Thread.Sleep(Math.Min(100, remaining));
+                }
+                throw new Win32Exception((int)WaitTimeout, "未检测到托盘进程启动。");
+            }
+            catch (UnauthorizedAccessException)
+            {
+                throw new Win32Exception(5);
+            }
+            catch (COMException ex)
+            {
+                throw DesktopExplorerError(ex, tokenError);
+            }
+            catch (TargetInvocationException ex)
+            {
+                throw DesktopExplorerError(ex.InnerException ?? ex, tokenError);
+            }
+            catch (MissingMemberException)
+            {
+                throw tokenError;
+            }
+        }
+
+        private static Win32Exception DesktopExplorerError(Exception error, Win32Exception tokenError)
+        {
+            int hresult = error.HResult;
+            return (hresult & unchecked((int)0xffff0000)) == unchecked((int)0x80070000)
+                ? new Win32Exception(hresult & 0xffff)
+                : tokenError;
+        }
+
+        private static bool DesktopTrayMutexExists()
+        {
+            Mutex mutex;
+            if (!Mutex.TryOpenExisting(@"Local\ScreenOffTray", MutexRights.Synchronize, out mutex))
+                return false;
+            mutex.Dispose();
+            return true;
         }
 
         private static bool SameVersion(Version left, Version right)
@@ -1103,99 +1339,35 @@ namespace ScreenOffTray.Installer
             }
         }
 
-        private static DirectorySecurity BuildDirectorySecurity(bool administratorOnly)
+        private static DirectorySecurity BuildDirectorySecurity(bool allowRead)
         {
             var security = new DirectorySecurity();
             security.SetAccessRuleProtection(true, false);
-            const InheritanceFlags inheritance =
-                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
-            const PropagationFlags propagation = PropagationFlags.None;
             var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
             var administrators = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
-            security.AddAccessRule(new FileSystemAccessRule(
-                system,
-                FileSystemRights.FullControl,
-                inheritance,
-                propagation,
-                AccessControlType.Allow));
-            security.AddAccessRule(new FileSystemAccessRule(
-                administrators,
-                FileSystemRights.FullControl,
-                inheritance,
-                propagation,
-                AccessControlType.Allow));
-            if (administratorOnly)
-            {
-                security.SetOwner(administrators);
-            }
-            else
-            {
-                SecurityIdentifier user = WindowsIdentity.GetCurrent().User;
+            const InheritanceFlags inheritance =
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+            security.SetOwner(administrators);
+            security.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl,
+                inheritance, PropagationFlags.None, AccessControlType.Allow));
+            security.AddAccessRule(new FileSystemAccessRule(administrators, FileSystemRights.FullControl,
+                inheritance, PropagationFlags.None, AccessControlType.Allow));
+            if (allowRead)
                 security.AddAccessRule(new FileSystemAccessRule(
-                    user,
-                    FileSystemRights.FullControl,
-                    inheritance,
-                    propagation,
-                    AccessControlType.Allow));
-            }
+                    new SecurityIdentifier(WellKnownSidType.InteractiveSid, null),
+                    FileSystemRights.ReadAndExecute, inheritance, PropagationFlags.None, AccessControlType.Allow));
             return security;
         }
 
-        private static FileSecurity BuildFileSecurity(bool administratorOnly)
+        private static FileSecurity BuildFileSecurity()
         {
             var security = new FileSecurity();
             security.SetAccessRuleProtection(true, false);
             var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
             var administrators = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
-            security.AddAccessRule(new FileSystemAccessRule(
-                system, FileSystemRights.FullControl, AccessControlType.Allow));
-            security.AddAccessRule(new FileSystemAccessRule(
-                administrators, FileSystemRights.FullControl, AccessControlType.Allow));
-            if (administratorOnly)
-            {
-                security.SetOwner(administrators);
-            }
-            else
-            {
-                security.AddAccessRule(new FileSystemAccessRule(
-                    WindowsIdentity.GetCurrent().User,
-                    FileSystemRights.FullControl,
-                    AccessControlType.Allow));
-            }
-            return security;
-        }
-
-        // Read+execute plus delete (so the launcher can still clean up), but no
-        // create/modify rights: a medium-integrity process cannot plant a DLL
-        // next to the payload that is about to run elevated.
-        private static DirectorySecurity BuildStagingSecurity()
-        {
-            var security = new DirectorySecurity();
-            security.SetAccessRuleProtection(true, false);
-            const InheritanceFlags inheritance =
-                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
-            const PropagationFlags propagation = PropagationFlags.None;
-            security.AddAccessRule(new FileSystemAccessRule(
-                new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
-                FileSystemRights.FullControl,
-                inheritance,
-                propagation,
-                AccessControlType.Allow));
-            security.AddAccessRule(new FileSystemAccessRule(
-                new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
-                FileSystemRights.FullControl,
-                inheritance,
-                propagation,
-                AccessControlType.Allow));
-            SecurityIdentifier user = WindowsIdentity.GetCurrent().User;
-            security.AddAccessRule(new FileSystemAccessRule(
-                user,
-                FileSystemRights.ReadAndExecute |
-                    FileSystemRights.Delete |
-                    FileSystemRights.DeleteSubdirectoriesAndFiles,
-                inheritance,
-                propagation,
-                AccessControlType.Allow));
+            security.SetOwner(administrators);
+            security.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl, AccessControlType.Allow));
+            security.AddAccessRule(new FileSystemAccessRule(administrators, FileSystemRights.FullControl, AccessControlType.Allow));
             return security;
         }
 
@@ -1226,7 +1398,10 @@ namespace ScreenOffTray.Installer
                 if (!Guid.TryParseExact(Path.GetFileName(full), "N", out leaf))
                     return;
                 if (Directory.Exists(full))
+                {
+                    RejectReparsePoints(full);
                     Directory.Delete(full, true);
+                }
             }
             catch
             {
@@ -1252,11 +1427,6 @@ namespace ScreenOffTray.Installer
             }
         }
 
-        private static void AssertFileHash(string path, byte[] expected)
-        {
-            using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
-                AssertFileHash(file, expected);
-        }
 
         private static void AssertFileHash(Stream file, byte[] expected)
         {
@@ -1315,7 +1485,7 @@ namespace ScreenOffTray.Installer
             return command.Substring(end).TrimStart(' ', '\t');
         }
 
-        private static string QuoteArgument(string value)
+        internal static string QuoteArgument(string value)
         {
             if (value == null)
                 return "\"\"";
@@ -1367,6 +1537,7 @@ namespace ScreenOffTray.Installer
         private sealed class WebViewResources : IDisposable
         {
             private readonly string staging;
+            private readonly string profileRoot;
             private readonly IntPtr loader;
             private readonly IntPtr cookie;
             private readonly FileStream loaderLock;
@@ -1374,15 +1545,21 @@ namespace ScreenOffTray.Installer
 
             internal WebViewResources(
                 string staging,
+                string profileDirectory,
+                string profileRoot,
                 IntPtr loader,
                 IntPtr cookie,
                 FileStream loaderLock)
             {
                 this.staging = staging;
+                ProfileDirectory = profileDirectory;
+                this.profileRoot = profileRoot;
                 this.loader = loader;
                 this.cookie = cookie;
                 this.loaderLock = loaderLock;
             }
+
+            internal string ProfileDirectory { get; private set; }
 
             public void Dispose()
             {
@@ -1390,6 +1567,7 @@ namespace ScreenOffTray.Installer
                     return;
                 disposed = true;
                 ShutdownWebViewResources(staging, loader, cookie, loaderLock);
+                TryDeleteOwnedDirectory(ProfileDirectory, profileRoot);
             }
         }
 
@@ -1405,24 +1583,18 @@ namespace ScreenOffTray.Installer
         {
             private readonly string root;
             private readonly FileStream heldOpen;
-            private readonly bool restricted;
-            private readonly DirectorySecurity originalSecurity;
             private bool disposed;
 
             internal ProtectedPayload(
                 string directory,
                 string executable,
                 string root,
-                FileStream heldOpen,
-                bool restricted,
-                DirectorySecurity originalSecurity)
+                FileStream heldOpen)
             {
                 DirectoryPath = directory;
                 ExecutablePath = executable;
                 this.root = root;
                 this.heldOpen = heldOpen;
-                this.restricted = restricted;
-                this.originalSecurity = originalSecurity;
             }
 
             internal string DirectoryPath { get; private set; }
@@ -1434,18 +1606,7 @@ namespace ScreenOffTray.Installer
                     return;
                 disposed = true;
                 heldOpen.Dispose();
-                if (restricted)
-                {
-                    // Reopen write access for cleanup only, after the payload ran.
-                    try
-                    {
-                        if (originalSecurity != null)
-                            Directory.SetAccessControl(DirectoryPath, originalSecurity);
-                    }
-                    catch
-                    {
-                    }
-                }
+
                 TryDeleteOwnedDirectory(DirectoryPath, root);
             }
         }
@@ -1492,6 +1653,21 @@ namespace ScreenOffTray.Installer
         private const int TokenPrimary = 1;
         private const int TokenElevationClass = 20;
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct Luid
+        {
+            internal uint LowPart;
+            internal int HighPart;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct TokenPrivileges
+        {
+            internal uint Count;
+            internal Luid Luid;
+            internal uint Attributes;
+        }
+
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern bool SetDefaultDllDirectories(uint directoryFlags);
 
@@ -1522,11 +1698,32 @@ namespace ScreenOffTray.Installer
             bool inheritHandle,
             uint processId);
 
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool QueryFullProcessImageName(
+            IntPtr process,
+            uint flags,
+            StringBuilder executablePath,
+            ref int size);
+
         [DllImport("advapi32.dll", SetLastError = true)]
         private static extern bool OpenProcessToken(
             IntPtr process,
             uint desiredAccess,
             out IntPtr token);
+
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GetCurrentProcess();
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool LookupPrivilegeValue(string systemName, string name, out Luid luid);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool AdjustTokenPrivileges(IntPtr token, bool disableAllPrivileges,
+            ref TokenPrivileges newState, int bufferLength, out TokenPrivileges previousState, out uint returnLength);
+
+        [DllImport("advapi32.dll", EntryPoint = "AdjustTokenPrivileges", SetLastError = true)]
+        private static extern bool RestoreTokenPrivileges(IntPtr token, bool disableAllPrivileges,
+            ref TokenPrivileges newState, int bufferLength, IntPtr previousState, IntPtr returnLength);
 
         [DllImport("advapi32.dll", SetLastError = true)]
         private static extern bool DuplicateTokenEx(
@@ -1560,12 +1757,10 @@ namespace ScreenOffTray.Installer
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool CloseHandle(IntPtr handle);
 
-        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-        private static extern bool ConvertStringSidToSid(
-            string stringSid,
-            out IntPtr sid);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
 
         [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern IntPtr LocalFree(IntPtr memory);
+        private static extern bool GetExitCodeProcess(IntPtr process, out uint exitCode);
     }
 }

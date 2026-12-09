@@ -7,6 +7,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
@@ -35,6 +36,8 @@ namespace ScreenOffTray
     internal static class UpdateInstall
     {
         internal const string UninstallKey=@"Software\Microsoft\Windows\CurrentVersion\Uninstall\{F8732557-3873-4D44-ABF7-D267AF16E126}_is1";
+        private const string InstallerConfig =
+            "<configuration><startup><supportedRuntime version=\"v4.0\" sku=\".NETFramework,Version=v4.8\"/></startup></configuration>";
         internal static string RegisteredDirectory()
         {
             using(var root=RegistryKey.OpenBaseKey(RegistryHive.LocalMachine,RegistryView.Registry64))
@@ -146,17 +149,26 @@ namespace ScreenOffTray
                         pipe.Dispose();pipe=null;
                         if(!parent.WaitForExit(60000))throw new TimeoutException("The application is still restoring or saving; update was not installed");
                         parentExited=true;
-                        // Start the launcher unelevated: it elevates only the native
-                        // setup payload, so a config file dropped next to the launcher
-                        // never runs with an administrator token.
-                        using(var setup=Process.Start(new ProcessStartInfo(Path.Combine(directory,"installer.exe"),InstallerArguments(ticket.Directory)){UseShellExecute=true,WorkingDirectory=directory})) {
-                            if(setup==null)throw new IOException("Installer did not start");
-                            setup.WaitForExit();if(setup.ExitCode==3010){Show(ticket,"更新文件已安装，请手动重启 Windows。","Update files installed. Restart Windows manually.");return 10;}
-                            // Inno Setup exit 7 means the Preparing to Install stage blocked copying.
-                            if(setup.ExitCode==7)throw new IOException(ticket.Language=="en"
-                                ?"No files were replaced. Check whether the previous app, Settings window or recovery process is still running, and check the setup log."
-                                :"文件尚未替换。请检查旧程序、设置窗口或恢复守护是否仍在运行，并查看安装日志。");
-                            if(setup.ExitCode!=0)throw new IOException((ticket.Language=="en"?"Installer stopped, code ":"安装器已停止，退出码 ")+setup.ExitCode);
+                        string configPath=Path.Combine(directory,"installer.exe.config");
+                        File.Delete(configPath);
+                        byte[] configBytes=Encoding.UTF8.GetBytes(InstallerConfig);
+                        using(var config=new FileStream(configPath,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+                            config.Write(configBytes,0,configBytes.Length);
+                        using(var lockedInstallerConfig=new FileStream(configPath,FileMode.Open,FileAccess.Read,FileShare.Read)) {
+                            // Verify on the same read handle that stays open across UAC and setup exit.
+                            const string changed="Installer configuration changed / 安装器配置已变更";
+                            if(lockedInstallerConfig.Length!=configBytes.Length)throw new IOException(changed);
+                            foreach(byte expected in configBytes)
+                                if(lockedInstallerConfig.ReadByte()!=expected)throw new IOException(changed);
+                            using(var setup=Process.Start(new ProcessStartInfo(Path.Combine(directory,"installer.exe"),InstallerArguments(ticket.Directory)){UseShellExecute=true,WorkingDirectory=directory})) {
+                                if(setup==null)throw new IOException("Installer did not start");
+                                setup.WaitForExit();if(setup.ExitCode==3010){Show(ticket,"更新文件已安装，请手动重启 Windows。","Update files installed. Restart Windows manually.");return 10;}
+                                // Inno Setup exit 7 means the Preparing to Install stage blocked copying.
+                                if(setup.ExitCode==7)throw new IOException(ticket.Language=="en"
+                                    ?"No files were replaced. Check whether the previous app, Settings window or recovery process is still running, and check the setup log."
+                                    :"文件尚未替换。请检查旧程序、设置窗口或恢复守护是否仍在运行，并查看安装日志。");
+                                if(setup.ExitCode!=0)throw new IOException((ticket.Language=="en"?"Installer stopped, code ":"安装器已停止，退出码 ")+setup.ExitCode);
+                            }
                         }
                     }
                     if(!CompleteFiles(ticket.Directory,release.LatestVersion))throw new IOException("Installed program versions do not match");
@@ -198,7 +210,10 @@ namespace ScreenOffTray
             }finally {
                 if(pipe!=null)pipe.Dispose();
                 // Keep failed/reboot-pending installations for recovery; no recursive cache cleanup.
-                if(installed)new UpdatePackage{Directory=directory}.Cleanup();
+                if(installed) {
+                    try{File.Delete(Path.Combine(directory,"installer.exe.config"));}catch(IOException){}catch(UnauthorizedAccessException){}
+                    new UpdatePackage{Directory=directory}.Cleanup();
+                }
             }
         }
         private static void Show(UpdateTicket ticket,string zh,string en){MessageBox.Show(ticket.Language=="en"?en:zh,"ScreenOffTray",MessageBoxButtons.OK,MessageBoxIcon.Information);}
