@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
@@ -174,7 +174,7 @@ namespace ScreenOffTray.Playback
                     long now = MediaClock.Milliseconds();
                     long sampledAt = current.SilenceSampleStartedMilliseconds;
                     if (sampledAt < 0 || now < sampledAt || now - sampledAt > SilenceLeaseMilliseconds)
-                        return snapshot.SilenceFallback;
+                        return selective.SilenceFallback ?? selective;
                 }
                 return locallyInvalidated ? selective : snapshot;
             }

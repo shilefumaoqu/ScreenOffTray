@@ -69,6 +69,8 @@ namespace ScreenOffTray.Tests {
             Test("0.3.3","v0.3.3",UpdateCheckStatus.UpToDate);
             Test("0.3.3","v0.3.4",UpdateCheckStatus.Available);
             Test("0.3.4","v0.3.4",UpdateCheckStatus.UpToDate);
+            Test("0.3.4","v0.3.5",UpdateCheckStatus.Available);
+            Test("0.3.5","v0.3.5",UpdateCheckStatus.UpToDate);
             using(var client=new UpdateChecker("test/repo",new Version("0.2.4"),new AssetFake("https://github.com/test/repo/releases/download/v0.2.6/ScreenOffTray-0.2.6-Setup-x64.exe"),TimeSpan.FromSeconds(2),16384)) {
                 var result=client.CheckAsync(CancellationToken.None).GetAwaiter().GetResult();
                 if(result.Status!=UpdateCheckStatus.Available || result.InstallerDownload==null || result.InstallerDownload.AbsoluteUri!="https://github.com/test/repo/releases/download/v0.2.6/ScreenOffTray-0.2.6-Setup-x64.exe")throw new Exception("Exact installer asset was not selected");

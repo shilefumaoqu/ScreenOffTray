@@ -3,8 +3,8 @@
   <h1>ScreenOffTray</h1>
   <p><strong>关掉显示器，让后台任务继续。</strong></p>
   <p>Windows 托盘关屏工具：用快捷键或空闲计时关屏，让下载、计算等任务继续运行。</p>
-  <p><a href="https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.4">v0.3.4</a> · Windows 10 22H2 / Windows 11 x64 · .NET Framework 4.8 · <a href="LICENSE">MIT</a></p>
-  <p><a href="https://github.com/shilefumaoqu/ScreenOffTray/releases/download/v0.3.4/ScreenOffTray-0.3.4-Setup-x64.exe"><img src="support/docs/images/guide/v0.3.2/download.png" width="219" height="44" alt="下载 ScreenOffTray v0.3.4 Windows x64 安装包"></a></p>
+  <p><a href="https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.5">v0.3.5</a> · Windows 10 22H2 / Windows 11 x64 · .NET Framework 4.8 · <a href="LICENSE">MIT</a></p>
+  <p><a href="https://github.com/shilefumaoqu/ScreenOffTray/releases/download/v0.3.5/ScreenOffTray-0.3.5-Setup-x64.exe"><img src="support/docs/images/guide/v0.3.2/download.png" width="219" height="44" alt="下载 ScreenOffTray v0.3.5 Windows x64 安装包"></a></p>
   <p>简体中文 · <a href="README_EN.md">English</a></p>
   <p><a href="#features">界面预览</a> · <a href="#quick-start">安装与升级</a> · <a href="#settings">配置说明</a> · <a href="#version-notes">更新日志</a> · <a href="#repo-map">目录说明</a></p>
 </div>
@@ -50,7 +50,7 @@
 
 支持单块实体屏，以及通过只读显示检查的多块独立扩展屏，唤醒时优先恢复原布局。[显示配置与已知限制](support/docs/验证与限制.md)。程序不会锁屏、睡眠、休眠或关闭电脑。
 
-1. [下载 v0.3.4 Windows x64 安装包](https://github.com/shilefumaoqu/ScreenOffTray/releases/download/v0.3.4/ScreenOffTray-0.3.4-Setup-x64.exe)，运行并确认管理员权限。安装包可离线使用，不下载 .NET Framework 4.8；首次安装可选择目录。
+1. [下载 v0.3.5 Windows x64 安装包](https://github.com/shilefumaoqu/ScreenOffTray/releases/download/v0.3.5/ScreenOffTray-0.3.5-Setup-x64.exe)，运行并确认管理员权限。安装包可离线使用，不下载 .NET Framework 4.8；首次安装可选择目录。
 2. 首次安装结束时选「完成并配置」。程序自动检查关屏和恢复布局；仅在单屏确认缺少所需虚拟分辨率时提示「一键准备」，准备后自动复检。无法核验时会说明原因，关屏保持暂停。
 3. 从托盘打开设置，按需调整后点击「保存」。按 `Ctrl+Alt+F10` 或选择托盘菜单的「立即关屏」可手动关屏。关闭设置窗口后后台继续运行；从托盘菜单选择「退出」可退出程序。
 
@@ -87,6 +87,14 @@
 <a id="version-notes"></a>
 
 ## 更新日志
+
+### v0.3.5
+
+- 安装程序改用磨砂卡片界面：安装、进度和完成三步共用一套样式，浅色磨砂与原生圆角保留。
+- 「关于」页的「数据与帮助」新增项目主页入口。
+- 修复静音读数过期时可能丢失已恢复的白名单音源；自动关屏提交前再复核一次播放保护。
+
+[本版完整说明](https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.5)
 
 ### v0.3.4
 

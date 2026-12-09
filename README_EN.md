@@ -3,8 +3,8 @@
   <h1>ScreenOffTray</h1>
   <p><strong>Turn off your display while your work continues.</strong></p>
   <p>A Windows tray utility that turns off the display by shortcut or idle timer while downloads and other work keep running.</p>
-  <p><a href="https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.4">v0.3.4</a> · Windows 10 22H2 / Windows 11 x64 · .NET Framework 4.8 · <a href="LICENSE">MIT</a></p>
-  <p><a href="https://github.com/shilefumaoqu/ScreenOffTray/releases/download/v0.3.4/ScreenOffTray-0.3.4-Setup-x64.exe"><strong>Download ScreenOffTray v0.3.4 for Windows x64</strong></a></p>
+  <p><a href="https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.5">v0.3.5</a> · Windows 10 22H2 / Windows 11 x64 · .NET Framework 4.8 · <a href="LICENSE">MIT</a></p>
+  <p><a href="https://github.com/shilefumaoqu/ScreenOffTray/releases/download/v0.3.5/ScreenOffTray-0.3.5-Setup-x64.exe"><strong>Download ScreenOffTray v0.3.5 for Windows x64</strong></a></p>
   <p><a href="README.md">简体中文</a> · English</p>
   <p><a href="#features">Screenshots</a> · <a href="#quick-start">Install and upgrade</a> · <a href="#settings">Settings</a> · <a href="#version-notes">Changelog</a> · <a href="#repo-map">Repository guide</a></p>
 </div>
@@ -50,7 +50,7 @@ These screenshots show the actual v0.3.2 Settings window with isolated demonstra
 
 Supports one physical display and multiple independent extended displays that pass read-only display validation. The original layout is restored when available. See [display configurations and known limits](support/docs/验证与限制.md). The app does not lock, sleep, hibernate or shut down the computer.
 
-1. [Download the v0.3.4 Windows x64 installer](https://github.com/shilefumaoqu/ScreenOffTray/releases/download/v0.3.4/ScreenOffTray-0.3.4-Setup-x64.exe), run it and approve the administrator prompt. Setup works offline and does not download .NET Framework 4.8; first-time setup allows choosing a folder.
+1. [Download the v0.3.5 Windows x64 installer](https://github.com/shilefumaoqu/ScreenOffTray/releases/download/v0.3.5/ScreenOffTray-0.3.5-Setup-x64.exe), run it and approve the administrator prompt. Setup works offline and does not download .NET Framework 4.8; first-time setup allows choosing a folder.
 2. At the end of first installation, select “完成并配置” (Finish and configure). The app checks the display-off and recovery layouts. Only when a single display is confirmed to need a virtual resolution does Settings offer Prepare; the app checks again after preparation. If verification fails, the reason is shown and display-off stays paused.
 3. Open Settings from the tray and select Save after making changes. Press `Ctrl+Alt+F10` or choose Turn off now in the tray menu. Closing Settings leaves the app running; select Exit from the tray menu to quit.
 
@@ -87,6 +87,14 @@ A virtual display driver keeps the desktop running. Effects on automatic discret
 <a id="version-notes"></a>
 
 ## Changelog
+
+### v0.3.5
+
+- Setup now uses the frosted-card layout for the install, progress and completion screens, keeping the light frosted surface and native rounded corners.
+- About adds a project homepage entry under Data and help.
+- Keep resumed allowlisted audio visible when silence readings expire, and recheck playback protection right before committing an automatic display-off.
+
+[Full release notes](https://github.com/shilefumaoqu/ScreenOffTray/releases/tag/v0.3.5)
 
 ### v0.3.4
 

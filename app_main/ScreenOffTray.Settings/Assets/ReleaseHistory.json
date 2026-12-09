@@ -1,5 +1,12 @@
 [
   {
+    "Version": "0.3.5", "Date": "", "Candidate": true,
+    "Sections": [
+      { "Kind": "added", "Zh": ["关于页的「数据与帮助」新增项目主页入口。", "安装包按磨砂卡片样稿呈现安装、进度和完成。"], "En": ["Open the project homepage from Data and help on the About page.", "Setup uses the frosted-card design for the install, progress and completion screens."] },
+      { "Kind": "fixed", "Zh": ["修复静音读数过期时可能丢失已恢复的白名单音源。", "实际执行自动关屏前再复核播放保护。"], "En": ["Keep resumed allowlisted audio visible when silence readings expire.", "Recheck playback protection immediately before committing automatic display-off."] }
+    ]
+  },
+  {
     "Version": "0.3.4", "Date": "2026-12-07", "Candidate": false,
     "Sections": [
       { "Kind": "improved", "Zh": ["设置打开或关闭时，托盘右键使用同一套菜单，并保留播放程序列表。", "托盘菜单和设置窗口打开更快。", "白名单程序持续确认无声约 5 秒后，重新开始完整空闲倒计时。短暂无声或暂时无法读取音频时继续保护。"], "En": ["The tray menu keeps the same layout and playing-app list whether Settings is open or closed.", "The tray menu and Settings open faster.", "After about five seconds of confirmed silence across allowlisted apps, the full idle timer starts again. Playback protection stays active during short pauses or temporary gaps in audio readings."] },

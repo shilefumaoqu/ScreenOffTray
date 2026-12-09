@@ -590,6 +590,15 @@
                         <Button Style="{StaticResource LinkButton}" Content="{DynamicResource Str_BtnOpen}" HorizontalAlignment="Right" VerticalAlignment="Center" Click="OnHelpClick"/>
                       </Grid>
                     </Border>
+                    <Border BorderBrush="{DynamicResource Stroke}" BorderThickness="0,1,0,0" Padding="14,11" MinHeight="52">
+                      <Grid>
+                        <StackPanel Margin="0,0,50,0">
+                          <TextBlock Text="{DynamicResource Str_ProjectHomepage}" FontSize="13.5" FontWeight="Medium" Foreground="{DynamicResource Text1}"/>
+                          <TextBlock Text="github.com/shilefumaoqu/ScreenOffTray" Style="{StaticResource RowSubtitle}" TextWrapping="Wrap"/>
+                        </StackPanel>
+                        <Button Style="{StaticResource LinkButton}" Content="{DynamicResource Str_BtnOpen}" HorizontalAlignment="Right" VerticalAlignment="Center" Click="OnProjectHomepageClick"/>
+                      </Grid>
+                    </Border>
                   </StackPanel>
                 </Border>
               </StackPanel>
