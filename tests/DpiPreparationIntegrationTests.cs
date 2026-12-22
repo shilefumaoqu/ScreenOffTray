@@ -1297,6 +1297,54 @@ namespace ScreenOffTray.Tests {
    }
   }
 
+  static void DesktopModeSamplingUsesOneEnumerationPerRead()
+  {
+   var physical = new List<DisplaySetupProbe.Output> {
+    new DisplaySetupProbe.Output { Source = @"\\.\DISPLAY1", Width = 1920, Height = 1080 },
+    new DisplaySetupProbe.Output { Source = @"\\.\DISPLAY2", Width = 2560, Height = 1440 },
+    new DisplaySetupProbe.Output { Source = @"\\.\display1", Width = 1920, Height = 1080 }
+   };
+   int enumerations = 0, measurements = 0;
+   bool enumerationSucceeded = true;
+   Func<Action<IntPtr, DisplaySetupProbe.MonitorInfo>, bool> enumerate = visit => {
+    enumerations++;
+    visit(new IntPtr(2), new DisplaySetupProbe.MonitorInfo { Device = @"\\.\display2" });
+    visit(new IntPtr(1), new DisplaySetupProbe.MonitorInfo { Device = @"\\.\display1", Flags = 1 });
+    visit(new IntPtr(3), new DisplaySetupProbe.MonitorInfo { Device = @"\\.\DISPLAY1", Flags = 1 });
+    visit(new IntPtr(4), new DisplaySetupProbe.MonitorInfo { Device = @"\\.\DISPLAY4" });
+    return enumerationSucceeded;
+   };
+   Action<IntPtr, DisplaySetupProbe.MonitorInfo, DisplaySetupProbe.ActiveModeSample> measure = (monitor, info, sample) => {
+    measurements++;
+    sample.Primary = (info.Flags & 1) != 0;
+    sample.Dpi = (uint)(96 + (monitor.ToInt32() + enumerations) * 12);
+   };
+   DisplaySetupProbe.ReadDesktopModes(physical, enumerate, measure);
+   Check(enumerations == 1 && measurements == 3 && physical[0].Dpi == 144 &&
+       physical[1].Dpi == 132 && physical[2].Dpi == 144 && physical[0].Primary && !physical[1].Primary && physical[2].Primary,
+       "one enumeration samples each matching monitor once, including duplicate names, and shares the result across cloned paths");
+   DisplaySetupProbe.ReadDesktopModes(physical, enumerate, measure);
+   Check(enumerations == 2 && measurements == 6 && physical[0].Dpi == 156 && physical[2].Dpi == 156,
+       "a second desktop read independently enumerates and samples changed DPI");
+
+   enumerationSucceeded = false;
+   Check(Throws(() => DisplaySetupProbe.ReadDesktopModes(physical, enumerate, measure)),
+       "monitor enumeration failure rejects the desktop even after successful monitor samples");
+   enumerationSucceeded = true;
+   physical[1].Width = 0;
+   Check(Throws(() => DisplaySetupProbe.ReadDesktopModes(physical, enumerate, measure)),
+       "zero CCD resolution rejects the desktop even with a valid DPI sample");
+   physical[1].Width = 2560;
+   physical[1].Source = @"\\.\DISPLAY5";
+   try {
+    DisplaySetupProbe.ReadDesktopModes(physical, enumerate, measure);
+    throw new Exception("Missing monitor must reject the desktop");
+   } catch (InvalidOperationException ex) {
+    Check(ex.Message.Contains("No active monitor matched source " + physical[1].Source),
+        "missing matching monitor fails with its GDI source name");
+   }
+  }
+
   static int InspectDesktop() {
    var before = new AutoSetupNative().Capture();
    var result = DisplaySetupProbe.Probe();
@@ -1313,6 +1361,7 @@ namespace ScreenOffTray.Tests {
   }
   static int Main(string[] args){try{
    if (args.Length == 1 && args[0] == "--inspect-desktop") return InspectDesktop();
+   DesktopModeSamplingUsesOneEnumerationPerRead();
    DisplaySessionAccessRecovers();
    TemporaryDesktopProbeFailureRecovers();
    ReusedVirtualOutputIsOnlyEligibleWhileInactive();

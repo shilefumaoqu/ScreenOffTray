@@ -115,7 +115,7 @@ $innerDirectory = Join-Path $stage 'installer-native'
 New-Item -ItemType Directory -Path $innerDirectory -Force | Out-Null
 & $iscc $mediaDefine ("--define=SourceRoot=" + $payload) ("--output-dir=" + $innerDirectory) (Join-Path $PSScriptRoot 'ScreenOffTray.iss') 2>&1 | Tee-Object -FilePath (Join-Path $checks 'Inno-Setup.log')
 if ($LASTEXITCODE -ne 0) { throw 'Inno compilation failed.' }
-$setupFileName = 'ScreenOffTray-0.3.5-Setup-x64.exe'
+$setupFileName = 'ScreenOffTray-0.3.6-Setup-x64.exe'
 $innerSetup = Join-Path $innerDirectory $setupFileName
 $setup = Join-Path $output $setupFileName
 if (!(Test-Path -LiteralPath $innerSetup)) { throw 'Expected native installer is missing.' }

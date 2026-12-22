@@ -45,11 +45,24 @@ internal static class WpfPipeFixture
                         return;
                     }
                     if(update) {
-                        if(packet.Kind=="checkUpdate") {downloads++;state.UpdatePhase=downloads==1?"downloading":"ready";state.UpdatePercent=42;}
-                        else if(packet.Kind=="cancelUpdate") {cancels++;state.UpdatePhase="cancelled";}
+                        if(packet.Kind=="checkUpdate") {
+                            downloads++;
+                            if (downloads==1) {
+                                state.UpdatePhase="downloading";state.UpdatePercent=42;
+                                state.UpdateZh="正在下载安装包… 42%";state.UpdateEn="Downloading installer… 42%";
+                            } else {
+                                state.UpdatePhase="ready";state.UpdatePercent=100;
+                                state.UpdateZh="安装包已校验。保存设置并重启以更新。";state.UpdateEn="Installer verified. Save and restart to update.";
+                            }
+                        }
+                        else if(packet.Kind=="cancelUpdate") {
+                            cancels++;state.UpdatePhase="cancelled";
+                            state.UpdateZh="下载已取消，可重新下载。";state.UpdateEn="Download cancelled. You can retry.";
+                        }
                         else if(packet.Kind=="applyUpdate") {
                             updates++;if(packet.Values.Minutes!=4 || packet.Values.LimitMinutes!=87 || packet.Values.InterfaceTheme!="system")failed=1;
                             state.UpdatePhase="applying";state.Saving=true;state.CanClose=false;
+                            state.UpdateZh="正在保存设置并准备安全重启…";state.UpdateEn="Saving settings and preparing a safe restart…";
                             System.Threading.Tasks.Task.Delay(300).ContinueWith(_=>host.Close());
                         }else failed=1;
                         state.Version++;host.Publish(state);result(new Packet());return;

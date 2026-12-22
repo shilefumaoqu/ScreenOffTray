@@ -80,8 +80,72 @@ namespace ScreenOffTray
             // disposal still cannot escape a concurrently closed dispatcher.
             if(notify)try{post(exited);}catch(Exception ex){TryLog("settings_exit_dispatch_failed: "+ex.GetType().Name);}
         }
-        internal void Publish(ViewState state)
-        {lock(sync){if(disposed)return;lastState=state;latest=new Packet{Kind="state",State=state};signal.Set();}}
+        internal bool Publish(ViewState state, bool skipUnchanged = false)
+        {
+            lock (sync) {
+                if (disposed) return false;
+                // The controller publishes complete, independent snapshots. Keep the
+                // newest version for a fresh handshake even when no repaint is needed.
+                bool skip = skipUnchanged && SameSettings(lastState, state);
+                lastState = state;
+                if (skip) return false;
+                latest = new Packet { Kind = "state", State = state };
+                signal.Set();
+                return true;
+            }
+        }
+
+        // Compare before waking the writer or serializing JSON. Version orders
+        // deliveries only. Tray windows and explicit replays always get a full frame.
+        internal static bool SameSettings(ViewState a, ViewState b)
+        {
+            return a != null && b != null && a.Tray == null && b.Tray == null &&
+                a.StatusZh == b.StatusZh && a.StatusEn == b.StatusEn && a.Ready == b.Ready &&
+                a.Checking == b.Checking && a.Settling == b.Settling && a.SceneWarningId == b.SceneWarningId &&
+                a.Preparing == b.Preparing && a.CanPrepare == b.CanPrepare && a.ModePreparationId == b.ModePreparationId &&
+                a.CanRecheck == b.CanRecheck && a.CanClose == b.CanClose &&
+                a.Saving == b.Saving && a.SavingWhitelist == b.SavingWhitelist &&
+                a.AudioKnown == b.AudioKnown && a.PlaybackLimitReached == b.PlaybackLimitReached &&
+                a.UserPaused == b.UserPaused && a.AutoOffBlocked == b.AutoOffBlocked &&
+                a.DetailZh == b.DetailZh && a.DetailEn == b.DetailEn && a.Diagnostics == b.Diagnostics &&
+                a.ProtectionZh == b.ProtectionZh && a.ProtectionEn == b.ProtectionEn &&
+                a.UpdateZh == b.UpdateZh && a.UpdateEn == b.UpdateEn && a.UpdateUpToDate == b.UpdateUpToDate &&
+                a.UpdateAvailable == b.UpdateAvailable && a.UpdateCanDownload == b.UpdateCanDownload &&
+                a.UpdatePhase == b.UpdatePhase && a.UpdatePercent == b.UpdatePercent &&
+                SameForm(a.Applied, b.Applied) && SameItems(a.MigrationChoices, b.MigrationChoices) &&
+                SameItems(a.Whitelist, b.Whitelist) && SameSources(a.Sources, b.Sources);
+        }
+
+        private static bool SameForm(FormValues a, FormValues b)
+        {
+            return a == b || (a != null && b != null && a.Minutes == b.Minutes && a.Hotkey == b.Hotkey &&
+                a.HotkeyEdited == b.HotkeyEdited && a.Language == b.Language && a.Startup == b.Startup &&
+                a.AutomaticUpdates == b.AutomaticUpdates && a.IdleUpdateDownloads == b.IdleUpdateDownloads &&
+                a.LimitEnabled == b.LimitEnabled && a.LimitMinutes == b.LimitMinutes && a.InterfaceTheme == b.InterfaceTheme);
+        }
+
+        private static bool SameItems<T>(T[] a, T[] b)
+        {
+            if (a == b) return true;
+            if (a == null || b == null || a.Length != b.Length) return false;
+            for (int i = 0; i < a.Length; i++)
+                if (!EqualityComparer<T>.Default.Equals(a[i], b[i])) return false;
+            return true;
+        }
+
+        private static bool SameSources(PlayingSource[] a, PlayingSource[] b)
+        {
+            if (a == b) return true;
+            if (a == null || b == null || a.Length != b.Length) return false;
+            for (int i = 0; i < a.Length; i++) {
+                var x = a[i]; var y = b[i];
+                if (x == y) continue;
+                if (x == null || y == null || x.Path != y.Path || x.Name != y.Name ||
+                    x.Whitelisted != y.Whitelisted || x.Protected != y.Protected ||
+                    x.PlaybackUnconfirmed != y.PlaybackUnconfirmed) return false;
+            }
+            return true;
+        }
         internal void Send(Packet packet)
         {lock(sync){if(disposed)return;if(replies.Count>=64){BreakConnection();return;}replies.Enqueue(packet);signal.Set();}}
         internal void Activate(){Send(new Packet{Kind="activate"});}

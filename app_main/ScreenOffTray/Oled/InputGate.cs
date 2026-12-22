@@ -6,7 +6,7 @@ namespace OledPrototype
     public enum GatePhase { Awake, Guarding, Armed, Waking }
     public enum InputKind { KeyDown, KeyUp, ButtonDown, ButtonUp, Move, Wheel }
 
-    public sealed class InputDecision
+    public struct InputDecision
     {
         public bool Block;
         public bool RequestWake;

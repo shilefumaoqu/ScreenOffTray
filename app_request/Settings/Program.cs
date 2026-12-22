@@ -14,6 +14,7 @@ namespace ScreenOffTray.SettingsUi
         private static SettingsWindow window;
         private static ViewState state;
         private static bool saving,closing,closingFromBackend,disconnected,listChanging;
+        private static bool ListBusy { get { return !disconnected && (listChanging || (state != null && state.SavingWhitelist)); } }
         private static string language;
         private static bool rendered,presented;
         private static long announcedSceneWarning;
@@ -94,11 +95,14 @@ namespace ScreenOffTray.SettingsUi
                     announcedSceneWarning=0;AnnounceSetupNotice();return;
                 }
                 if(packet.Kind=="state"){
-                    bool needsValues=state==null || state.Applied==null;
-                    if(packet.State==null || (state!=null && packet.State.Version<=state.Version))return;
+                    var previous = state;
+                    if(packet.State==null || (previous!=null && packet.State.Version<=previous.Version))return;
                     state=packet.State;
-                    if(needsValues && state.Applied!=null)ApplyValues(state.Applied);
-                    Present();AnnouncePresented();if(closing && state.CanClose){window.CloseFromBackend();}
+                    if (state.Applied != null && (previous == null || previous.Applied == null))
+                        ApplyValues(state.Applied);
+                    Present(previous);
+                    AnnouncePresented();
+                    if(closing && state.CanClose && !ListBusy){window.CloseFromBackend();}
                 } else if(packet.Kind=="key")window.ObserveKey(packet.Key,packet.Modifiers,packet.Up);
                 else if(packet.Kind=="activate"){if(window.WindowState==WindowState.Minimized)window.WindowState=WindowState.Normal;window.Activate();}
                 else if(packet.Kind=="close"){closingFromBackend=true;window.CloseFromBackend();}
@@ -109,6 +113,7 @@ namespace ScreenOffTray.SettingsUi
             var next=new SettingsWindow(language=="en");rendered=false;window=next;application.MainWindow=next;
             next.SaveRequested+=Save;
             next.AddPathRequested+=Add;
+            next.PlaybackPageShown+=PresentPlayback;
             next.RemovePathRequested+=RemovePath;
             next.WhitelistRemoveRequested+=Remove;
             next.RecheckRequested+=delegate {Send("recheck");};
@@ -162,15 +167,45 @@ namespace ScreenOffTray.SettingsUi
         {return new FormValues{Minutes=window.Minutes,Hotkey=window.Shortcut,HotkeyEdited=window.ShortcutEdited,Language=window.UiLanguage,Startup=window.Startup,AutomaticUpdates=window.Updates,IdleUpdateDownloads=window.IdleUpdateDownloads,LimitEnabled=window.Cap,LimitMinutes=window.ProtectionMinutes,InterfaceTheme=window.InterfaceTheme};}
         private static void ApplyValues(FormValues values)
         {window.SetValues(values.Minutes,values.Hotkey,values.Language,values.Startup,values.AutomaticUpdates,values.LimitEnabled,values.LimitMinutes,values.InterfaceTheme,values.IdleUpdateDownloads);}
-        private static void Present()
+        private static void PresentPlayback()
+        {
+            if (state == null || !window.IsPlaybackPage) return;
+            window.SetPlaybackState(state.PlaybackLimitReached, state.UserPaused);
+            window.SetList(state.Whitelist);
+            window.SetSources(state.Sources, state.AudioKnown);
+        }
+
+        private static void Present(ViewState previous = null)
         {
             bool en=language=="en";
-            window.SetStatus(en?state.StatusEn:state.StatusZh,en?state.ProtectionEn:state.ProtectionZh,state.AutoOffBlocked);
-            window.SetPlaybackState(state.PlaybackLimitReached,state.UserPaused);
-            window.SetList(state.Whitelist??new string[0]);window.SetSources(state.Sources,state.AudioKnown);window.SetUpdate(en?state.UpdateEn:state.UpdateZh,state.UpdateAvailable,state.UpdatePhase,state.UpdatePercent,state.UpdateCanDownload,state.UpdateUpToDate);
-            window.SetMigrationChoices(state.MigrationChoices);window.SetListBusy(listChanging || state.SavingWhitelist);
-            window.ShowSetup(state.Ready,state.Checking,state.Preparing,state.CanPrepare,en?state.DetailEn:state.DetailZh,state.Diagnostics,state.Settling,state.CanRecheck);
-            if(disconnected)window.SetDisconnected();else window.SetBusy(saving || state.Saving || state.Applied==null,state.Applied==null);
+            window.SetEffectiveMinutes(state.Applied == null ? (int?)null : state.Applied.Minutes);
+            if (previous == null || previous.StatusEn != state.StatusEn || previous.StatusZh != state.StatusZh ||
+                previous.ProtectionEn != state.ProtectionEn || previous.ProtectionZh != state.ProtectionZh ||
+                previous.AutoOffBlocked != state.AutoOffBlocked)
+                window.SetStatus(en?state.StatusEn:state.StatusZh,en?state.ProtectionEn:state.ProtectionZh,state.AutoOffBlocked);
+            PresentPlayback();
+            string update = en ? state.UpdateEn : state.UpdateZh;
+            if (previous == null || previous.UpdateAvailable != state.UpdateAvailable ||
+                previous.UpdatePhase != state.UpdatePhase || previous.UpdateCanDownload != state.UpdateCanDownload ||
+                previous.UpdateUpToDate != state.UpdateUpToDate)
+                window.SetUpdate(update,state.UpdateAvailable,state.UpdatePhase,state.UpdatePercent,state.UpdateCanDownload,state.UpdateUpToDate);
+            else {
+                if (update != (en ? previous.UpdateEn : previous.UpdateZh))
+                    window.SetUpdateStatus(update,state.UpdateUpToDate);
+                if (previous.UpdatePercent != state.UpdatePercent)
+                    window.SetUpdateProgress(state.UpdatePercent);
+            }
+            bool migrationChanged = window.SetMigrationChoices(state.MigrationChoices);
+            window.SetListBusy(ListBusy);
+            if (previous == null || migrationChanged || previous.Ready != state.Ready || previous.Checking != state.Checking ||
+                previous.Preparing != state.Preparing || previous.CanPrepare != state.CanPrepare ||
+                previous.DetailEn != state.DetailEn || previous.DetailZh != state.DetailZh ||
+                previous.Diagnostics != state.Diagnostics || previous.Settling != state.Settling ||
+                previous.CanRecheck != state.CanRecheck)
+                window.ShowSetup(state.Ready,state.Checking,state.Preparing,state.CanPrepare,en?state.DetailEn:state.DetailZh,state.Diagnostics,state.Settling,state.CanRecheck);
+            if(disconnected)window.SetDisconnected();
+            else if (previous == null || previous.Saving != state.Saving || (previous.Applied == null) != (state.Applied == null))
+                window.SetBusy(saving || state.Saving || state.Applied==null,state.Applied==null);
         }
         private static async void ChooseMigration(int minutes)
         {
@@ -187,11 +222,14 @@ namespace ScreenOffTray.SettingsUi
                 var result = await client.Command(new Packet { Kind = "save", Values = draft });
                 if (window == null) return;
                 if (!String.IsNullOrEmpty(result.Error)) { window.SetError(result.Error); return; }
-                ApplyValues(result.Values ?? draft);
+                var saved = result.Values ?? draft;
+                state.Applied = saved;
+                ApplyValues(saved);
+                window.SetEffectiveMinutes(saved.Minutes);
                 window.SetError("");
             }
             catch(Exception ex){if(window!=null)window.SetError(ex.Message);}
-            finally{saving=false;if(window!=null){if(disconnected)window.SetDisconnected();else window.SetBusy(false);}}
+            finally{saving=false;if(window!=null){if(disconnected)window.SetDisconnected();else window.SetBusy(state.Saving);}}
         }
         private static async void UpdateAction()
         {
@@ -215,17 +253,24 @@ namespace ScreenOffTray.SettingsUi
         private static void RemovePath(string path)
         {if(state==null || String.IsNullOrEmpty(path))return;ChangeList("whitelistRemove",path);}
         private static async void ChangeList(string kind,string path)
-        {if(listChanging || disconnected)return;listChanging=true;window.SetListBusy(true);
-            try{var result=await client.Command(new Packet{Kind=kind,Paths=new[]{path}});if(window!=null && !String.IsNullOrEmpty(result.Error))window.SetError(result.Error);}
-            catch(Exception ex){if(window!=null)window.SetError(ex.Message);}
-            finally{listChanging=false;if(window!=null)window.SetListBusy(false);}
+        {
+            if(ListBusy || disconnected || closing || saving || state.Saving)return;
+            listChanging=true;
+            window.SetListBusy(true);
+            window.SetError("");
+            try {
+                var result=await client.Command(new Packet{Kind=kind,Paths=new[]{path}});
+                if(window!=null && !String.IsNullOrEmpty(result.Error))window.SetError(result.Error);
+            }
+            catch(Exception ex){if(window!=null && !disconnected)window.SetError(ex.Message);}
+            finally{listChanging=false;if(window!=null)window.SetListBusy(ListBusy);}
         }
         private static async void Send(string kind,ViewState context=null)
         {try{var result=await client.Command(new Packet{Kind=kind,State=context});if(window!=null && !String.IsNullOrEmpty(result.Error))window.SetError(result.Error);}catch(Exception ex){if(window!=null)window.SetError(ex.Message);}}
         private static void Closing(object sender,CancelEventArgs args)
         {
             if(sender!=window || closingFromBackend || disconnected)return;
-            if(saving){args.Cancel=true;return;}
+            if(saving || ListBusy){args.Cancel=true;return;}
             if(state!=null && state.UpdatePhase=="applying"){args.Cancel=true;return;}
             if(state!=null && !state.CanClose){args.Cancel=true;if(!closing){closing=true;Send("cancelPrepare");}window.SetError("正在安全结束准备，请稍候。 / Finishing preparation safely.");}
         }

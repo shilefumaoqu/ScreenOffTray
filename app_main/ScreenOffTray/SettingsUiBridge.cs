@@ -117,10 +117,15 @@ namespace ScreenOffTray
         }
         private void ObserveSettingsKey(int key,uint modifiers,bool up)
         {var host=_settingsHost;if(host!=null)host.ForwardKey(key,modifiers,up);}
-        private void RefreshSettingsPanel(){PublishUiState();}
+        private void RefreshSettingsPanel()
+        {
+            if (!SettingsOpen) return;
+            ++_snapshotVersion;
+            PublishUiState();
+        }
         private void RefreshUpdatePanel(){UpdateMenuState();}
         private void PublishUiState()
-        {var host=_settingsHost;if(host!=null)host.Publish(CreateUiState());}
+        {var host=_settingsHost;if(host!=null)host.Publish(CreateUiState(), skipUnchanged: true);}
 
         private long SceneWarningForSettings()
         {

@@ -35,7 +35,8 @@ namespace ScreenOffTray.SettingsUi
         private readonly TaskCompletionSource<bool> presented = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly ApplicationIcons applicationIcons;
         private readonly HashSet<string> publishedIcons = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        private bool playbackVisible;
+        private bool playbackVisible, whitelistChanging;
+        private bool WhitelistBusy { get { return !disconnected && (whitelistChanging || (live != null && live.SavingWhitelist)); } }
         private ViewState live;
         private bool closed, shown, safeClose, endingPreparation, disconnected, busy, capture, registeringTray;
         private long warningAcknowledged;
@@ -210,7 +211,7 @@ namespace ScreenOffTray.SettingsUi
                         live = packet.State;
                         Post(packet);
                         PublishPlaybackIcons();
-                        if (!tray && endingPreparation && live.CanClose) CloseNow();
+                        if (!tray && endingPreparation && live.CanClose && !WhitelistBusy) CloseNow();
                         break;
                     case "error": Error(packet.Error); break;
                     case "key":
@@ -375,6 +376,9 @@ namespace ScreenOffTray.SettingsUi
             switch (message.kind) {
                 case "minimize": WindowState = WindowState.Minimized; return;
                 case "close": await RequestClose(); return;
+                case "whitelistAdd": case "whitelistRemove":
+                    await ChangeWhitelist(message);
+                    return;
                 case "playbackVisible":
                     playbackVisible = message.value is bool && (bool)message.value;
                     PublishPlaybackIcons();
@@ -427,10 +431,6 @@ namespace ScreenOffTray.SettingsUi
                     request.Values = new FormValues { Minutes = (int)message.value };
                     hold = true;
                     break;
-                case "whitelistAdd": case "whitelistRemove":
-                    if (!(message.value is string)) return;
-                    request.Paths = new[] { (string)message.value };
-                    break;
                 case "recheck": case "refresh": case "displaySettings": case "cancelUpdate": case "manualUpdate":
                     break;
                 default: return;
@@ -460,6 +460,28 @@ namespace ScreenOffTray.SettingsUi
                     Post(new Packet { Kind = "busy" });
                     if (recoveryQueued) RecoverSettingsSurface(appliedSuccessfully);
                 }
+            }
+        }
+
+        private async Task ChangeWhitelist(WebMessage message)
+        {
+            string path = message.value as string;
+            if (disconnected || busy || endingPreparation || WhitelistBusy || live.Saving || String.IsNullOrEmpty(path)) {
+                Post(new Packet { Kind = "whitelistBusy", Flag = whitelistChanging });
+                return;
+            }
+
+            whitelistChanging = true;
+            Post(new Packet { Kind = "whitelistBusy", Flag = true });
+            Error("");
+            try {
+                var result = await client.Command(new Packet { Kind = message.kind, Paths = new[] { path } });
+                if (!String.IsNullOrEmpty(result.Error)) Error(result.Error);
+            } catch (Exception ex) {
+                if (!disconnected) Error(ex.Message);
+            } finally {
+                whitelistChanging = false;
+                Post(new Packet { Kind = "whitelistBusy" });
             }
         }
 
@@ -549,7 +571,9 @@ namespace ScreenOffTray.SettingsUi
                 repainted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 browserReady = true;
                 publishedIcons.Clear();
+                playbackVisible = false;
                 Post(new Packet { Kind = "state", State = live });
+                if (whitelistChanging) Post(new Packet { Kind = "whitelistBusy", Flag = true });
                 if (presentationPage != null || presentationDraft != null)
                     PostBrowserJson(json.Serialize(new {
                         Kind = "restorePresentation", Snapshot = new { Page = presentationPage, Draft = presentationDraft }
@@ -656,6 +680,7 @@ namespace ScreenOffTray.SettingsUi
             base.OnClosing(e);
             if (safeClose || tray) return;
             e.Cancel = true;
+            if (WhitelistBusy) return;
             if (!browserReady && shown && !busy) {
                 if (presentationDraft == null || MessageBox.Show(this,
                     browserLanguage == "en" ? "Discard unsaved settings and close?" : "放弃未保存的修改并关闭？",
@@ -668,7 +693,7 @@ namespace ScreenOffTray.SettingsUi
 
         private async Task RequestClose()
         {
-            if (busy || (!disconnected && live != null && live.UpdatePhase == "applying")) return;
+            if (!disconnected && (busy || WhitelistBusy || (live != null && live.UpdatePhase == "applying"))) return;
             if (!disconnected && live != null && !live.CanClose) {
                 if (!endingPreparation) {
                     endingPreparation = true;

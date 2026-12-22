@@ -12,10 +12,50 @@ internal static class SettingsPipeTests
 {
     private static int checks;
     private static void Check(bool value,string name){if(!value)throw new Exception(name);checks++;Console.WriteLine("PASS "+name);}
+    private static ViewState Sample(long version)
+    {
+        return new ViewState {
+            Version=version, Applied=new FormValues(), Whitelist=new[]{"first","second"}, MigrationChoices=new[]{1,3},
+            Sources=new[]{new PlayingSource{Path="first"},new PlayingSource{Path="second"}}
+        };
+    }
+    private static void CheckSettingsCoalescing()
+    {
+        var first=Sample(1);
+        using(var host=new SettingsPipeHost(a=>a(),(p,c)=>c(new Packet()),delegate{},delegate{},delegate{})) {
+            Check(host.Publish(first,true),"first frame is always scheduled");
+            for (int i=2;i<=61;i++)
+                if (host.Publish(Sample(i),true)) throw new Exception("unchanged frame "+i);
+            var replay=(ViewState)typeof(SettingsPipeHost).GetField("lastState",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance).GetValue(host);
+            Check(replay.Version==61,"60 unchanged refreshes suppressed, newest state retained for handshake");
+            Check(host.Publish(Sample(62)),"explicit replay bypasses suppression");
+            var changed=Sample(63);changed.SavingWhitelist=true;
+            Check(host.Publish(changed,true) && host.Publish(Sample(64),true),"both edges of allowlist save get scheduled");
+        }
+        // Fail if a new public wire field is omitted from the content comparison.
+        foreach (var type in new[]{typeof(ViewState),typeof(FormValues),typeof(PlayingSource)}) {
+            foreach (var field in type.GetProperties()) {
+                if (type==typeof(ViewState) && field.Name=="Version") continue;
+                var next=Sample(2);
+                object target=type==typeof(ViewState)?(object)next:type==typeof(FormValues)?(object)next.Applied:next.Sources[1];
+                var t=field.PropertyType;
+                object value=t==typeof(string)?(object)"changed":t==typeof(bool)?(object)true:t==typeof(int)?(object)7:
+                    t==typeof(long)?(object)7L:t==typeof(TrayView)?new TrayView():null;
+                field.SetValue(target,value);
+                if (SettingsPipeHost.SameSettings(first,next)) throw new Exception("Missed "+type.Name+"."+field.Name);
+            }
+        }
+        var reordered=Sample(3);Array.Reverse(reordered.Whitelist);
+        var choices=Sample(4);choices.MigrationChoices[1]=10;
+        var sources=Sample(5);Array.Reverse(sources.Sources);
+        Check(!SettingsPipeHost.SameSettings(first,reordered) && !SettingsPipeHost.SameSettings(first,choices) &&
+            !SettingsPipeHost.SameSettings(first,sources),"all wire fields, list values and source order participate");
+    }
     private static int Main(string[] args)
     {
         if(args.Length==5 && args[0]=="--connect")return args[4]=="zh-CN"?RepairPeer(args):Peer(args);
         try {
+            CheckSettingsCoalescing();
             var posted=new BlockingCollection<Action>();var requestIds=new ConcurrentQueue<long>();int calls=0,shown=0,exited=0;
             var dispatcher=new Thread(delegate(){foreach(var work in posted.GetConsumingEnumerable())work();}){IsBackground=true};dispatcher.Start();
             using(var done=new ManualResetEvent(false))using(var host=new SettingsPipeHost(a=>posted.Add(a),delegate(Packet command,Action<Packet> complete){

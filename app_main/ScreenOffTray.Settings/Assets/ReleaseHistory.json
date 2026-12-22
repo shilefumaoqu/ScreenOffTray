@@ -1,6 +1,13 @@
 [
   {
-    "Version": "0.3.5", "Date": "", "Candidate": true,
+    "Version": "0.3.6", "Date": "2026-12-22", "Candidate": false,
+    "Sections": [
+      { "Kind": "improved", "Zh": ["减少亮屏待机检查和重复媒体查询，降低后台 CPU 和内存开销。", "播放保护列表只在当前页可见时刷新，应用图标按需更新。", "设置页区分生效的关屏时间与未保存的修改，减少下载进度的重复刷新。"], "En": ["Reduce background CPU and memory use by skipping unnecessary idle checks and media queries.", "Refresh playback lists only when visible and update icons individually.", "Distinguish the active timeout from unsaved edits and reduce redundant progress updates."] },
+      { "Kind": "fixed", "Zh": ["后台刷新或保存失败时保留正在编辑的设置。", "白名单保存期间避免重复提交或误关窗口。"], "En": ["Keep edits during background refreshes and after a failed save.", "Prevent duplicate submissions and accidental closure while saving the allowlist."] }
+    ]
+  },
+  {
+    "Version": "0.3.5", "Date": "2026-12-09", "Candidate": false,
     "Sections": [
       { "Kind": "added", "Zh": ["关于页的「数据与帮助」新增项目主页入口。", "安装包按磨砂卡片样稿呈现安装、进度和完成。"], "En": ["Open the project homepage from Data and help on the About page.", "Setup uses the frosted-card design for the install, progress and completion screens."] },
       { "Kind": "fixed", "Zh": ["修复静音读数过期时可能丢失已恢复的白名单音源。", "实际执行自动关屏前再复核播放保护。"], "En": ["Keep resumed allowlisted audio visible when silence readings expire.", "Recheck playback protection immediately before committing automatic display-off."] }

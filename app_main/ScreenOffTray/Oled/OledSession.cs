@@ -16,6 +16,8 @@ namespace OledPrototype
     {
         private const int WhKeyboardLl = 13;
         private const int WhMouseLl = 14;
+        private const int FastPulseMilliseconds = 100;
+        private const int IdlePulseMilliseconds = 500;
         private const long RestoreProofMilliseconds = 8000;
         private readonly SessionFlow flow = new SessionFlow();
         private readonly InputGate gate = new InputGate();
@@ -77,6 +79,7 @@ namespace OledPrototype
         private int endAttempts;
         private bool restoreSubmitted, pendingFaultRecovery;
         private long proofAfterApplyUntil, normalWakeProofUntil;
+        private long? normalWakeStartedAt;
         private long transitionTime;
         private bool automaticRequest;
         private readonly Func<bool> displayReady;
@@ -89,6 +92,7 @@ namespace OledPrototype
         internal event Action OffSceneRejected;
         internal Func<Action> PrepareShortcutRequest;
         internal Action PulseObserved;
+        internal Func<bool> FastPulseRequired;
         internal Action<InputKind,int,bool> PhysicalObserved;
         internal event Action<string> Problem;
         internal event Action ExitReady;
@@ -170,9 +174,25 @@ namespace OledPrototype
             // A registration conflict is recoverable from settings, while an
             // incomplete hook pair must remain disabled for this lifetime.
             if (!hooksAvailable) ReleaseHooks();
-            heartbeat.Interval = 100;
-            heartbeat.Tick += delegate { Tick(); if(PulseObserved!=null) PulseObserved(); };
+            heartbeat.Interval = FastPulseMilliseconds;
+            heartbeat.Tick += delegate {
+                Tick();
+                if (PulseObserved != null) PulseObserved();
+                RefreshPulseInterval();
+            };
             heartbeat.Start();
+        }
+
+        // UI thread. The tray calls this when pulse-driven work becomes pending.
+        internal void RefreshPulseInterval()
+        {
+            if (disposed) return;
+            bool stable = inputReady && CanStartSession && !flow.ExitRequested &&
+                guardian == null && !rescue && !recoveryUnavailable && !handoff.Pending &&
+                System.Threading.Volatile.Read(ref pendingRecoveryCreations) == 0;
+            int interval = stable && FastPulseRequired != null && !FastPulseRequired()
+                ? IdlePulseMilliseconds : FastPulseMilliseconds;
+            if (heartbeat.Interval != interval) heartbeat.Interval = interval;
         }
 
         internal bool TryChangeHotkey(HotkeyBinding binding, Action persist, out string error)
@@ -348,7 +368,9 @@ namespace OledPrototype
                 if (displayRequired) NotifyAutomaticProtection(protection);
             }
             if (!flow.TryBegin(Supported && inputReady && !rescue, displayRequired, automatic)) return false;
+            RefreshPulseInterval();
             verifiedReturn = null;
+            normalWakeStartedAt = null;
             System.Threading.Interlocked.Exchange(ref windowLayout, null);
             // A window restore belongs to the preceding session even while this
             // session is still preparing and has not submitted a display switch.
@@ -617,6 +639,7 @@ namespace OledPrototype
             if (exit && !flow.ExitRequested) Program.Log("exit_requested; phase=" + flow.Phase + "; held_count=" + HeldInputCount);
             RetryDeferredOffProofOnUserAction();
             flow.RequestEnd(exit);
+            if (exit) RefreshPulseInterval();
             if (preparation != null && CancelPreparation(preparation, null)) return;
             if (exit && !flow.Busy && HasHeldInput) flow.Complete(clock.ElapsedMilliseconds, true);
             if (proofAfterApplyUntil == 0) { endAttemptVersion = -1; endAttempts = 0; }
@@ -626,7 +649,7 @@ namespace OledPrototype
         }
 
         private void Wake(string reason, long? inputVersion = null, bool scheduledEnd = false,
-            string inputSource = null)
+            string inputSource = null, long? inputStartedAt = null)
         {
             long version = inputVersion ?? sceneVersion();
             if (version != sceneVersion()) { gate.DeferWake(); return; }
@@ -639,9 +662,12 @@ namespace OledPrototype
             if (!flow.BeginRestore()) return;
             // The driver may already be restoring the physical output before
             // our own APPLY. Leave time for that exact layout to return too.
-            if (reason == "input") normalWakeProofUntil = clock.ElapsedMilliseconds + RestoreProofMilliseconds;
+            if (reason == "input") {
+                normalWakeProofUntil = clock.ElapsedMilliseconds + RestoreProofMilliseconds;
+                normalWakeStartedAt = inputStartedAt;
+            }
             Program.Log(FormatWakeRequest(reason, inputSource, version));
-            StartRestore(version, scheduledEnd);
+            StartRestore(version, scheduledEnd, inputStartedAt.HasValue);
         }
 
         internal static string FormatWakeRequest(string reason, string inputSource, long sceneVersion)
@@ -670,7 +696,7 @@ namespace OledPrototype
             return scheduledEnd || exitRequested;
         }
 
-        private void StartRestore(long scene, bool scheduledEnd)
+        private void StartRestore(long scene, bool scheduledEnd, bool measureWake = false)
         {
             DisplayBackend restoringBackend = backend;
             Func<DisplaySetupResult> verifyScene = recoveryVerifyScene;
@@ -682,8 +708,15 @@ namespace OledPrototype
                 Func<OffOutputSample> inspect = null;
                 try {
                     if (needObserver) inspect = CreateOffObservation(restoringBackend, verifyScene);
-                    bool applied = restoringBackend.TryRestoreManaged(apply => useScene(scene, apply),
-                        () => scene == sceneVersion(), () => applying = true);
+                    bool applied;
+                    long started = measureWake ? clock.ElapsedMilliseconds : 0;
+                    try {
+                        applied = restoringBackend.TryRestoreManaged(apply => useScene(scene, apply),
+                            () => scene == sceneVersion(), () => applying = true);
+                    } finally {
+                        if (measureWake)
+                            Program.Log("display_restore_call; elapsed_ms=" + (clock.ElapsedMilliseconds - started));
+                    }
                     Post(delegate {
                         if (rescue || operation != displayVersion) return;
                         if (inspect != null) ArmOffObservation(inspect);
@@ -747,6 +780,9 @@ namespace OledPrototype
 
         private void FinishObservedReturn(bool fullLayout, string confirmation)
         {
+            long? wakeElapsed = normalWakeStartedAt.HasValue
+                ? clock.ElapsedMilliseconds - normalWakeStartedAt : null;
+            normalWakeStartedAt = null;
             VerifiedDisplayReturn? restoredScene = fullLayout ? offOutput.VerifiedReturn : null;
             // Only a normal wake may reuse the observer's stable scene.
             if (fullLayout && restoreSubmitted && normalWakeProofUntil != 0 && !flow.EndRequested &&
@@ -776,7 +812,7 @@ namespace OledPrototype
             deferredProofPending = false;
             guardianArmed = false; handoff.Reset(); recoveryUnavailable = replenishingGuardian = false;
             flow.Complete(clock.ElapsedMilliseconds, HasInputToDrain, displayRestored: true);
-            Program.Log(confirmation);
+            Program.Log(wakeElapsed.HasValue ? confirmation + "; wake_total_ms=" + wakeElapsed.Value : confirmation);
             Notify();
         }
 
@@ -950,7 +986,8 @@ namespace OledPrototype
             if (attempt != null && attempt.ObservePhysicalActivity(kind, injected)) {
                 // No native call has won yet: the returning user's input still belongs to the visible app.
                 gate.Cancel();
-                Post(delegate { CancelPreparation(attempt, null); });
+                PreparationAttempt cancelledAttempt = attempt;
+                Post(delegate { CancelPreparation(cancelledAttempt, null); });
             }
             if (retryIntent.Observe(kind, injected, recoveryUnavailable && !rescue && !handoff.Pending)) {
                 long operation = displayVersion, retryVersion = handoff.Version;
@@ -980,7 +1017,11 @@ namespace OledPrototype
             Program.Log("exit_cleanup_retry_requested"); exitNotifications.Retry(); Notify();
         }
         internal void TrackRecoveryStop(Task<bool> confirmation)
-        { ObserveStop(delegate { return confirmation; }); }
+        {
+            ObserveStop(delegate { return confirmation; });
+            // Setup registers its recovery stop from a worker.
+            Post(RefreshPulseInterval);
+        }
         private RecoveryReaders.Lease RegisterReader(RecoveryReaders readers)
         {
             RecoveryReaders.Lease lease = readers.Register();
@@ -1107,7 +1148,8 @@ namespace OledPrototype
             windowRestore.ObserveInput(kind, d.Block);
             if (d.RequestWake) {
                 string inputSource = WakeInputSource(kind);
-                BeginInvoke(new Action(delegate { Wake("input", version, false, inputSource); }));
+                long inputStartedAt = clock.ElapsedMilliseconds, wakeVersion = version;
+                BeginInvoke(new Action(delegate { Wake("input", wakeVersion, false, inputSource, inputStartedAt); }));
             }
             return d.Block ? new IntPtr(1) : Native.CallNextHookEx(hook, code, w, l);
         }
@@ -1121,33 +1163,33 @@ namespace OledPrototype
         {
             if (code < 0) return Native.CallNextHookEx(keyboardHook, code, w, l);
             try {
-                Native.KeyboardData e = (Native.KeyboardData)Marshal.PtrToStructure(l, typeof(Native.KeyboardData));
-                bool injected = (e.flags & 0x12) != 0;
+                int key = Marshal.ReadInt32(l); // KBDLLHOOKSTRUCT.vkCode is the first DWORD.
+                bool injected = (Marshal.ReadInt32(l, Native.KeyboardFlagsOffset) & 0x12) != 0;
                 bool up = w.ToInt32() == 0x101 || w.ToInt32() == 0x105;
                 Action<int, uint, bool> observer = SettingsKey;
                 if (!injected && observer != null) {
-                    try { observer((int)e.vkCode, up ? 0U : CurrentModifiers(), up); }
+                    try { observer(key, up ? 0U : CurrentModifiers(), up); }
                     catch { /* UI observation must never affect input/session handling. */ }
                 }
-                hotkeyInput.Observe((int)e.vkCode, up, injected);
-                bool pairedRepeat = !up && !injected && hotkeyInput.HeldShortcutKey == (int)e.vkCode;
-                ObservePhysicalActivity(up ? InputKind.KeyUp : InputKind.KeyDown, injected, (int)e.vkCode, pairedRepeat);
-                if (hotkeyInput.ConsumePairedShortcut((int)e.vkCode, up, injected)) {
-                    wakePairsObservedUp.Remove((int)e.vkCode);
+                hotkeyInput.Observe(key, up, injected);
+                bool pairedRepeat = !up && !injected && hotkeyInput.HeldShortcutKey == key;
+                ObservePhysicalActivity(up ? InputKind.KeyUp : InputKind.KeyDown, injected, key, pairedRepeat);
+                if (hotkeyInput.ConsumePairedShortcut(key, up, injected)) {
+                    wakePairsObservedUp.Remove(key);
                     if (!up && flow.CanRecheckWakeRelease) flow.ObserveBlockedRepeat();
                     return new IntPtr(1);
                 }
-                if (!injected && e.vkCode == Hotkey.Key) {
+                if (!injected && key == Hotkey.Key) {
                     if (Supported && inputReady && !hotkeys.Changing && gate.CanStartHotkey(Hotkey.Key) &&
-                        hotkeyInput.Matches(Hotkey, (int)e.vkCode, up, injected, CurrentModifiers())) {
+                        hotkeyInput.Matches(Hotkey, key, up, injected, CurrentModifiers())) {
                         Action request = PrepareShortcutRequest == null ? null : PrepareShortcutRequest();
-                        wakePairsObservedUp.Remove((int)e.vkCode);
-                        hotkeyInput.HoldShortcut((int)e.vkCode);
+                        wakePairsObservedUp.Remove(key);
+                        hotkeyInput.HoldShortcut(key);
                         if (request != null) BeginInvoke(request);
                         return new IntPtr(1);
                     }
                 }
-                return Decide(up ? InputKind.KeyUp : InputKind.KeyDown, (int)e.vkCode, injected, keyboardHook, code, w, l);
+                return Decide(up ? InputKind.KeyUp : InputKind.KeyDown, key, injected, keyboardHook, code, w, l);
             } catch { if (flow.Busy) QueueHookFailureWake(); return Native.CallNextHookEx(keyboardHook, code, w, l); }
         }
         private static uint CurrentModifiers()
@@ -1163,22 +1205,31 @@ namespace OledPrototype
         {
             if (code < 0) return Native.CallNextHookEx(mouseHook, code, w, l);
             try {
-                Native.MouseData e = (Native.MouseData)Marshal.PtrToStructure(l, typeof(Native.MouseData));
-                int msg = w.ToInt32(), id = 0; InputKind kind = InputKind.Move;
-                switch (msg) {
-                    case 0x201: kind = InputKind.ButtonDown; id = 257; break;
-                    case 0x202: kind = InputKind.ButtonUp; id = 257; break;
-                    case 0x204: kind = InputKind.ButtonDown; id = 258; break;
-                    case 0x205: kind = InputKind.ButtonUp; id = 258; break;
-                    case 0x207: kind = InputKind.ButtonDown; id = 259; break;
-                    case 0x208: kind = InputKind.ButtonUp; id = 259; break;
-                    case 0x20B: kind = InputKind.ButtonDown; id = ((e.mouseData >> 16) & 1) != 0 ? 260 : 261; break;
-                    case 0x20C: kind = InputKind.ButtonUp; id = ((e.mouseData >> 16) & 1) != 0 ? 260 : 261; break;
-                    case 0x20A: case 0x20E: kind = InputKind.Wheel; break;
-                }
-                ObservePhysicalActivity(kind, (e.flags & 3) != 0, id);
-                return Decide(kind, id, (e.flags & 3) != 0, mouseHook, code, w, l);
+                int id;
+                bool injected;
+                InputKind kind = ReadMouseInput(w.ToInt32(), l, out id, out injected);
+                ObservePhysicalActivity(kind, injected, id);
+                return Decide(kind, id, injected, mouseHook, code, w, l);
             } catch { if (flow.Busy) QueueHookFailureWake(); return Native.CallNextHookEx(mouseHook, code, w, l); }
+        }
+
+        internal static InputKind ReadMouseInput(int message, IntPtr payload, out int id, out bool injected)
+        {
+            injected = (Marshal.ReadInt32(payload, Native.MouseFlagsOffset) & 3) != 0;
+            id = 0;
+            switch (message) {
+                case 0x201: id = 257; return InputKind.ButtonDown;
+                case 0x202: id = 257; return InputKind.ButtonUp;
+                case 0x204: id = 258; return InputKind.ButtonDown;
+                case 0x205: id = 258; return InputKind.ButtonUp;
+                case 0x207: id = 259; return InputKind.ButtonDown;
+                case 0x208: id = 259; return InputKind.ButtonUp;
+                case 0x20B: case 0x20C:
+                    id = (Marshal.ReadInt32(payload, Native.MouseButtonDataOffset) & 0x10000) != 0 ? 260 : 261;
+                    return message == 0x20B ? InputKind.ButtonDown : InputKind.ButtonUp;
+                case 0x20A: case 0x20E: return InputKind.Wheel;
+                default: return InputKind.Move;
+            }
         }
         private void QueueHookFailureWake()
         {

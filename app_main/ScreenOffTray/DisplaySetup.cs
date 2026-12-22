@@ -199,6 +199,7 @@ namespace ScreenOffTray
             Volatile.Read(ref verifiedTopologyVersion) == TopologyVersion; } }
         internal bool IsReady { get { return HasVerifiedProfile && !checking; } }
         internal bool Checking { get { return checking; } }
+        internal bool HasPendingSceneCheck { get { return !disposed && sceneNotificationsAvailable && nextSceneCheck >= 0; } }
         internal long TopologyVersion { get { return Volatile.Read(ref sceneEpoch) >> 1; } }
         private bool HasReadOnlyPreparationForCurrentScene
         {
@@ -2104,7 +2105,7 @@ namespace ScreenOffTray
 
         private static string ReadDesktopProfile(List<Output> physical, Output vdd)
         {
-            foreach (var output in physical) ReadActiveMode(output);
+            ReadDesktopModes(physical, EnumerateMonitors, SampleMonitorMode);
             var primary = physical.FindAll(o => o.Primary && o.SourceX == 0 && o.SourceY == 0);
             if (primary.Count != 1 || vdd == null)
                 throw new InvalidOperationException("无法核实实体主屏或虚拟屏 / Cannot verify the physical primary or virtual display.");
@@ -2338,44 +2339,90 @@ namespace ScreenOffTray
             }
             return result;
         }
+        internal sealed class ActiveModeSample
+        {
+            internal bool Primary;
+            internal uint Dpi;
+            internal int ScaleFactorPercent, ScaleFactorError;
+            internal string Failure;
+        }
+
+        internal static void ReadDesktopModes(List<Output> physical, Func<Action<IntPtr, MonitorInfo>, bool> enumerate,
+            Action<IntPtr, MonitorInfo, ActiveModeSample> sampleMode)
+        {
+            if (physical.Count == 0) return;
+            var samples = new Dictionary<string, ActiveModeSample>(StringComparer.OrdinalIgnoreCase);
+            foreach (var output in physical) {
+                if (!String.IsNullOrEmpty(output.Source) && !samples.ContainsKey(output.Source))
+                    samples.Add(output.Source, new ActiveModeSample());
+            }
+            bool enumerated = enumerate((monitor, info) => {
+                ActiveModeSample sample;
+                if (info.Device != null && samples.TryGetValue(info.Device, out sample))
+                    sampleMode(monitor, info, sample);
+            });
+            foreach (var output in physical) {
+                ActiveModeSample sample = null;
+                if (output.Source != null) samples.TryGetValue(output.Source, out sample);
+                ApplyActiveMode(output, sample, enumerated);
+            }
+        }
+
         private static void ReadActiveMode(Output output)
         {
-            uint dpi = 0;
-            string failure = "No active monitor matched source " + output.Source;
+            var sample = new ActiveModeSample();
+            bool enumerated = EnumerateMonitors((monitor, info) => {
+                if (String.Equals(info.Device, output.Source, StringComparison.OrdinalIgnoreCase))
+                    SampleMonitorMode(monitor, info, sample);
+            });
+            ApplyActiveMode(output, sample, enumerated);
+        }
+
+        private static bool EnumerateMonitors(Action<IntPtr, MonitorInfo> visit)
+        {
             MonitorEnum callback = delegate(IntPtr monitor, IntPtr dc, ref Rect bounds, IntPtr data) {
                 var info = new MonitorInfo { Size = Marshal.SizeOf(typeof(MonitorInfo)) };
-                if (GetMonitorInfo(monitor, ref info) && String.Equals(info.Device, output.Source, StringComparison.OrdinalIgnoreCase)) {
-                    output.Primary = (info.Flags & 1) != 0;
-                    int scale;
-                    // GetDpiForMonitor must NOT be called on a PM-aware thread.
-                    // A private, never-shown PMv2 window gives the monitor's actual
-                    // effective DPI via the documented GetDpiForWindow contract.
-                    IntPtr window = CreateWindowEx(0x08000080, "STATIC", "ScreenOffTray DPI probe", 0x80000000,
-                        info.Monitor.Left + 8, info.Monitor.Top + 8, 1, 1, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
-                    if (window == IntPtr.Zero) { failure = "CreateWindowEx failed: " + Marshal.GetLastWin32Error(); return true; }
-                    try {
-                        uint x = GetDpiForWindow(window);
-                        int awareness = GetAwarenessFromDpiAwarenessContext(GetWindowDpiAwarenessContext(window));
-                        bool sameMonitor = MonitorFromWindow(window, 0) == monitor;
-                        int scaleError = GetScaleFactorForMonitor(monitor, out scale);
-                        output.ScaleFactorPercent = scale; output.ScaleFactorError = scaleError;
-                        failure = "source=" + output.Source + "; GetDpiForWindow=" + x + "; awareness=" + awareness +
-                            "; monitor_match=" + sameMonitor + "; scale_hr=" + scaleError + "; scale=" + scale;
-                        // Microsoft documents GetDpiForWindow on a PM-aware HWND
-                        // as the DPI of its monitor. GetScaleFactorForMonitor is
-                        // diagnostic only: on this machine it returns 100 while
-                        // the correctly positioned PMv2 HWND returns 120 (125%).
-                        // Do not replace that measured DPI or reject it based on
-                        // a process-dependent resource scale-factor API.
-                        if (awareness == 2 && sameMonitor && x >= 96 && x <= 768) dpi = x;
-                    } finally { DestroyWindow(window); }
-                }
+                if (GetMonitorInfo(monitor, ref info)) visit(monitor, info);
                 return true;
             };
-            if (!EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, callback, IntPtr.Zero) || dpi == 0 || output.Width == 0 || output.Height == 0)
-                throw new InvalidOperationException("实际分辨率/缩放无法可靠读取 / Actual resolution or scale could not be reliably read. " + failure);
-            output.Dpi = dpi;
+            return EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, callback, IntPtr.Zero);
         }
+
+        private static void SampleMonitorMode(IntPtr monitor, MonitorInfo info, ActiveModeSample sample)
+        {
+            sample.Primary = (info.Flags & 1) != 0;
+            // A private, never-shown PMv2 window measures effective DPI on its own monitor.
+            IntPtr window = CreateWindowEx(0x08000080, "STATIC", "ScreenOffTray DPI probe", 0x80000000,
+                info.Monitor.Left + 8, info.Monitor.Top + 8, 1, 1, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+            if (window == IntPtr.Zero) { sample.Failure = "CreateWindowEx failed: " + Marshal.GetLastWin32Error(); return; }
+            try {
+                uint x = GetDpiForWindow(window);
+                int awareness = GetAwarenessFromDpiAwarenessContext(GetWindowDpiAwarenessContext(window));
+                bool sameMonitor = MonitorFromWindow(window, 0) == monitor;
+                int scale;
+                int scaleError = GetScaleFactorForMonitor(monitor, out scale);
+                sample.ScaleFactorPercent = scale; sample.ScaleFactorError = scaleError;
+                sample.Failure = "source={0}; GetDpiForWindow=" + x + "; awareness=" + awareness +
+                    "; monitor_match=" + sameMonitor + "; scale_hr=" + scaleError + "; scale=" + scale;
+                // The resource scale-factor API is diagnostic only. Keep the last
+                // valid window DPI if another monitor with the same source fails.
+                if (awareness == 2 && sameMonitor && x >= 96 && x <= 768) sample.Dpi = x;
+            } finally { DestroyWindow(window); }
+        }
+
+        private static void ApplyActiveMode(Output output, ActiveModeSample sample, bool enumerated)
+        {
+            if (!enumerated || sample == null || sample.Dpi == 0 || output.Width == 0 || output.Height == 0) {
+                string failure = sample == null || sample.Failure == null ? "No active monitor matched source " + output.Source :
+                    String.Format(sample.Failure, output.Source);
+                throw new InvalidOperationException("实际分辨率/缩放无法可靠读取 / Actual resolution or scale could not be reliably read. " + failure);
+            }
+            output.Primary = sample.Primary;
+            output.ScaleFactorPercent = sample.ScaleFactorPercent;
+            output.ScaleFactorError = sample.ScaleFactorError;
+            output.Dpi = sample.Dpi;
+        }
+
         private static List<string> ListedResolutions(string source, bool requireComplete = false)
         {
             var modes = new List<string>();
@@ -2426,8 +2473,8 @@ namespace ScreenOffTray
         }
         private static DisplayBackend.DeviceHeader Header(uint type, Type structure, DisplayBackend.Luid adapter, uint id)
         { return new DisplayBackend.DeviceHeader { Type = type, Size = (uint)Marshal.SizeOf(structure), Adapter = adapter, Id = id }; }
-        [StructLayout(LayoutKind.Sequential)] private struct Rect { internal int Left, Top, Right, Bottom; }
-        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] private struct MonitorInfo
+        [StructLayout(LayoutKind.Sequential)] internal struct Rect { internal int Left, Top, Right, Bottom; }
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] internal struct MonitorInfo
         { internal int Size; internal Rect Monitor, Work; internal uint Flags; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] internal string Device; }
         private delegate bool MonitorEnum(IntPtr monitor, IntPtr dc, ref Rect bounds, IntPtr data);
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] private struct DevMode

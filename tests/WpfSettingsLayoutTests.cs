@@ -43,15 +43,18 @@ internal static class WpfSettingsLayoutTests
         try {
             foreach(bool english in new[]{false,true}) {
                 window=new SettingsWindow(english,new Size(1366,768));
+                const string unlistedPlayer = @"C:\IsolatedFixture\playing-outside-list.exe";
                 string[] paths=Enumerable.Range(0,10).Select(i=>@"C:\IsolatedFixture\app"+i+".exe").ToArray();
                 window.SetValues(3,"Ctrl+Alt+F10",english?"en":"zh-CN",true,true,true,87,"system");
                 window.SetList(paths);
-                window.SetSources(new[]{new PlayingSource{Path=paths[0],Name="Fixture player"}},true);
+                window.SetSources(new[]{new PlayingSource{Path=unlistedPlayer,Name="Fixture player"}},true);
                 window.SetStatus(english?"✓ Display ready":"✓ 显示已就绪","",false);
                 window.Show();
                 await window.Dispatcher.InvokeAsync(delegate{},DispatcherPriority.ApplicationIdle);
 
                 string tag=english?"en":"zh";
+                Check(Field<TextBlock>(window,"UpdatesDescription").TextWrapping==TextWrapping.Wrap,
+                    tag+" allows the automatic update description to wrap");
                 var minutes=Field<TextBox>(window,"MinutesInput");
                 Field<Button>(window,"ResetHotkeyButton").Focus();
                 var minutesClick=new MouseButtonEventArgs(Mouse.PrimaryDevice,0,MouseButton.Left){RoutedEvent=UIElement.PreviewMouseLeftButtonDownEvent};
@@ -138,12 +141,21 @@ internal static class WpfSettingsLayoutTests
                 var badge=Field<Border>(window,"TopStatusBadge");
                 var badgeText=Field<TextBlock>(window,"TopStatusBadgeText");
                 window.ShowSetup(true,false,false,false,"","",false,true);
+                string readyTitle = english?"Display ready":"显示已就绪";
+                Check(sidebarStatus.Text==(english?"Ready":"屏幕已就绪") && (string)sidebarStatus.ToolTip==readyTitle &&
+                      Field<TextBlock>(window,"TopStatusTitle").Text==readyTitle,
+                    tag+" uses a short sidebar label and preserves the full ready title");
                 Check(Field<TextBlock>(window,"TopStatusSub").Text==
-                      (english?"Display matched · Windows stay in place on wake":"显示器已匹配 · 唤醒后窗口不乱"),
+                      (english?"Display matched · Window position restoration enabled":"显示器已匹配 · 已启用窗口位置恢复"),
                     tag+" restores the PR verified-display copy");
                 Field<Button>(window,"Preset10Button").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                Check(badge.IsVisible && badgeText.Text==(english?"After saving · 10 min":"保存后 · 10 分钟"),
-                    tag+" updates the badge on the same click and labels the pending interval");
+                Check(badge.IsVisible && badgeText.Text==(english?"After saving · 10 min":"保存后 · 10 分钟") &&
+                      (string)badge.ToolTip==(english?"Auto off · 3 min":"3 分钟自动关屏"),
+                    tag+" shows the pending interval and keeps the applied interval in its tooltip");
+                window.SetEffectiveMinutes(8);
+                Check(window.Minutes==10 && (string)badge.ToolTip==(english?"Auto off · 8 min":"8 分钟自动关屏"),
+                    tag+" preserves the minute draft when the applied interval changes");
+                window.SetEffectiveMinutes(3);
                 Check(Field<Button>(window,"SaveButton").IsEnabled,tag+" exposes save only when edited");
                 Field<Button>(window,"CancelButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Check(window.Minutes==3 && badgeText.Text==(english?"Auto off · 3 min":"3 分钟自动关屏"),
@@ -178,15 +190,24 @@ internal static class WpfSettingsLayoutTests
                 Check(statusStrip.Padding==new Thickness(14,11,14,11) && badge.Margin==new Thickness(8,0,0,0) &&
                       badgeTitle.FontSize==13.5 && Field<TextBlock>(window,"TopStatusSub").FontSize==12,
                     tag+" preserves the PR status card hierarchy and spacing");
-                window.SetStatus(english?"Checking displays…":"正在核验显示…","",false);
+                string checkingTitle = english?"Checking displays…":"正在核验显示…";
+                window.SetStatus(checkingTitle,"",false);
                 window.ShowSetup(false,false,false,false,"Checking display conditions","previous preparation succeeded",true);
+                Check(sidebarStatus.Text==(english?"Checking":"核验中") && (string)sidebarStatus.ToolTip==checkingTitle &&
+                      badgeTitle.Text==checkingTitle,tag+" shortens only the sidebar while settling");
                 Check(setupNotice.Visibility==Visibility.Collapsed && !Field<Button>(window,"NoticeAction").IsEnabled &&
                     !badge.IsVisible && !Field<TextBlock>(window,"TopStatusSub").IsVisible,
                     tag+" avoids showing verified or automatic-off copy while the layout is settling");
                 window.ShowSetup(false,true,false,false,"Display-scale notifications are unavailable","Scale notification error");
                 Check(setupNotice.Visibility==Visibility.Visible && Field<TextBlock>(window,"NoticeBody").Text.Contains("unavailable"),
                     tag+" keeps known faults visible during a read-only check");
+                window.ShowSetup(false,false,true,false,"Preparing displays","",false);
+                Check(sidebarStatus.Text==(english?"Preparing":"准备中"),tag+" keeps preparation distinct from checking");
+                string notReadyTitle = english?"Display layout changed":"显示布局已变化";
+                window.SetStatus(notReadyTitle,"",false);
                 window.ShowSetup(false,false,false,false,"The trusted layout differs","mismatch");
+                Check(sidebarStatus.Text==(english?"Not ready":"未就绪") && (string)sidebarStatus.ToolTip==notReadyTitle &&
+                      badgeTitle.Text==notReadyTitle,tag+" keeps an actionable mismatch distinct from readiness");
                 Check(setupNotice.Visibility==Visibility.Visible && Field<TextBlock>(window,"NoticeIcon").Text=="!",
                     tag+" still shows attention for a completed mismatching check");
                 window.ShowSetup(false,false,false,false,"The virtual endpoint is unavailable","unavailable",false,true);
@@ -241,7 +262,11 @@ internal static class WpfSettingsLayoutTests
                 Check(minutes.IsEnabled,tag+" re-enables ordinary settings after migration");
                 Check(Field<StackPanel>(window,"PlayingRows").Children.Count>0,tag+" renders the isolated current playback row");
                 var summary=Field<TextBlock>(window,"PlaybackSummary");
-                Check(summary.Text.Contains(english?"allowlist an app":"加入白名单后"),tag+" does not claim an unlisted playing app is protected");
+                var unlistedColumns=(Grid)((Border)Field<StackPanel>(window,"PlayingRows").Children[0]).Child;
+                var addUnlisted=(Button)((StackPanel)unlistedColumns.Children[2]).Children[1];
+                Check(summary.Text.Contains(english?"allowlist an app":"加入白名单后") && addUnlisted.IsEnabled &&
+                      (string)addUnlisted.Content==(english?"Add":"加入"),
+                    tag+" exposes Add and describes an unlisted app consistently");
                 window.SetSources(new[]{new PlayingSource{Path=paths[0],Name="Fixture player",Whitelisted=true,Protected=true}},true);
                 Check(summary.Text.Contains(english?"paused":"已暂缓"),tag+" reports a backend-confirmed protected app");
                 window.SetSources(new[]{new PlayingSource{Path=paths[0],Name="Fixture player",Whitelisted=true,Protected=true,PlaybackUnconfirmed=true}},true);
@@ -255,7 +280,7 @@ internal static class WpfSettingsLayoutTests
                 Check(summary.Text.Contains(english?"manually paused":"手动暂停"),tag+" distinguishes manual pause from an unlisted app");
                 window.SetSources(new[]{
                     new PlayingSource{Path=paths[0],Name="Fixture allowlisted app",Whitelisted=true,PlaybackUnconfirmed=true},
-                    new PlayingSource{Path=paths[1],Name="Fixture playing app"}
+                    new PlayingSource{Path=unlistedPlayer,Name="Fixture playing app"}
                 },true);
                 Check(summary.Text==(english?"Auto off is manually paused":"自动关屏已被手动暂停"),
                     tag+" manual pause does not attribute confirmed playback to an unconfirmed allowlisted app");
@@ -286,10 +311,13 @@ internal static class WpfSettingsLayoutTests
                 window.RemovePathRequested+=path=>removed=path;
                 window.SetListBusy(true);
                 remove.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                Check(!remove.IsEnabled && removed==null,tag+" disables the existing row while a list write is pending");
+                Check(!remove.IsEnabled && removed==null && !Field<Button>(window,"CloseButton").IsEnabled &&
+                      Field<TextBlock>(window,"PlaybackSummary").Text==(english?"Saving allowlist…":"正在保存白名单…"),
+                    tag+" shows allowlist progress and blocks duplicate actions and window close");
                 window.SetListBusy(false);
                 remove.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                Check(removed==paths[6],tag+" removes the visible matching path");
+                Check(removed==paths[6] && Field<Button>(window,"CloseButton").IsEnabled,
+                    tag+" re-enables row actions and close after the list write");
                 search.Text="no match";
                 Check(list.Children.Count==0 && Field<Border>(window,"WhitelistEmptyPanel").IsVisible,
                     tag+" shows a distinct no-match state");
@@ -311,7 +339,8 @@ internal static class WpfSettingsLayoutTests
                 Check(window.UiLanguage==(english?"en":"zh-CN") && languageEvents==2 &&
                       Field<TextBlock>(window,"PageTitle").Text==(english?"Appearance":"外观"),
                       tag+" discard restores the language and notifies the pipe presenter");
-                window.SetSources(new[]{new PlayingSource{Path=paths[0],Name="Fixture player"}},true);
+                window.SetPlaybackState(false,false);
+                window.SetSources(new[]{new PlayingSource{Path=unlistedPlayer,Name="Fixture player"}},true);
 
                 string lightShell=null,darkShell=null,systemShell=null;
                 foreach(string theme in new[]{"system","light","dark","light-solid","dark-solid","system-solid"}) {
@@ -410,11 +439,18 @@ internal static class WpfSettingsLayoutTests
                     updateButton.TranslatePoint(new Point(0,0),updateCard)==buttonPosition && updateButton.ActualWidth==buttonWidth &&
                     history.TranslatePoint(new Point(0,0),updateCard)==historyPosition && pageScroll.ViewportWidth==viewportWidth,
                     tag+" opening a separate rounded history card keeps update card and buttons fixed");
+                Check(releaseList.Children.Count==26,tag+" history contains all 26 releases");
                 var firstRelease=(Expander)releaseList.Children[0];
                 var previousRelease=(Expander)releaseList.Children[1];
-                Check(releaseList.Children.Count>=16 && firstRelease.IsExpanded && !previousRelease.IsExpanded &&
-                    ((TextBlock)((StackPanel)firstRelease.Header).Children[0]).Text.Contains("0.3.5") &&
-                    ((TextBlock)((StackPanel)previousRelease.Header).Children[0]).Text.Contains("0.3.4"),tag+" history shows this version and preserves the previous release");
+                var firstHeader=(StackPanel)firstRelease.Header;
+                var previousHeader=(StackPanel)previousRelease.Header;
+                Check(firstRelease.IsExpanded && !previousRelease.IsExpanded &&
+                    ((TextBlock)firstHeader.Children[0]).Text=="0.3.6" &&
+                    ((TextBlock)firstHeader.Children[1]).Text==(english?"2026-12-22 · Improved 3 · Fixed 2":"2026-12-22 · 改进 3 项 · 修复 2 项"),
+                    tag+" history opens on the published 0.3.6 with its date and section counts");
+                Check(((TextBlock)previousHeader.Children[0]).Text=="0.3.5" &&
+                    ((TextBlock)previousHeader.Children[1]).Text==(english?"2026-12-09 · Added 2 · Fixed 2":"2026-12-09 · 新增 2 项 · 修复 2 项"),
+                    tag+" history preserves the published 0.3.5 date and section counts");
                 previousRelease.IsExpanded=true;
                 Check(previousRelease.IsExpanded && ((StackPanel)previousRelease.Content).Children.Count>0,tag+" published release expands to an offline changelog");
                 history.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -430,7 +466,14 @@ internal static class WpfSettingsLayoutTests
                 history.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 Check(updateButton.Content.ToString()==(english?"Download update":"下载更新") &&
                     Field<Button>(window,"ManualUpdateButton").IsVisible,tag+" offers in-app and manual download for a verifiable installer");
-                window.SetUpdate("downloading",true,"downloading",42);Check(!updateButton.IsEnabled && Field<ProgressBar>(window,"UpdateProgress").Value==42 && Field<Button>(window,"CancelUpdateButton").IsVisible,tag+" download shows progress and an accessible cancel action");
+                string downloadText = english?"Downloading installer… 42%":"正在下载安装包… 42%";
+                window.SetUpdate(downloadText,true,"downloading",42);
+                window.UpdateLayout();
+                Check(!updateButton.IsEnabled && updateStatus.Text==downloadText && Field<ProgressBar>(window,"UpdateProgress").Value==42 &&
+                      Field<ProgressBar>(window,"UpdateProgress").IsVisible && Field<Button>(window,"CancelUpdateButton").IsVisible &&
+                      updateStatus.TranslatePoint(new Point(updateStatus.ActualWidth,0),updateCard).X<=history.TranslatePoint(new Point(0,0),updateCard).X &&
+                      history.TranslatePoint(new Point(history.ActualWidth,0),updateCard).X<=updateButton.TranslatePoint(new Point(0,0),updateCard).X,
+                    tag+" download keeps progress and status left of the update actions");
                 window.SetUpdate("verified",true,"ready",100);Check(updateButton.IsEnabled && updateButton.Content.ToString()==(english?"Save and restart to update":"保存并重启更新") && !Field<ProgressBar>(window,"UpdateProgress").IsVisible,tag+" verified package requires explicit save and restart");
                 Capture(window,"settings-update-ready-"+tag+".png");
                 double previousWidth = window.Width;
@@ -484,7 +527,7 @@ internal static class WpfSettingsLayoutTests
                 if(!english) {
                     // Same ready state and solid surface as the HTML comparison.
                     window.SetValues(3,"Ctrl+Alt+F10","zh-CN",true,true,false,60,"light-solid");
-                    window.SetStatus("屏幕已就绪","1 块显示器已匹配 · 唤醒后窗口不乱",false);
+                    window.SetStatus("屏幕已就绪","1 块显示器已匹配 · 已启用窗口位置恢复",false);
                     window.ShowSetup(true,false,false,false,"","",false,true);
                     Capture(window,"template-general.png");
                     ShowPage(window,"about");

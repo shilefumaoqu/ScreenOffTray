@@ -20,6 +20,7 @@ if not complete and not a.allow_incomplete:
     raise SystemExit("Not a completed acceptance run; use --allow-incomplete for a labelled preview")
 with (a.directory / "resources.csv").open(encoding="utf-8-sig", newline="") as f:
     rows = list(csv.DictReader(f))
+audio_call_counters = ("audioFullReads", "audioEvidenceSamples")
 for row in rows:
     for key in ("seconds", "cpuMs"):
         row[key] = float(row[key])
@@ -27,6 +28,9 @@ for row in rows:
                 "gdi", "user", "readBytes", "writeBytes", "audioReads", "displayReads",
                 "displayFailures", "sources", "managed", "gc0", "gc1", "gc2"):
         row[key] = int(row[key])
+    for key in audio_call_counters:
+        row[key] = int(row[key]) if row.get(key) else None
+    row["audioNotifications"] = int(row["audioNotifications"]) if row.get("audioNotifications") else row["audioReads"]
 backend = [r for r in rows if r["role"] == "backend"]
 ui = [r for r in rows if r["role"] == "settings"]
 valid = [r for r in backend if r["phase"] == "background" and r["seconds"] >= 300]
@@ -67,10 +71,16 @@ summary = dict(
     BackendAverageWholeMachineCpuPercent=(100*(backend[-1]["cpuMs"]-backend[0]["cpuMs"])/(span*1000*a.processors) if span else None),
     LogicalProcessorsForCpu=a.processors,
     BackendIoDelta={key:backend[-1][key]-backend[0][key] for key in ("readBytes","writeBytes")} if backend else None,
-    LastQueryCounters={k:backend[-1][k] for k in ("audioReads","displayReads","displayFailures","gc0","gc1","gc2")} if backend else None,
+    LastQueryCounters={k:backend[-1][k] for k in (
+        "audioReads", "displayReads", "displayFailures", "gc0", "gc1", "gc2",
+        "audioNotifications", *audio_call_counters)} if backend else None,
     CommitBuckets=buckets,
     Caveats=["I/O includes probe status/event files and IPC, not physical disk I/O or production logging rate",
-             "DisplayReads in the long-run binary counts calls started; failures and the separate first-error diagnostic must be read together",
+             "audioReads is the legacy count of AudioMonitor.Changed notifications observed by the probe, equivalent to audioNotifications",
+             "audioFullReads counts reader.Read calls started, including retries; audioEvidenceSamples counts fast SampleEvidence calls started (250 ms when eligible). Missing legacy call counts are null",
+             "displayReads increments in ReadDisplay finally after the probe attempt returns or throws, before desktop cleanup; displayFailures counts exceptions caught there",
+             "Combined mode requests a forced display recheck every 15 seconds on the fixture timer; the real tray uses its own scene-driven scheduling",
+             "Query counters and backend CPU exclude settings UI child work; UI resource samples are reported separately and included in the sampled process sums",
              "UI observed samples are not guaranteed to capture an instantaneous peak",
              "Product memory/handles are sums of sequentially read processes in one sampling pass; commit is never added to resident",
              "CPU summary is exact for the sampled backend span; final CPU of exited UI is not persisted in CSV, so no exact full-product CPU total is asserted",

@@ -111,6 +111,7 @@ namespace ScreenOffTray
             _setup = new DisplaySetupState(Post, PostSetupCompletion);
             _setup.RecoveryStopConfirmationAvailable += _session.TrackRecoveryStop;
             _session.PrepareShortcutRequest = PrepareShortcutRequest;
+            _session.FastPulseRequired = RequiresFastPulse;
             _session.PulseObserved = delegate {
                 if (_session.VerifiedOff) CheckOffOutput();
                 if (_exiting) TryFinishExit();
@@ -237,8 +238,17 @@ namespace ScreenOffTray
             }
             UpdateMenuState();
         }
+        private bool RequiresFastPulse()
+        {
+            // Display retries are armed while the session is still off. Keep
+            // that cadence after the session has returned to the desktop.
+            return _exiting || _manualOff.Pending || _displayRetry.Pending ||
+                _setup.Checking || _setup.Preparing || _setup.HasPendingSceneCheck;
+        }
+
         private void SetupChanged()
         {
+            _session.RefreshPulseInterval();
             ObserveDesktopDetach();
             if (_setup.IsReady) _nextPreparationNotice = 0;
             ObserveTrustedScene();
@@ -555,6 +565,7 @@ namespace ScreenOffTray
             _lastPhysicalInputVersion = _session.PhysicalInputVersion;
             CompleteManualRequest(_manualOff.Begin(_setup.IsReady, _setup.Checking,
                 delegate { return TryStartDisplayOffSession(false); }, _manualOff.HeldGesture()));
+            if (_manualOff.Pending) _session.RefreshPulseInterval();
         }
         internal static bool NeedsShortcutReservation(HotkeyBinding applied,HotkeyBinding requested,bool registered,bool hooksAvailable,bool edited)
         {return !applied.SameAs(requested) || (edited && !registered && hooksAvailable);}
@@ -996,7 +1007,8 @@ namespace ScreenOffTray
             if (_exiting || destination == null) return false;
             try { Process.Start(new ProcessStartInfo(destination.AbsoluteUri) { UseShellExecute = true }); return true; }
             catch (Exception) {
-                _uiFailure=_text.Pick("无法打开浏览器，请稍后重试。","Could not open your browser. Try again later.");PublishUiState();
+                _uiFailure=_text.Pick("无法打开浏览器，请稍后重试。","Could not open your browser. Try again later.");
+                RefreshSettingsPanel();
                 return false;
             }
         }

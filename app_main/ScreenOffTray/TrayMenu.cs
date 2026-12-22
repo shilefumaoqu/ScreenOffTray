@@ -28,6 +28,7 @@ namespace ScreenOffTray.Ui
         private readonly ToolStripLabel status, playback;
         private readonly ToolStripSeparator quickDivider;
         private readonly ToolStripMenuItem presetRow;
+        private readonly ToolStripControlHost presetHost;
         private readonly Button[] presets = new Button[4];
         private readonly Bitmap glyphs;
         private ApplicationIconCache appIcons = new ApplicationIconCache();
@@ -39,7 +40,7 @@ namespace ScreenOffTray.Ui
         private static readonly IntPtr SystemDpiContext = new IntPtr(-2);
         private readonly IntPtr ownerDpiContext;
         private readonly float scale;
-        private readonly bool highContrast = SystemInformation.HighContrast;
+        private bool highContrast = SystemInformation.HighContrast;
         private NotifyIcon icon;
         private Region menuRegion;
         private string detail = "", hotkey = "", screenCount = "", measuredTitle, quickAllowName;
@@ -135,13 +136,14 @@ namespace ScreenOffTray.Ui
                 presetPanel.Controls.Add(button);
                 presetRow.DropDownItems.Add(text.Minutes(duration), null, delegate { RunOwnerAction(() => setMinutes(duration)); });
             }
-            var presetHost = new ToolStripControlHost(presetPanel) { Name = "presets", AutoSize = false,
+            presetHost = new ToolStripControlHost(presetPanel) { Name = "presets", AutoSize = false,
                 Size = presetPanel.Size, Margin = Padding.Empty, Padding = Padding.Empty };
             quickDivider = Divider();
             Menu.Items.AddRange(new ToolStripItem[] { status, playback, Immediate, Pause, Divider(), presetHost,
                 presetRow, QuickAllow, quickDivider, Settings, Exit });
             presetHost.Available = !highContrast;
             presetRow.Available = highContrast;
+            Menu.Opening += delegate { ApplyHighContrast(SystemInformation.HighContrast); };
             QuickAllow.Available = false;
             Update("", false, false, false, false, false);
         }
@@ -235,6 +237,25 @@ namespace ScreenOffTray.Ui
         }
 
         private int Px(int value) { return (int)Math.Round(value * scale); }
+        private void ApplyHighContrast(bool enabled)
+        {
+            if (highContrast == enabled) return;
+            highContrast = enabled;
+            Menu.SuspendLayout();
+            try {
+                presetHost.Available = !enabled;
+                presetRow.Available = enabled;
+                UpdatePresetAppearance();
+                if (enabled && menuRegion != null) {
+                    Menu.Region = null;
+                    menuRegion.Dispose();
+                    menuRegion = null;
+                }
+            } finally { Menu.ResumeLayout(true); }
+            ShapeMenu();
+            Menu.Invalidate(true);
+        }
+
         private void ShapeMenu()
         {
             if (highContrast || Menu.Width < 2 || Menu.Height < 2) return;
@@ -261,11 +282,16 @@ namespace ScreenOffTray.Ui
 
         internal void Update(string summary, bool paused, bool canTurnOff, bool canPause, bool canSettings, bool exiting)
         {
+            summary = summary ?? "";
+            string pauseLabel = paused ? text.Pick("恢复自动关屏(&P)", "Resume auto off (&P)")
+                : text.Pick("暂停自动关屏(&P)", "Pause auto off (&P)");
+            if (status.Text == summary && Pause.Text == pauseLabel && Immediate.Enabled == (canTurnOff && !exiting) &&
+                Pause.Enabled == (canPause && !exiting) && Settings.Enabled == (canSettings && !exiting) && Exit.Enabled == !exiting)
+                return;
             IntPtr previous = SetThreadDpiAwarenessContext(SystemDpiContext);
             try {
-                status.Text = summary ?? "";
-                Pause.Text = paused ? text.Pick("恢复自动关屏(&P)", "Resume auto off (&P)")
-                    : text.Pick("暂停自动关屏(&P)", "Pause auto off (&P)");
+                status.Text = summary;
+                Pause.Text = pauseLabel;
                 Immediate.Enabled = canTurnOff && !exiting;
                 Pause.Enabled = canPause && !exiting;
                 Settings.Enabled = canSettings && !exiting;

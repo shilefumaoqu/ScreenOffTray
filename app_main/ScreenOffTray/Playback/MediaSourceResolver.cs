@@ -18,6 +18,9 @@ namespace ScreenOffTray.Playback
     {
         internal const int MaximumProcesses = 32;
         internal const int NoApplication = 15703;
+        private const int InsufficientBuffer = 122;
+        internal delegate bool QueryImagePath(SafeHandle handle, StringBuilder path, ref uint size, out bool insufficientBuffer);
+        private static readonly QueryImagePath nativeImagePathQuery = QueryNativeImagePath;
         private readonly ReadMediaProcessIdentity readIdentity;
         private readonly EnumerateMediaProcessIds enumerateSameName;
 
@@ -34,8 +37,13 @@ namespace ScreenOffTray.Playback
 
         public bool TryResolve(AudioSource source, out string appId)
         {
+            return TryResolveForPlayingIds(source, null, out appId);
+        }
+
+        internal bool TryResolveForPlayingIds(AudioSource source, ISet<string> playingIds, out string appId)
+        {
             appId = null;
-            try { return TryResolveCore(source, out appId); }
+            try { return TryResolveCore(source, playingIds, out appId); }
             catch (Exception)
             {
                 // Identity uncertainty must leave this source's audio protection in place.
@@ -44,7 +52,7 @@ namespace ScreenOffTray.Playback
             }
         }
 
-        private bool TryResolveCore(AudioSource source, out string appId)
+        private bool TryResolveCore(AudioSource source, ISet<string> playingIds, out string appId)
         {
             appId = null;
             if (source == null) return false;
@@ -78,6 +86,8 @@ namespace ScreenOffTray.Playback
             }
 
             string basename = Path.GetFileName(expectedPath);
+            // Only verified desktop owners use the basename convention. The caller's set is ordinal.
+            if (playingIds != null && !playingIds.Contains(basename)) return false;
             int[] sameName;
             if (!enumerateSameName(basename, MaximumProcesses, out sameName) || sameName == null ||
                 sameName.Length == 0 || sameName.Length > MaximumProcesses) return false;
@@ -167,10 +177,8 @@ namespace ScreenOffTray.Playback
             {
                 if (handle == null || handle.IsInvalid) return false;
                 if (!IsRunning(handle)) return false;
-                StringBuilder path = new StringBuilder(32768);
-                uint pathLength = (uint)path.Capacity;
-                if (!QueryFullProcessImageName(handle, 0, path, ref pathLength) || pathLength == 0)
-                    return false;
+                StringBuilder path = ReadImagePath(handle, nativeImagePathQuery);
+                if (path == null) return false;
                 uint length = 0;
                 int result = GetApplicationUserModelId(handle, ref length, null);
                 if (result == NoApplication)
@@ -180,7 +188,7 @@ namespace ScreenOffTray.Playback
                 else
                 {
                     // One bounded size query and one read; no resize loop or retries.
-                    if (result != 122 || length <= 1 || length > 32768) return false;
+                    if (result != InsufficientBuffer || length <= 1 || length > 32768) return false;
                     StringBuilder id = new StringBuilder((int)length);
                     result = GetApplicationUserModelId(handle, ref length, id);
                     if (result != 0 || length > id.Capacity) return false;
@@ -191,6 +199,28 @@ namespace ScreenOffTray.Playback
                 exePath = path.ToString();
                 return true;
             }
+        }
+
+        internal static StringBuilder ReadImagePath(SafeHandle handle, QueryImagePath query)
+        {
+            var path = new StringBuilder(512);
+            uint size = (uint)path.Capacity;
+            bool insufficientBuffer;
+            if (!query(handle, path, ref size, out insufficientBuffer))
+            {
+                if (!insufficientBuffer) return null;
+                path = new StringBuilder(32768);
+                size = (uint)path.Capacity;
+                if (!query(handle, path, ref size, out insufficientBuffer)) return null;
+            }
+            return size == 0 ? null : path;
+        }
+
+        private static bool QueryNativeImagePath(SafeHandle handle, StringBuilder path, ref uint size, out bool insufficientBuffer)
+        {
+            bool success = QueryFullProcessImageName(handle, 0, path, ref size);
+            insufficientBuffer = !success && Marshal.GetLastWin32Error() == InsufficientBuffer;
+            return success;
         }
 
         private static bool IsRunning(IdentityProcessHandle handle)
@@ -223,7 +253,7 @@ namespace ScreenOffTray.Playback
             out System.Runtime.InteropServices.ComTypes.FILETIME userTime);
         [DllImport("kernel32.dll", EntryPoint = "QueryFullProcessImageNameW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool QueryFullProcessImageName(IdentityProcessHandle handle, uint flags,
+        private static extern bool QueryFullProcessImageName(SafeHandle handle, uint flags,
             StringBuilder path, ref uint size);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
         private static extern int GetApplicationUserModelId(IdentityProcessHandle handle,

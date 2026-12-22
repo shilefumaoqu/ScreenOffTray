@@ -52,7 +52,7 @@ namespace ScreenOffTray.SettingsUi
         private readonly List<WhitelistRow> whitelistRows = new List<WhitelistRow>();
         private readonly ApplicationIcons icons;
         private bool settingValues, closed, migrationNeeded, listBusy, viewBusy, playbackLimitReached, userPaused;
-        private bool audioKnown, displayReady, displayWorking, displayCanRecheck, displayCanPrepare;
+        private bool audioKnown, displayReady, displayWorking, displayPreparing, displayCanRecheck, displayCanPrepare;
         private bool closeConfirmed, closeBlocked, autoOffBlocked;
         private string migrationKey, listKey, sourcesKey;
         private string displayProtection = "";
@@ -63,6 +63,10 @@ namespace ScreenOffTray.SettingsUi
         private string[] appliedWhitelist = new string[0];
         private string selectedWhitelistPath;
         private AppliedSnapshot appliedValues;
+        private int? effectiveMinutes;
+        private string playbackSummary = "";
+        internal bool IsPlaybackPage { get { return currentPage == "playback"; } }
+        internal event Action PlaybackPageShown;
         private HwndSource backdropSource;
         internal bool UsesDesktopBackdrop { get; private set; }
         internal bool HasUnsavedChanges { get { return IsDirty(); } }
@@ -147,6 +151,7 @@ namespace ScreenOffTray.SettingsUi
             SetSources(currentSources, audioKnown);
             RenderWhitelist();
             ShowPage(currentPage);
+            UpdateSidebarStatus();
             RenderReleaseHistory();
             if (latestUpdate) UpdateStatusText.Text = T("已是最新", "Up to date");
             UpdateDirtyState();
@@ -203,32 +208,49 @@ namespace ScreenOffTray.SettingsUi
         {
             viewBusy = busy;
             closeBlocked = busy && !allowCancel;
-            CloseButton.IsEnabled = !closeBlocked;
+            CloseButton.IsEnabled = !closeBlocked && !listBusy;
             ApplyBusy();
             if (closeBlocked && CloseConfirmLayer.IsVisible) HideCloseConfirmation();
             if (allowCancel) CancelButton.IsEnabled = true;
         }
 
-        public void SetDisconnected() { SetBusy(true, true); }
-        public void SetListBusy(bool busy) { listBusy = busy; ApplyBusy(); }
+        public void SetDisconnected() { SetListBusy(false); SetBusy(true, true); }
+        public void SetListBusy(bool busy)
+        {
+            if (listBusy == busy) return;
+            listBusy = busy;
+            CloseButton.IsEnabled = !closeBlocked && !listBusy;
+            if (busy && CloseConfirmLayer.IsVisible) HideCloseConfirmation();
+            UpdatePlaybackSummary();
+            UpdateSourceButtons();
+            foreach (var row in whitelistRows) row.Remove.IsEnabled = !viewBusy && !listBusy;
+        }
 
-        internal void SetMigrationChoices(int[] values)
+        private void UpdatePlaybackSummary()
+        {
+            PlaybackSummary.Text = listBusy ? T("正在保存白名单…", "Saving allowlist…") : playbackSummary;
+        }
+
+        internal bool SetMigrationChoices(int[] values)
         {
             values = values ?? new int[0];
             string key = String.Join(",", values);
-            if (migrationKey == key) return;
+            if (migrationKey == key) return false;
             migrationKey = key;
             migrationNeeded = values.Length > 0;
             MigrationChoices.ItemsSource = values;
             MigrationChoices.SelectedIndex = -1;
             MigrationPanel.Visibility = migrationNeeded ? Visibility.Visible : Visibility.Collapsed;
             ApplyBusy();
+            return true;
         }
 
         public void ShowSetup(bool ready, bool checking, bool preparing, bool canPrepare, string detail, string diagnostics, bool settling = false, bool canRecheck = false)
         {
             displayReady = ready;
             displayWorking = checking || settling || preparing;
+            displayPreparing = preparing;
+            UpdateSidebarStatus();
             displayCanRecheck = canRecheck;
             displayCanPrepare = canPrepare;
             bool showNotice = migrationNeeded || preparing || (!ready && !settling);
@@ -266,18 +288,20 @@ namespace ScreenOffTray.SettingsUi
         private void UpdateDisplaySummary()
         {
             bool verified = displayReady && !displayWorking && !migrationNeeded;
-            bool showAutoOff = verified && !autoOffBlocked;
+            int? activeMinutes = effectiveMinutes ?? (appliedValues == null ? (int?)null : appliedValues.Minutes);
+            bool showAutoOff = verified && !autoOffBlocked && activeMinutes.HasValue;
             TopStatusBadge.Visibility = showAutoOff ? Visibility.Visible : Visibility.Collapsed;
             if (showAutoOff)
             {
                 int minutes = Minutes;
-                TopStatusBadgeText.Text = appliedValues != null && minutes == appliedValues.Minutes
-                    ? T(minutes + " 分钟自动关屏", "Auto off · " + minutes + " min")
-                    : T("保存后 · " + minutes + " 分钟", "After saving · " + minutes + " min");
+                string active = T(activeMinutes + " 分钟自动关屏", "Auto off · " + activeMinutes + " min");
+                TopStatusBadgeText.Text = minutes == activeMinutes
+                    ? active : T("保存后 · " + minutes + " 分钟", "After saving · " + minutes + " min");
+                TopStatusBadge.ToolTip = minutes == activeMinutes ? null : active;
             }
             TopStatusSub.Text = verified
                 ? (String.IsNullOrWhiteSpace(displayProtection)
-                    ? T("显示器已匹配 · 唤醒后窗口不乱", "Display matched · Windows stay in place on wake")
+                    ? T("显示器已匹配 · 已启用窗口位置恢复", "Display matched · Window position restoration enabled")
                     : displayProtection)
                 : "";
             TopStatusSub.Visibility = String.IsNullOrEmpty(TopStatusSub.Text) ? Visibility.Collapsed : Visibility.Visible;
@@ -440,7 +464,7 @@ namespace ScreenOffTray.SettingsUi
                 (sources.Length > 0 && sources.All(source => source.PlaybackUnconfirmed));
             bool listed = sources.Any(source => source.Whitelisted);
             bool listedPlaybackConfirmed = sources.Any(source => source.Whitelisted && !source.PlaybackUnconfirmed);
-            PlaybackSummary.Text = known && unconfirmed
+            playbackSummary = known && unconfirmed
                 ? T("发声状态待确认", "Audio playback status unconfirmed") +
                     (playbackLimitReached ? T("，已到兜底上限，播放保护已结束", ". Playback protection limit reached")
                     : sources.Any(source => source.Protected) ? T("，已暂缓自动关屏", ". Auto screen-off is paused")
@@ -456,6 +480,7 @@ namespace ScreenOffTray.SettingsUi
                     : T("检测到软件正在播放，加入白名单后播放时不自动关屏", "Playback detected. You can allowlist an app to keep the screen awake"))
                 : T("暂无法读取播放状态，自动关屏保持暂停", "Playback state is unavailable. Auto off remains paused");
 
+            UpdatePlaybackSummary();
             UpdateIcons();
             UpdateSourceButtons();
         }
@@ -537,10 +562,30 @@ namespace ScreenOffTray.SettingsUi
             }
         }
 
+        internal void SetEffectiveMinutes(int? minutes)
+        {
+            if (effectiveMinutes == minutes) return;
+            effectiveMinutes = minutes;
+            if (appliedValues != null && minutes.HasValue && appliedValues.Minutes != minutes.Value)
+            {
+                bool edited = Minutes != appliedValues.Minutes;
+                appliedValues.Minutes = minutes.Value;
+                if (!edited) MinutesInput.Text = minutes.Value.ToString();
+                UpdateDirtyState();
+            }
+            else UpdateDisplaySummary();
+        }
+
+        private void UpdateSidebarStatus()
+        {
+            SidebarStatusText.Text = displayPreparing ? T("准备中", "Preparing")
+                : displayWorking ? T("核验中", "Checking")
+                : displayReady ? T("屏幕已就绪", "Ready") : T("未就绪", "Not ready");
+        }
+
         public void SetStatus(string ready, string protection, bool autoOffBlocked)
         {
             string status = (ready ?? "").Replace("✓ ", "");
-            SidebarStatusText.Text = status;
             TopStatusTitle.Text = String.IsNullOrEmpty(status) ? T("屏幕已就绪", "Screen ready") : status;
             SidebarStatusText.ToolTip = status;
             SidebarStatusDot.ToolTip = status;
@@ -552,11 +597,7 @@ namespace ScreenOffTray.SettingsUi
 
         public void SetUpdate(string value, bool available, string phase = "", int percent = 0, bool canDownload = true, bool upToDate = false)
         {
-            latestUpdate = upToDate;
-            UpdateStatusText.Text = upToDate ? T("已是最新", "Up to date") : value ?? "";
-            UpdateStatusText.SetResourceReference(TextBlock.ForegroundProperty, upToDate ? "Success" : "Accent");
-            UpdateLatestDot.Visibility = upToDate ? Visibility.Visible : Visibility.Collapsed;
-            UpdateStatusText.Visibility = String.IsNullOrEmpty(UpdateStatusText.Text) ? Visibility.Collapsed : Visibility.Visible;
+            SetUpdateStatus(value, upToDate);
             bool transferring = phase == "downloading" || phase == "verifying";
             bool applying = phase == "applying";
             UpdateButton.Content = phase == "ready" ? T("保存并重启更新", "Save and restart to update")
@@ -568,13 +609,30 @@ namespace ScreenOffTray.SettingsUi
                 : FindResource("Str_BtnCheckUpdate");
             UpdateButton.IsEnabled = !transferring && !applying && phase != "checking";
             UpdateProgress.Visibility = transferring ? Visibility.Visible : Visibility.Collapsed;
-            UpdateProgress.Value = Math.Max(0, Math.Min(100, percent));
+            SetUpdateProgress(percent);
             CancelUpdateButton.Visibility = transferring ? Visibility.Visible : Visibility.Collapsed;
             ManualUpdateButton.Visibility = available && !transferring && !applying
                 ? Visibility.Visible
                 : Visibility.Collapsed;
         }
 
+
+        internal void SetUpdateStatus(string value, bool upToDate)
+        {
+            if (latestUpdate != upToDate)
+            {
+                UpdateStatusText.SetResourceReference(TextBlock.ForegroundProperty, upToDate ? "Success" : "Accent");
+                UpdateLatestDot.Visibility = upToDate ? Visibility.Visible : Visibility.Collapsed;
+            }
+            latestUpdate = upToDate;
+            UpdateStatusText.Text = upToDate ? T("已是最新", "Up to date") : value ?? "";
+            UpdateStatusText.Visibility = String.IsNullOrEmpty(UpdateStatusText.Text) ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        internal void SetUpdateProgress(int percent)
+        {
+            UpdateProgress.Value = Math.Max(0, Math.Min(100, percent));
+        }
 
         private void OnReleaseHistoryClick(object sender, RoutedEventArgs e)
         {
@@ -729,8 +787,10 @@ namespace ScreenOffTray.SettingsUi
         private void UpdateIcons()
         {
             if (closed) return;
-            foreach (var pair in sourceRows) pair.Value.Icon.Source = icons.Read(pair.Key);
-            foreach (var row in whitelistRows) row.Icon.Source = icons.Read(row.Path);
+            foreach (var pair in sourceRows)
+                if (pair.Value.Icon.Source == null) pair.Value.Icon.Source = icons.Read(pair.Key);
+            foreach (var row in whitelistRows)
+                if (row.Icon.Source == null) row.Icon.Source = icons.Read(row.Path);
         }
 
         private void UpdatePresetHighlight()
@@ -808,7 +868,8 @@ namespace ScreenOffTray.SettingsUi
         private void ShowPage(string page)
         {
             string nextPage = (page ?? "general").ToLowerInvariant();
-            if (currentPage != nextPage) PageScroll.ScrollToTop();
+            bool pageChanged = currentPage != nextPage;
+            if (pageChanged) PageScroll.ScrollToTop();
             currentPage = nextPage;
             GeneralPage.Visibility = currentPage == "general" ? Visibility.Visible : Visibility.Collapsed;
             PlaybackPage.Visibility = currentPage == "playback" ? Visibility.Visible : Visibility.Collapsed;
@@ -818,6 +879,7 @@ namespace ScreenOffTray.SettingsUi
             PlaybackNav.IsChecked = currentPage == "playback";
             AppearanceNav.IsChecked = currentPage == "appearance";
             AboutNav.IsChecked = currentPage == "about";
+            if (pageChanged && IsPlaybackPage && PlaybackPageShown != null) PlaybackPageShown();
 
             string titleKey = currentPage == "playback" ? "Str_NavPlayback"
                 : currentPage == "appearance" ? "Str_NavAppearance"
@@ -1022,7 +1084,7 @@ namespace ScreenOffTray.SettingsUi
 
         protected override void OnClosing(CancelEventArgs e)
         {
-            if (!closeConfirmed && closeBlocked)
+            if (!closeConfirmed && (closeBlocked || listBusy))
             {
                 e.Cancel = true;
                 return;
@@ -1064,7 +1126,7 @@ namespace ScreenOffTray.SettingsUi
 
         private void OnDiscardAndClose(object sender, RoutedEventArgs e)
         {
-            if (closeBlocked || !CloseConfirmLayer.IsVisible) return;
+            if (closeBlocked || listBusy || !CloseConfirmLayer.IsVisible) return;
             if (appliedValues != null)
             {
                 bool languageChanged = UiLanguage != appliedValues.Language;

@@ -74,6 +74,10 @@ $sources=foreach($node in $project.SelectNodes("//*[local-name()='Compile']")){
   $insert='internal static class Native'+"`n        {`n"+'            internal static int SetDisplayConfig(uint pc, PathInfo[] p, uint mc, ModeInfo[] m, uint flags) { if ((flags & 0x80U) != 0 || (flags & 0x40U) == 0 || (flags & ~(0x20U|0x40U|0x400U|0x8000U)) != 0) throw new InvalidOperationException("Only VALIDATE permitted"); return ValidateDisplayConfigNative(pc,p,mc,m,flags); }'
   $text=[regex]::Replace($text,'internal static class Native\s*\{',[Text.RegularExpressions.MatchEvaluator]{param($m) $insert},1)
  }
+ if($relative -eq 'app_main\ScreenOffTray\Playback\AudioMonitor.cs'){
+  $text=Replace-Exact $text 'next = reader.Read();' 'Interlocked.Increment(ref ScreenOffTray.Tests.OptimizationIsolationProbe.AudioFullReads); next = reader.Read();'
+  $text=Replace-Exact $text 'AudioEvidenceSample sample = sampler.SampleEvidence();' 'Interlocked.Increment(ref ScreenOffTray.Tests.OptimizationIsolationProbe.AudioEvidenceSamples); AudioEvidenceSample sample = sampler.SampleEvidence();'
+ }
  if($relative -eq 'app_main\ScreenOffTray\DisplaySetup.cs'){
   $text=Deny-Body $text 'internal bool PrepareDisplay(Func<IVirtualModePlatform> platform)'
   $text=Deny-Body $text 'private async Task<bool> PrepareDisplayAsync(Func<IVirtualModePlatform> platform, VirtualModeRequirement desktopRequirement, long desktopVersion)'

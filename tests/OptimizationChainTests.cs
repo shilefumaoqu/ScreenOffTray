@@ -923,12 +923,82 @@ namespace ScreenOffTray.Tests
                 "when two more wakes occur, the latest verified window layout is restored after the active worker");
         }
 
+        private static void HookPayloadAndHeartbeat()
+        {
+            var payload = System.Runtime.InteropServices.Marshal.AllocHGlobal(32);
+            try {
+                System.Runtime.InteropServices.Marshal.WriteInt32(payload, 8, 0x10002);
+                System.Runtime.InteropServices.Marshal.WriteInt32(payload, 12, 0);
+                int id;
+                bool injected;
+                Check(OledSession.ReadMouseInput(0x20B, payload, out id, out injected) == InputKind.ButtonDown &&
+                    id == 260 && !injected, "the mouse decoder reads XBUTTON1 from the native high word");
+                System.Runtime.InteropServices.Marshal.WriteInt32(payload, 8, 0x20001);
+                System.Runtime.InteropServices.Marshal.WriteInt32(payload, 12, 2);
+                Check(OledSession.ReadMouseInput(0x20C, payload, out id, out injected) == InputKind.ButtonUp &&
+                    id == 261 && injected &&
+                    OledSession.ReadMouseInput(0x20E, payload, out id, out injected) == InputKind.Wheel && id == 0 && injected,
+                    "the mouse decoder retains XBUTTON2 and horizontal-wheel injection flags");
+                System.Runtime.InteropServices.Marshal.WriteInt32(payload, 12, 1);
+                Check(OledSession.ReadMouseInput(0x200, payload, out id, out injected) == InputKind.Move &&
+                    id == 0 && injected && typeof(InputDecision).IsValueType,
+                    "injected movement and input decisions use the value path");
+            } finally {
+                System.Runtime.InteropServices.Marshal.FreeHGlobal(payload);
+            }
+
+            var flow = new SessionFlow();
+            var session = (OledSession)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(OledSession));
+            GC.SuppressFinalize(session);
+            const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            using (var timer = new System.Windows.Forms.Timer()) {
+                typeof(OledSession).GetField("heartbeat", fields).SetValue(session, timer);
+                typeof(OledSession).GetField("flow", fields).SetValue(session, flow);
+                typeof(OledSession).GetField("stopBarrier", fields).SetValue(session, new RecoveryStopBarrier());
+                typeof(OledSession).GetField("handoff", fields).SetValue(session, new RecoveryHandoff());
+                bool externalPending = false;
+                session.FastPulseRequired = () => externalPending;
+                session.RefreshPulseInterval();
+                Check(timer.Interval == 100, "startup scans for released input at the fast cadence");
+                typeof(OledSession).GetField("inputReady", fields).SetValue(session, true);
+                session.RefreshPulseInterval();
+                Check(timer.Interval == 500, "stable awake with no work slows the heartbeat");
+                externalPending = true;
+                session.RefreshPulseInterval();
+                Check(timer.Interval == 100, "tray work immediately restores the fast heartbeat");
+                externalPending = false;
+                session.RefreshPulseInterval();
+                flow.TryBegin(true, false);
+                session.RefreshPulseInterval();
+                bool fast = timer.Interval == 100;
+                flow.BeginSwitch();
+                session.RefreshPulseInterval();
+                fast &= timer.Interval == 100;
+                flow.MarkOff();
+                session.RefreshPulseInterval();
+                fast &= timer.Interval == 100;
+                flow.BeginRestore();
+                session.RefreshPulseInterval();
+                fast &= timer.Interval == 100;
+                flow.Complete(0, true, displayRestored: true);
+                session.RefreshPulseInterval();
+                Check(fast && timer.Interval == 100, "preparation, switching, off, restore and input drain remain fast");
+                flow.Complete(1, false);
+                session.RefreshPulseInterval();
+                Check(timer.Interval == 500, "completed wake allows a slow heartbeat again");
+                flow.RequestEnd(true);
+                session.RefreshPulseInterval();
+                Check(timer.Interval == 100 && !timer.Enabled, "exit stays fast without starting a test timer or window");
+            }
+        }
+
 #endif
         private static int Main()
         {
             try { Queries(); Requests();
 #if !BASELINE
                 MediaRetry();ExitBarrier(); Writer(); Hotkeys(); UnexpectedOutput();
+                HookPayloadAndHeartbeat();
                 UntrustedPhysicalHandbackRequiresStableRead(); PhysicalHandbackChecksForLateDisplayChanges();
                 PhysicalHandbackPreservesTheLocalWakeWindow(); ExternalOutputIsRecheckedReadOnly(); TrustedDisplayScenes();
                 LatestWindowRestoreIsKept(); WindowRestoreYieldsToDeliveredInput();

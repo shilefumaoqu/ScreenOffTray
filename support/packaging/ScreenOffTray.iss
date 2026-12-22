@@ -4,7 +4,7 @@
 #endif
 
 #ifndef ReleaseVersion
-#define ReleaseVersion "0.3.5"
+#define ReleaseVersion "0.3.6"
 #endif
 #ifndef RollbackOnly
 #define RollbackOnly "0"
@@ -376,8 +376,8 @@ begin
     if not GetVersionNumbers(OldExe, VersionMS, VersionLS) then begin
       Result := '无法核实旧程序版本，已停止升级。'; Exit;
     end;
-    { Numeric file version 0.3.5.0. }
-    if (VersionMS > 3) or ((VersionMS = 3) and (VersionLS > 327680)) then begin
+    { Numeric file version 0.3.6.0. }
+    if (VersionMS > 3) or ((VersionMS = 3) and (VersionLS > 393216)) then begin
       Result := '已安装版本更高，请使用对应版本安装包。'; Exit;
     end;
   end;
@@ -431,7 +431,7 @@ begin
 #if RollbackOnly == "1"
   Result := (HighVersion = 2) and (LowVersion = 393216);
 #else
-  Result := (HighVersion = 3) and (LowVersion = 327680);
+  Result := (HighVersion = 3) and (LowVersion = 393216);
 #endif
 end;
 

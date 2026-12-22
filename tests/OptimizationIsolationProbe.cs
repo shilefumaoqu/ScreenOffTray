@@ -28,7 +28,8 @@ namespace ScreenOffTray.Tests
         private static AudioMonitor audio;
         private static DisplaySetupState display;
         private static SettingsPipeHost ui;
-        private static long version,audioReads,displayReads,displayFailures;
+        private static long version,audioNotifications,displayReads,displayFailures;
+        internal static long AudioFullReads,AudioEvidenceSamples;
         private static StreamWriter events;
         private static ViewState state;
         private static readonly JavaScriptSerializer json=new JavaScriptSerializer();
@@ -53,7 +54,7 @@ namespace ScreenOffTray.Tests
                 using(dispatcher=new Control())using(var tick=new System.Windows.Forms.Timer{Interval=100}) {
                     var handle=dispatcher.Handle;context=new ApplicationContext();
                     if(mode=="combined") {
-                        audio=new AudioMonitor();audio.Changed+=()=>Interlocked.Increment(ref audioReads);
+                        audio=new AudioMonitor();audio.Changed+=()=>Interlocked.Increment(ref audioNotifications);
                         display=new DisplaySetupState(Post,new Evidence(),()=>{throw new Exception("Native preparation forbidden");},ReadDisplay);
                     }
                     string system=Environment.GetFolderPath(Environment.SpecialFolder.System);
@@ -117,7 +118,7 @@ namespace ScreenOffTray.Tests
             state.Sources=(snapshot.Sources??new AudioSource[0]).Select(x=>new PlayingSource{Path=x.ExePath,Name=x.DisplayName}).ToArray();
             state.ProtectionZh=decision.Blocked?"自动关屏暂停（隔离判断）":"自动关屏计时（隔离判断）";state.ProtectionEn=decision.Blocked?"Paused (isolated decision)":"Counting (isolated decision)";
             // Each exported DTO is a distinct object: the host retains its latest.
-            if(ui!=null)ui.Publish(json.Deserialize<ViewState>(json.Serialize(state)));
+            if(ui!=null)ui.Publish(json.Deserialize<ViewState>(json.Serialize(state)),skipUnchanged:true);
         }
         private static DisplaySetupResult ReadDisplay()
         {
@@ -133,8 +134,10 @@ namespace ScreenOffTray.Tests
             Process child=ui==null?null:(Process)typeof(SettingsPipeHost).GetField("child",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(ui);
             int pid=0;long ticks=0;try{if(child!=null && !child.HasExited){pid=child.Id;ticks=child.StartTime.ToUniversalTime().Ticks;}}catch{}
             double elapsed=clock.Elapsed.TotalSeconds;
+            long notifications=Interlocked.Read(ref audioNotifications);
             var value=new{Seconds=elapsed,Phase=ui!=null?"settings":elapsed<300?"warmup":elapsed-lastClose<120?"cooldown":"background",UiPid=pid,UiTicks=ticks,UiPath=uiPath,
-                LastCloseSeconds=lastClose,Opened=opened,Closed=closed,Shown=shown,AudioReads=Interlocked.Read(ref audioReads),DisplayReads=Interlocked.Read(ref displayReads),DisplayFailures=Interlocked.Read(ref displayFailures),
+                LastCloseSeconds=lastClose,Opened=opened,Closed=closed,Shown=shown,AudioReads=notifications,AudioNotifications=notifications,
+                AudioFullReads=Interlocked.Read(ref AudioFullReads),AudioEvidenceSamples=Interlocked.Read(ref AudioEvidenceSamples),DisplayReads=Interlocked.Read(ref displayReads),DisplayFailures=Interlocked.Read(ref displayFailures),
                 #if MEDIA_CANDIDATE_PROBE
                 RustReads=Interlocked.Read(ref WinRtMediaStateReader.RustReads),RustPlaying=Interlocked.Read(ref WinRtMediaStateReader.RustPlayingReads),RustPaused=Interlocked.Read(ref WinRtMediaStateReader.RustPausedReads),
 #endif

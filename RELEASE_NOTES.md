@@ -1,3 +1,25 @@
+# ScreenOffTray 0.3.6
+
+## 简体中文
+
+- 减少亮屏待机时的定时检查，播放状态明确时跳过重复的媒体查询，降低后台 CPU 和内存开销。关屏、唤醒和恢复期间保留原有检查频率。
+- 设置窗口分开显示当前生效的关屏时间和未保存的修改。后台状态刷新时保留正在编辑的选项，保存失败后可以带着原来的修改重试。
+- 只在播放保护页可见时刷新列表，应用图标就绪后单独更新。白名单保存期间避免重复提交或误关窗口。
+- 更新下载进度按阶段和整数百分比刷新，减少重复绘制。托盘菜单打开时重新读取系统高对比度设置。
+
+升级提示：建议沿用原安装目录。如果安装目录中的 ScreenOffTray.exe 已丢失，安装器可能无法识别较新版本。请先核对已安装版本，避免用旧包覆盖。
+
+## English
+
+- Reduce timer checks while the display is on and skip redundant media queries when playback status is clear. This reduces background CPU and memory use while preserving the polling rate during display-off, wake and recovery.
+- Settings distinguishes the active display-off timeout from unsaved changes. Edits survive background refreshes and remain available for retry if saving fails.
+- Refresh playback lists only while the Playback protection page is visible. App icons update individually as they load. Pending allowlist changes are protected against duplicate submissions and accidental window closure.
+- Refresh download progress when the stage or whole percentage changes. The tray menu checks the system high contrast setting each time it opens.
+
+Upgrade note: Keep the existing installation folder to preserve settings. If ScreenOffTray.exe is missing, setup may not detect a newer installation. Check the installed version before proceeding to avoid a downgrade.
+
+---
+
 # ScreenOffTray 0.3.5
 
 ## 简体中文

@@ -21,11 +21,13 @@ namespace ScreenOffTray.Playback
     {
         private readonly Func<Task<object>> request;
         private readonly Func<object, MediaSessionStatus[]> read;
+        private readonly Func<bool> completeRequest;
         private readonly Action changed;
         private readonly Func<long> clock;
         private readonly RustMediaApi native;
         private Task<object> pending;
-        private bool requested, failed;
+        private object manager;
+        private bool failed;
         private int failures, retryRequested;
         private long retryAt;
         private static readonly int[] RetryDelays = { 5000, 30000, 120000 };
@@ -35,53 +37,74 @@ namespace ScreenOffTray.Playback
 
         internal WinRtMediaStateReader(Action changed) : this(new RustMediaApi(), changed) { }
         private WinRtMediaStateReader(RustMediaApi api, Action changed)
-            : this(api.RequestAsync, api.Read, changed, MediaClock.Milliseconds) { native = api; }
+            : this(api.RequestAsync, api.Read, changed, MediaClock.Milliseconds, api.CompleteRequest) { native = api; }
 
         internal WinRtMediaStateReader(Func<Task<object>> request, Func<object, MediaSessionStatus[]> read,
-            Action changed, Func<long> clock)
+            Action changed, Func<long> clock, Func<bool> completeRequest = null)
         {
             this.request = request; this.read = read; this.changed = changed; this.clock = clock;
+            this.completeRequest = completeRequest;
         }
 
         public MediaStateSnapshot Read()
         {
+            return ReadCore(true, true);
+        }
+
+        internal void FinishWithoutSampling(bool allowRetry)
+        {
+            ReadCore(false, allowRetry);
+        }
+
+        private MediaStateSnapshot ReadCore(bool sampleSessions, bool allowRetry)
+        {
             if (Volatile.Read(ref disposed) != 0) return Unknown();
-            if (Volatile.Read(ref retryRequested) != 0 && (pending == null || pending.IsCompleted)) {
+            bool retry = false;
+            if (allowRetry && Volatile.Read(ref retryRequested) != 0 && (pending == null || pending.IsCompleted)) {
                 Interlocked.Exchange(ref retryRequested, 0);
                 if (failures>0) {
                     if (native != null) native.Dispose();
-                    failed = false; requested = false; pending = null; retryAt = clock();
+                    failed = false; manager = null; pending = null; retryAt = clock();
+                    retry = true;
                 }
             }
-            if (failed || (!requested && clock() < retryAt)) return Unknown();
+            // An idle read can finish a request already started on this worker.
+            if (!sampleSessions && !retry && (pending == null || !pending.IsCompleted)) return null;
+            if (failed || (manager == null && pending == null && !retry && clock() < retryAt)) return Unknown();
             try
             {
-                if (!requested)
+                if (manager == null)
                 {
-                    requested = true;
-                    pending = request();
-                    if (pending == null) { RequestFailed(); return Unknown(); }
-                    pending.ContinueWith(Completed, new WeakReference(this), CancellationToken.None,
-                        TaskContinuationOptions.None, TaskScheduler.Default);
+                    if (pending == null)
+                    {
+                        pending = request();
+                        if (pending == null) { RequestFailed(); return Unknown(); }
+                        pending.ContinueWith(Completed, new WeakReference(this), CancellationToken.None,
+                            TaskContinuationOptions.None, TaskScheduler.Default);
+                    }
+                    if (!pending.IsCompleted) return Unknown();
+                    if (pending.IsFaulted || pending.IsCanceled)
+                    {
+                        if (pending.IsFaulted) GC.KeepAlive(pending.Exception); // Observe even when the API is unavailable.
+                        RequestFailed(); return Unknown();
+                    }
+                    object result = pending.Result; // Only reached after completion; never waits.
+                    if (result == null || (completeRequest != null && !completeRequest())) { RequestFailed(); return Unknown(); }
+                    manager = result;
+                    pending = null;
+                    failures = 0;
+                    retryAt = 0;
                 }
-                if (!pending.IsCompleted) return Unknown();
-                if (pending.IsFaulted || pending.IsCanceled)
-                {
-                    if (pending.IsFaulted) GC.KeepAlive(pending.Exception); // Observe even when the API is unavailable.
-                    RequestFailed(); return Unknown();
-                }
-                object manager = pending.Result; // Only reached after completion; never waits.
-                if (manager == null || (native != null && !native.CompleteRequest())) { RequestFailed(); return Unknown(); }
+                if (!sampleSessions) return null;
                 // The earliest status may already be old when later sessions finish.
                 long observedAt = clock();
                 MediaSessionStatus[] sessions = read(manager);
                 if (Volatile.Read(ref disposed) != 0 || sessions == null) return Unknown();
-                failures=0;
                 return new MediaStateSnapshot { Known = true, Sessions = sessions, ObservedMilliseconds = observedAt };
             }
             catch
             {
-                if (pending == null) RequestFailed();
+                if (manager == null) RequestFailed();
                 return Unknown(); // Auxiliary failure never becomes an empty audio list.
             }
         }
@@ -89,7 +112,7 @@ namespace ScreenOffTray.Playback
         private void RequestFailed()
         {
             if (native != null) native.Dispose();
-            pending = null; requested = false;
+            pending = null; manager = null;
             if (failures < RetryDelays.Length) retryAt = clock() + RetryDelays[failures++];
             else { failures++; failed = true; }
         }
@@ -220,19 +243,23 @@ namespace ScreenOffTray.Playback
         public AudioSnapshot Read()
         {
             AudioSnapshot original = audio.Read();
-            if (original == null || !original.Known) return original;
             MediaStateSnapshot state = null;
             try
             {
-                state = media.Read();
+                if (MediaPauseFilter.NeedsMediaState(original)) state = media.Read();
+                else
+                {
+                    var nativeMedia = media as WinRtMediaStateReader;
+                    if (nativeMedia != null) nativeMedia.FinishWithoutSampling(original != null && original.Known);
+                }
             }
             catch { }
+            if (original == null || !original.Known) return original;
             try
             {
-                IMediaSourceResolver sourceResolver = null;
-                try { if (resolver != null) sourceResolver = resolver(); }
-                catch { }
-                AudioSnapshot filtered = MediaPauseFilter.Apply(original, state, sourceResolver, clock());
+                long now = clock();
+                if (!MediaPauseFilter.IsFresh(state, now)) return MediaPauseFilter.Apply(original, null, null, now);
+                AudioSnapshot filtered = MediaPauseFilter.ApplyWithResolverFactory(original, state, resolver, now);
                 // Process identity verification can consume the remaining media-evidence lifetime.
                 if (MediaPauseFilter.IsFresh(state, clock())) return filtered;
                 return MediaPauseFilter.Apply(original, null, null, clock());

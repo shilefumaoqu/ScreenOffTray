@@ -35,6 +35,7 @@ namespace ScreenOffTray.Tests
             var session = (OledSession)FormatterServices.GetUninitializedObject(typeof(OledSession));
             GC.SuppressFinalize(tray);
             GC.SuppressFinalize(session);
+            using (var pulse = new System.Windows.Forms.Timer())
             using (var setup = new DisplaySetupState(a => a(), new Evidence(),
                 () => { throw new Exception("No display writes"); }, () => display, time, new Scheduler())) {
                 Set(setup, "<Result>k__BackingField", display);
@@ -105,6 +106,27 @@ namespace ScreenOffTray.Tests
                 Set(setup, "verifiedTopologyVersion", setup.TopologyVersion);
                 Set(tray, "_keepAwakeRequested", true);
                 Set(session, "handoff", new RecoveryHandoff());
+                Set(session, "heartbeat", pulse); // Deliberately never start a real timer or install input hooks.
+                var manual = new ManualOffRequest(() => time.Now);
+                Set(tray, "_manualOff", manual);
+                var requiresFastPulse = typeof(TrayApplicationContext).GetMethod("RequiresFastPulse", Fields);
+                session.FastPulseRequired = () => (bool)requiresFastPulse.Invoke(tray, null);
+                session.RefreshPulseInterval();
+                Check(pulse.Interval == 500, "verified desktop without pending work uses the idle pulse");
+                Set(setup, "nextSceneCheck", time.Now + 2000);
+                session.RefreshPulseInterval();
+                Check(pulse.Interval == 100, "a scheduled desktop recheck keeps the fast pulse");
+                Set(setup, "nextSceneCheck", -1L);
+                manual.Begin(false, true, () => false, new int[0]);
+                session.RefreshPulseInterval();
+                Check(pulse.Interval == 100 && manual.Pending, "manual request waiting for verification keeps the fast pulse");
+                manual.Cancel();
+                retry.Arm(time.Now, 0);
+                session.RefreshPulseInterval();
+                Check(pulse.Interval == 100, "a pending unexpected display retry keeps the fast pulse");
+                retry.Cancel();
+                session.RefreshPulseInterval();
+                Check(pulse.Interval == 500 && !pulse.Enabled, "finishing all tray tasks leaves a slow, unstarted test timer");
                 Set(session, "exitNotifications", new ExitNotifications());
                 Set(session, "automaticProtection", new Func<PlaybackProtectionState>(() => default(PlaybackProtectionState)));
                 PreparationAttempt started = null;
@@ -118,7 +140,6 @@ namespace ScreenOffTray.Tests
                     "the unblocked minute starts one automatic preparation for the verified multi-screen layout");
 
                 Set(session, "flow", new SessionFlow());
-                Set(tray, "_manualOff", new ManualOffRequest(() => time.Now));
                 started = null;
                 using (var editor = new SettingsPipeHost(a => a(), (p,c) => c(new Packet()), delegate {}, delegate {})) {
                     Set(tray, "_settingsHost", editor);
@@ -337,6 +358,19 @@ namespace ScreenOffTray.Tests
                     var again=(ViewState)export.Invoke(root,null);
                     Check(again.Whitelist[0]==options.WhitelistPaths[0] && again.Sources[0].Name=="Player A" && again.Applied.Minutes==3,"export mutations cannot change applied owner state");
                     Check(again.Ready && again.UpdateEn.Contains("not configured"),"display readiness and blank update source are explicit");
+                    using (var noticeHost = new SettingsPipeHost(a=>a(),(p,c)=>c(new Packet()),delegate{},delegate{})) {
+                        Set(root,"_settingsHost",noticeHost);
+                        noticeHost.Publish(again,skipUnchanged:true);
+                        // AbsoluteUri throws for a relative URI before Process.Start can run.
+                        var open = typeof(TrayApplicationContext).GetMethod("OpenUpdateDestination",Fields);
+                        bool opened = (bool)open.Invoke(root,new object[]{new Uri("fixture",UriKind.Relative)});
+                        var latest = (Packet)typeof(SettingsPipeHost).GetField("latest",Fields).GetValue(noticeHost);
+                        Check(!opened && latest.State.Version > again.Version &&
+                            latest.State.Diagnostics.Contains("无法打开浏览器"),
+                            "a browser launch failure publishes a newer diagnostic even without a menu refresh");
+                        Set(root,"_settingsHost",null);
+                        Set(root,"_uiFailure",null);
+                    }
                     var signalSnapshot = snapshotField.GetValue(root);
                     audio.Sources[0].DisplayName = "Player A";
                     audio.Sources[0].Evidence = AudioPlaybackEvidence.MediaPlaying;

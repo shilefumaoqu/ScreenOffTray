@@ -26,7 +26,9 @@ namespace ScreenOffTray
         private int saves,exits;private Task<string> saveResult=Task.FromResult<string>(null);
         private int manualOpenAttempts;private bool manualOpenResult;
         private Task<string> SaveUiValues(FormValues values){saves++;return saveResult;}
-        private void RefreshUpdatePanel(){} private void Post(Action action){action();}private bool OpenUpdateRelease(){manualOpenAttempts++;return manualOpenResult;}
+        private int panelChanges, fullChanges;
+        private void RefreshSettingsPanel(){panelChanges++;}
+        private void RefreshUpdatePanel(){fullChanges++;} private void Post(Action action){action();}private bool OpenUpdateRelease(){manualOpenAttempts++;return manualOpenResult;}
         private void ExitApplication(){if(!_updateHandedOff)throw new Exception("Exit before commit");exits++;_exiting=true;StopUpdateTransfer();}
         private static int checks;
         private static void Check(bool value,string name){if(!value)throw new Exception(name);checks++;Console.WriteLine("PASS "+name);}
@@ -41,6 +43,14 @@ namespace ScreenOffTray
         private static async Task Run()
         {
             var check=new TrayApplicationContext();
+            var progress = new TrayApplicationContext { _updatePhase="downloading" };
+            for (int i = 1; i <= 1000; i++)
+                progress.ShowDownloadProgress(new DownloadProgress { Stage="downloading", Received=i, Total=1000 });
+            Check(progress.panelChanges == 100 && progress.fullChanges == 0 && progress._downloadPercent == 100,
+                "one settings refresh per visible percent without refreshing tray state");
+            progress.ShowDownloadProgress(new DownloadProgress { Stage="verifying", Received=1000, Total=1000 });
+            Check(progress.panelChanges == 101 && progress._updatePhase == "verifying",
+                "a phase change is visible even at the same percent");
             Check(check.SettingsUpdateAction()==UpdateActionCheck,"missing release keeps the normal check action");
             check._updateResult=Release(false);
             Check(check.SettingsUpdateAction()==UpdateActionManual,"unverifiable release selects manual download");

@@ -79,6 +79,21 @@ internal static class TrayFocusedTests
                 Check(menu.QuickAllow.Available && menu.QuickAllow.Enabled, "closing settings re-enables the same row");
                 menu.SetDetails("", "", 0, 10, TrayStatus.Ready, false, null, null, false);
                 Check(!playback.Available, "playback row disappears when there are no sources");
+                var contrast = menu.GetType().GetMethod("ApplyHighContrast", BindingFlags.Instance | BindingFlags.NonPublic);
+                var row = (ToolStripMenuItem)menu.Menu.Items["presetKeys"];
+                contrast.Invoke(menu, new object[] { true });
+                Check(row.Available && !menu.Menu.Items["presets"].Available && !row.Enabled && menu.Menu.Region == null,
+                    "high contrast switches to a disabled native submenu while editing is blocked");
+                menu.SetDetails("", "", 0, 5, TrayStatus.Ready, true, null, null, true);
+                Check(row.Enabled && ((ToolStripMenuItem)row.DropDownItems[2]).Checked,
+                    "native submenu follows the active timeout and editing permission");
+                contrast.Invoke(menu, new object[] { false });
+                Check(!row.Available && menu.Menu.Items["presets"].Available &&
+                    Field<Panel>(menu, "presetPanel").Enabled, "normal preset buttons return without relaunching");
+                menu.Update("ready", false, true, true, true, false);
+                menu.Update("ready", false, true, true, true, false);
+                menu.Update("ready", false, false, true, true, false);
+                Check(!menu.Immediate.Enabled && menu.Pause.Enabled, "unchanged status does not hide a permission change");
             }
         }
         using (var notifyIcon = new NotifyIcon()) {

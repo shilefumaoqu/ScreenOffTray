@@ -39,6 +39,11 @@ namespace OledPrototype
         { internal uint vkCode, scanCode, flags, time; internal UIntPtr extra; }
         [StructLayout(LayoutKind.Sequential)] internal struct MouseData
         { internal int x, y; internal uint mouseData, flags, time; internal UIntPtr extra; }
+        // Read only the hook fields we use, without marshaling/boxing the whole payload.
+        internal static readonly int KeyboardFlagsOffset = Marshal.OffsetOf(typeof(KeyboardData), "flags").ToInt32();
+        internal static readonly int MouseFlagsOffset = Marshal.OffsetOf(typeof(MouseData), "flags").ToInt32();
+        internal static readonly int MouseButtonDataOffset = Marshal.OffsetOf(typeof(MouseData), "mouseData").ToInt32();
+
         [DllImport("user32.dll", SetLastError=true)] internal static extern IntPtr SetWindowsHookEx(int id, HookProc proc, IntPtr module, uint threadId);
         [DllImport("user32.dll")] internal static extern bool UnhookWindowsHookEx(IntPtr hook);
         [DllImport("user32.dll")] internal static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr w, IntPtr l);

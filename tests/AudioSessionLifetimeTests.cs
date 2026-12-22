@@ -2,7 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using ScreenOffTray.Playback;
 
 namespace ScreenOffTray.Tests
@@ -55,6 +57,11 @@ namespace ScreenOffTray.Tests
                 EvidenceWindowChecks();
                 SessionSamplingEligibilityChecks();
                 MediaEvidenceChecks();
+                MediaWorkGatingChecks();
+                PendingMediaCompletionChecks(true);
+                PendingMediaCompletionChecks(false);
+                MediaIdentityGatingChecks();
+                MediaImagePathBufferChecks();
                 PauseAwareFreshnessChecks();
                 GroupedSessionEvidenceChecks();
                 AudioMonitorEvidenceRefreshChecks();
@@ -350,6 +357,209 @@ namespace ScreenOffTray.Tests
                 ambiguousResult.Sources[0].Evidence==AudioPlaybackEvidence.Unconfirmed &&
                 ambiguousResult.Sources[1].Evidence==AudioPlaybackEvidence.Unconfirmed,
                 "ambiguous app identity never becomes positive media-playing evidence");
+        }
+
+        private static void MediaWorkGatingChecks()
+        {
+            var playing=new MediaStateSnapshot{Known=true,ObservedMilliseconds=100,Sessions=new[]{
+                new MediaSessionStatus{SourceAppId="Player",State=MediaSessionPlayback.Playing}}};
+            var media=new FixedMediaReader(playing);
+            var resolver=new AlwaysPlayerResolver();
+            int factories=0;
+            Func<IMediaSourceResolver> factory=()=>{factories++;return resolver;};
+            var empty=Snapshot(AudioPlaybackEvidence.Unconfirmed).WithSources(new AudioSource[0]);
+            using(var reader=new PauseAwareAudioReader(new FixedAudioReader(empty),media,factory,()=>150))
+                Check(reader.Read().Sources.Length==0 && media.Reads==0,"empty active audio skips media enumeration");
+
+            var audio=Snapshot(AudioPlaybackEvidence.Signal);
+            using(var reader=new PauseAwareAudioReader(new FixedAudioReader(audio),media,factory,()=>150)){
+                Check(ReferenceEquals(reader.Read(),audio) && media.Reads==0,
+                    "confirmed signal skips media enumeration");
+                audio.Sources[0].Evidence=AudioPlaybackEvidence.Silent;
+                AudioSnapshot silence=reader.Read();
+                Check(silence.SuppressedBySilence && silence.SilenceFallback.Sources.Length==1 && media.Reads==0,
+                    "all-silent audio skips media enumeration and preserves the silence fallback");
+                audio.Sources[0].Evidence=AudioPlaybackEvidence.Unconfirmed;
+                playing.Sessions[0].State=MediaSessionPlayback.Paused;
+                Check(reader.Read().Sources[0].Evidence==AudioPlaybackEvidence.Unconfirmed && media.Reads==1 && factories==0,
+                    "paused-only media is read without creating or invoking an identity resolver");
+                playing.Sessions[0].State=MediaSessionPlayback.Playing;
+                playing.Sessions=new[]{playing.Sessions[0],null};
+                Check(reader.Read().Sources[0].Evidence==AudioPlaybackEvidence.Unconfirmed && factories==0,
+                    "an invalid media row cancels identity resolution even after a playing row");
+                playing.Sessions=new[]{playing.Sessions[0]};
+                Check(reader.Read().Sources[0].Evidence==AudioPlaybackEvidence.MediaPlaying && resolver.Calls==1,
+                    "fresh playing media resolves the unconfirmed source");
+                audio.Sources=new[]{audio.Sources[0],new AudioSource{
+                    ExePath=@"C:\fake-audio\other.exe",Evidence=AudioPlaybackEvidence.Signal}};
+                AudioSnapshot mixed=reader.Read();
+                Check(mixed.Sources[0].Evidence==AudioPlaybackEvidence.Unconfirmed &&
+                    mixed.Sources[1].Evidence==AudioPlaybackEvidence.Signal && resolver.Calls==3,
+                    "mixed audio resolves both identities again and rejects the ambiguous app ID");
+            }
+
+            int requests=0, samples=0, completions=0;
+            var retry=new TaskCompletionSource<object>();
+            var recoveredManager=new object();
+            object sampledManager=null;
+            using(var native=new WinRtMediaStateReader(
+                ()=>++requests==1 ? Task.FromResult<object>(null) : retry.Task,
+                manager=>{sampledManager=manager;samples++;return playing.Sessions;},null,()=>150,
+                ()=>{completions++;return true;})){
+                Check(!native.Read().Known && native.Diagnostic.Length>0,"initial media manager failure records the diagnostic");
+                using(var reader=new PauseAwareAudioReader(new FixedAudioReader(empty),native,factory,()=>150)){
+                    reader.Read();
+                    Check(requests==1 && samples==0,"no-demand reads do not retry the media manager automatically");
+                    native.RequestRetry();
+                    reader.Read();
+                    reader.Read();
+                    Check(requests==2 && samples==0 && completions==0 && native.Diagnostic.Length>0,
+                        "idle manual retry starts once and remains pending until async completion");
+                    retry.SetResult(recoveredManager);
+                    reader.Read();
+                    Check(requests==2 && samples==0 && completions==1 && native.Diagnostic.Length==0,
+                        "successful async manual retry clears the diagnostic without sampling media sessions");
+                    native.RequestRetry();
+                    reader.Read();
+                    Check(requests==2 && samples==0 && completions==1,
+                        "another idle manual refresh keeps the recovered manager");
+                }
+                Check(native.Read().Known && requests==2 && samples==1 && completions==1 &&
+                    ReferenceEquals(sampledManager,recoveredManager),"the first media sample reuses the recovered manager");
+            }
+        }
+
+        private static void PendingMediaCompletionChecks(bool firstSucceeds)
+        {
+            long now=100;
+            int requests=0, completions=0, samples=0;
+            var initial=new TaskCompletionSource<object>();
+            var audio=Snapshot(AudioPlaybackEvidence.Unconfirmed);
+            AudioSource source=audio.Sources[0];
+            using(var media=new WinRtMediaStateReader(
+                ()=>++requests==1 ? initial.Task : Task.FromResult(new object()),
+                manager=>{samples++;return new[]{new MediaSessionStatus{
+                    SourceAppId="Player",State=MediaSessionPlayback.Playing}};},null,()=>now,
+                ()=>++completions>1 || firstSucceeds))
+            using(var reader=new PauseAwareAudioReader(new FixedAudioReader(audio),media,()=>new Resolver(),()=>now)){
+                reader.Read();
+                source.Evidence=AudioPlaybackEvidence.Signal;
+                if(firstSucceeds)audio.Sources=new AudioSource[0];
+                reader.Read();
+                Check(requests==1 && completions==0 && samples==0,
+                    "idle read leaves the first incomplete request in flight without waiting");
+
+                initial.SetResult(new object());
+                reader.Read();
+                Check(requests==1 && completions==1 && samples==0 && (media.Diagnostic.Length==0)==firstSucceeds,
+                    firstSucceeds ? "empty audio finishes the first successful request without enumeration" :
+                    "signal-only audio finishes the first failed request and records its diagnostic");
+                now+=10000;
+                reader.Read();
+                Check(requests==1 && completions==1 && samples==0,
+                    "continuing idle reads neither repeat completion nor start an automatic retry");
+
+                source.Evidence=AudioPlaybackEvidence.Unconfirmed;
+                audio.Sources=new[]{source};
+                AudioSnapshot result=reader.Read();
+                int expected=firstSucceeds ? 1 : 2;
+                Check(requests==expected && completions==expected && samples==1 && media.Diagnostic.Length==0 &&
+                    result.Sources[0].Evidence==AudioPlaybackEvidence.MediaPlaying,
+                    firstSucceeds ? "demand uses the manager already completed while idle" :
+                    "demand retries the failed manager after backoff and resumes sampling");
+            }
+        }
+
+        private static void MediaIdentityGatingChecks()
+        {
+            const string playerPath=@"C:\fake-audio\player.exe";
+            const string otherPath=@"D:\fake-audio\player.exe";
+            const string packagedId="Package!Player";
+            var audio=Snapshot(AudioPlaybackEvidence.Unconfirmed);
+            audio.Sources[0].ProcessIds=new[]{42,43};
+            var playing=new MediaSessionStatus{SourceAppId="PLAYER.exe",State=MediaSessionPlayback.Playing};
+            var media=new MediaStateSnapshot{Known=true,ObservedMilliseconds=100,Sessions=new[]{playing}};
+            var reads=new List<int>();
+            int enumerations=0;
+            bool packaged=false, uncertain=false, conflict=false, changeOwnerAtEnumeration=false, ownerChanged=false;
+            var resolver=new WindowsMediaSourceResolver(
+                delegate(int pid,out string path,out string appId,out int result){
+                    reads.Add(pid);
+                    path=pid==44 || (ownerChanged && pid==42) ? otherPath : playerPath;
+                    appId=packaged ? packagedId : null;
+                    result=packaged ? 0 : WindowsMediaSourceResolver.NoApplication;
+                    return !(uncertain && pid==43);
+                },
+                delegate(string basename,int limit,out int[] pids){
+                    enumerations++;
+                    ownerChanged=changeOwnerAtEnumeration;
+                    pids=conflict ? new[]{42,43,44} : new[]{42,43};
+                    return true;
+                });
+
+            Check(ReferenceEquals(MediaPauseFilter.Apply(audio,media,resolver,150),audio) &&
+                reads.Count==2 && reads[0]==42 && reads[1]==43 && enumerations==0,
+                "ordinally unrelated desktop ID checks every owner and skips same-name enumeration");
+            string resolved;
+            Check(resolver.TryResolve(audio.Sources[0],out resolved) && resolved=="player.exe" && enumerations==1,
+                "the original resolver entry still completes desktop identity without a playing ID filter");
+
+            reads.Clear();
+            playing.SourceAppId="player.exe";
+            Check(MediaPauseFilter.Apply(audio,media,resolver,150).Sources[0].Evidence==AudioPlaybackEvidence.MediaPlaying &&
+                reads.Count==4 && reads[0]==42 && reads[1]==43 && reads[2]==42 && reads[3]==43 && enumerations==2,
+                "matching desktop ID enumerates and revalidates both owners");
+
+            conflict=true;
+            Check(ReferenceEquals(MediaPauseFilter.Apply(audio,media,resolver,150),audio) && enumerations==3,
+                "same-name executable at a different path keeps audio unconfirmed");
+            conflict=false;
+            changeOwnerAtEnumeration=true;
+            Check(ReferenceEquals(MediaPauseFilter.Apply(audio,media,resolver,150),audio) && enumerations==4,
+                "an owner whose path changes during enumeration keeps audio unconfirmed");
+
+            ownerChanged=false;
+            uncertain=true;
+            Check(ReferenceEquals(MediaPauseFilter.Apply(audio,media,resolver,150),audio) && enumerations==4,
+                "uncertain owner identity retains protection without enumerating names");
+
+            uncertain=false;
+            packaged=true;
+            playing.SourceAppId=packagedId;
+            Check(MediaPauseFilter.Apply(audio,media,resolver,150).Sources[0].Evidence==AudioPlaybackEvidence.MediaPlaying &&
+                enumerations==4,"package AppID matches playing media even when it differs from the basename");
+            audio.Sources=new[]{audio.Sources[0],new AudioSource{
+                ExePath=otherPath,ProcessIds=new[]{44},Evidence=AudioPlaybackEvidence.Signal}};
+            Check(ReferenceEquals(MediaPauseFilter.Apply(audio,media,resolver,150),audio) && enumerations==4,
+                "a second packaged source with the same AppID still blocks promotion across different paths");
+        }
+
+        private static void MediaImagePathBufferChecks()
+        {
+            using(var handle=new Microsoft.Win32.SafeHandles.SafeFileHandle(new IntPtr(1),false)){
+                for(int scenario=0;scenario<4;scenario++){
+                    int calls=0;
+                    bool sameHandleAndSize=true;
+                    string expected=scenario==1 ? new string('x',700) : "short.exe";
+                    StringBuilder path=WindowsMediaSourceResolver.ReadImagePath(handle,
+                        delegate(SafeHandle actual,StringBuilder buffer,ref uint size,out bool insufficient){
+                            calls++;
+                            sameHandleAndSize &= ReferenceEquals(handle,actual) && size==(calls==1 ? 512u : 32768u) &&
+                                buffer.Capacity==size;
+                            insufficient=(scenario==1 && calls==1) || scenario==3;
+                            if(insufficient || scenario==2) return false;
+                            buffer.Append(expected);
+                            size=(uint)expected.Length;
+                            return true;
+                        });
+                    Check(sameHandleAndSize && calls==(scenario==0 || scenario==2 ? 1 : 2) &&
+                        (scenario<2 ? path!=null && path.ToString()==expected : path==null),
+                        new[]{"short image paths use one 512-character query",
+                            "long image paths retry once with 32768 characters on the same handle",
+                            "a genuine image path error does not retry",
+                            "a second insufficient buffer fails without a third query"}[scenario]);
+                }
+            }
         }
 
         private static void PauseAwareFreshnessChecks()
@@ -1358,8 +1568,9 @@ namespace ScreenOffTray.Tests
 
         private sealed class AlwaysPlayerResolver:IMediaSourceResolver
         {
+            internal int Calls;
             public bool TryResolve(AudioSource source,out string appId)
-            { appId="Player";return true; }
+            { Calls++;appId="Player";return true; }
         }
 
         private sealed class ClockBox { internal long Now; }
@@ -1387,8 +1598,9 @@ namespace ScreenOffTray.Tests
         private sealed class FixedMediaReader:IMediaStateReader
         {
             private readonly MediaStateSnapshot snapshot;
+            internal int Reads;
             internal FixedMediaReader(MediaStateSnapshot snapshot){this.snapshot=snapshot;}
-            public MediaStateSnapshot Read(){return snapshot;}
+            public MediaStateSnapshot Read(){Reads++;return snapshot;}
             public void Dispose(){}
         }
 

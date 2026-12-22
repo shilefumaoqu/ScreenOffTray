@@ -35,35 +35,55 @@ namespace ScreenOffTray.Playback
         public static AudioSnapshot Apply(AudioSnapshot audio, MediaStateSnapshot media,
             IMediaSourceResolver resolver, long nowMilliseconds)
         {
+            return ApplyWithResolverFactory(audio, media, resolver == null ? (Func<IMediaSourceResolver>)null : () => resolver,
+                nowMilliseconds);
+        }
+
+        internal static bool NeedsMediaState(AudioSnapshot audio)
+        {
+            if (audio == null || !audio.Known || audio.Sources == null) return false;
+            foreach (AudioSource source in audio.Sources)
+                if (source != null && source.Evidence == AudioPlaybackEvidence.Unconfirmed) return true;
+            return false;
+        }
+
+        internal static AudioSnapshot ApplyWithResolverFactory(AudioSnapshot audio, MediaStateSnapshot media,
+            Func<IMediaSourceResolver> createResolver, long nowMilliseconds)
+        {
             if (audio == null || !audio.Known || audio.Sources == null || audio.Sources.Length == 0)
                 return audio;
 
-            bool mediaUsable = IsFresh(media, nowMilliseconds) && media.Sessions != null;
-            Dictionary<string, bool> anyPlaying = new Dictionary<string, bool>(StringComparer.Ordinal);
-            if (mediaUsable)
+            HashSet<string> playingIds = null;
+            if (createResolver != null && IsFresh(media, nowMilliseconds) && media.Sessions != null && NeedsMediaState(audio))
             {
                 foreach (MediaSessionStatus session in media.Sessions)
                 {
                     // An unassigned session could belong to any source; do not use a partial mapping.
                     if (session == null || String.IsNullOrWhiteSpace(session.SourceAppId))
                     {
-                        mediaUsable = false;
+                        playingIds = null;
                         break;
                     }
-                    bool previous;
-                    bool playing = session.State == MediaSessionPlayback.Playing;
-                    if (anyPlaying.TryGetValue(session.SourceAppId, out previous)) playing = previous || playing;
-                    anyPlaying[session.SourceAppId] = playing;
+                    if (session.State != MediaSessionPlayback.Playing) continue;
+                    if (playingIds == null) playingIds = new HashSet<string>(StringComparer.Ordinal);
+                    playingIds.Add(session.SourceAppId);
                 }
             }
-            if (!mediaUsable)
-                anyPlaying.Clear();
 
-            string[] ids = new string[audio.Sources.Length];
-            HashSet<string> ambiguous = new HashSet<string>(StringComparer.Ordinal);
-            if (mediaUsable && resolver != null)
+            IMediaSourceResolver resolver = null;
+            if (playingIds != null)
             {
+                try { resolver = createResolver(); }
+                catch { } // Resolver setup failure leaves the original audio evidence in place.
+            }
+            string[] ids = null;
+            HashSet<string> ambiguous = null;
+            if (resolver != null)
+            {
+                ids = new string[audio.Sources.Length];
+                ambiguous = new HashSet<string>(StringComparer.Ordinal);
                 Dictionary<string, string> paths = new Dictionary<string, string>(StringComparer.Ordinal);
+                var windowsResolver = resolver as WindowsMediaSourceResolver;
                 for (int i = 0; i < audio.Sources.Length; i++)
                 {
                     AudioSource source = audio.Sources[i];
@@ -71,7 +91,9 @@ namespace ScreenOffTray.Playback
                     string id;
                     try
                     {
-                        if (!resolver.TryResolve(source, out id) || String.IsNullOrWhiteSpace(id)) continue;
+                        bool resolved = windowsResolver == null ? resolver.TryResolve(source, out id) :
+                            windowsResolver.TryResolveForPlayingIds(source, playingIds, out id);
+                        if (!resolved || String.IsNullOrWhiteSpace(id)) continue;
                     }
                     catch (Exception)
                     {
@@ -91,6 +113,9 @@ namespace ScreenOffTray.Playback
                 }
             }
 
+            if (ids == null && !Array.Exists(audio.Sources,
+                source => source != null && source.Evidence == AudioPlaybackEvidence.Silent)) return audio;
+
             List<AudioSource> kept = new List<AudioSource>(audio.Sources.Length);
             List<AudioSource> withoutSilence = new List<AudioSource>(audio.Sources.Length);
             bool changed = false;
@@ -105,12 +130,8 @@ namespace ScreenOffTray.Playback
                 }
 
                 AudioPlaybackEvidence evidence = source.Evidence;
-                string id = ids[i];
-                bool exact = mediaUsable && id != null && !ambiguous.Contains(id);
-                bool playing;
-                bool hasPlaying = exact && anyPlaying.TryGetValue(id, out playing) && playing;
-
-                if (evidence == AudioPlaybackEvidence.Unconfirmed && hasPlaying)
+                if (evidence == AudioPlaybackEvidence.Unconfirmed && ids != null && ids[i] != null &&
+                    !ambiguous.Contains(ids[i]) && playingIds.Contains(ids[i]))
                     evidence = AudioPlaybackEvidence.MediaPlaying;
 
                 if (evidence == AudioPlaybackEvidence.Silent)

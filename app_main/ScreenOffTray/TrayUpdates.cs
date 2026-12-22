@@ -36,9 +36,12 @@ namespace ScreenOffTray
                     Interlocked.Exchange(ref pending,value);
                     if(Interlocked.Exchange(ref queued,1)!=0)return;
                     Post(delegate {
-                        var latest=Interlocked.Exchange(ref pending,null);Interlocked.Exchange(ref queued,0);
+                        // Release the slot first so a report racing this drain is
+                        // either consumed below or schedules its own callback.
+                        Interlocked.Exchange(ref queued,0);
+                        var latest=Interlocked.Exchange(ref pending,null);
                         if(_exiting || _downloadCancellation!=cancellation || cancellation.IsCancellationRequested || latest==null)return;
-                        _updatePhase=latest.Stage;_downloadPercent=(int)(100*latest.Received/Math.Max(1,latest.Total));RefreshUpdatePanel();
+                        ShowDownloadProgress(latest);
                     });
                 },cancellation.Token);
                 if (idlePermission != null && !cancellation.IsCancellationRequested && !idlePermission()) {
@@ -60,6 +63,15 @@ namespace ScreenOffTray
                 _idleDownloadInterrupted=false;
                 _downloadCancellation=null;_downloadingWhileIdle=false;cancellation.Dispose();if(!_exiting)RefreshUpdatePanel();
             }
+        }
+        private void ShowDownloadProgress(DownloadProgress latest)
+        {
+            int percent = (int)(100 * latest.Received / Math.Max(1, latest.Total));
+            if (_updatePhase == latest.Stage && _downloadPercent == percent) return;
+            _updatePhase = latest.Stage;
+            _downloadPercent = percent;
+            // Download counters do not affect tray actions, icon or audio timing.
+            RefreshSettingsPanel();
         }
         private void CancelDownload()
         {if(_downloadCancellation!=null)_downloadCancellation.Cancel();}
